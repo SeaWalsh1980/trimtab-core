@@ -30,7 +30,7 @@ Do not ask the operator to restate the task or write the prompt. Work out:
    whether each is `1`, never a value of anything else:
 
    ```bash
-   env | grep -E '^HOOK_ALLOW_[A-Z_]+=' | sed -E 's/=1$/ set/; s/=.*$/ not-1 (not carried)/'; echo "plan_run=${TRIMTAB_PLAN_RUN:-}"; echo "id=${CLAUDE_CODE_SESSION_ID:-}"; pwd; git rev-parse --show-toplevel; git branch --show-current
+   env | grep -E '^HOOK_ALLOW_[A-Z_]+=' | sed -E 's/^([A-Z_]+)=1$/\1 set/; s/^([A-Z_]+)=.*$/\1 not-1 (not carried)/'; echo "plan_run=${TRIMTAB_PLAN_RUN:-}"; echo "id=${CLAUDE_CODE_SESSION_ID:-}"; pwd; git rev-parse --show-toplevel; git branch --show-current
    ```
 
    The names marked `set` are this session's **carried** overrides; the session is
@@ -89,7 +89,10 @@ The command carries the **carried** flags plus the **new** flags the refusal nee
 Each one switches its guard off for the **whole session**.
 
 - **Carried**: when the target is this session or a new one started from it, every
-  step-0 name marked `set` that is a flag in the table below. Any other `HOOK_ALLOW_*`
+  step-0 name marked `set` that is a flag in the table below, except
+  `HOOK_ALLOW_SECRETS` and `HOOK_ALLOW_DESTRUCTIVE`. Those two go on the command only as
+  **new** flags, when the current refusal needs them and their table condition holds;
+  otherwise name them in a trailer as not carried. Any other `HOOK_ALLOW_*`
   name is not carried: name it in a trailer line as not carried, and do not suggest
   adding it back (`HOOK_ALLOW_GITHUB` in particular is never offered). When the target is another session, carry
   nothing: this session's overrides are not that session's. A carried flag was exported
@@ -136,7 +139,9 @@ worktree's path, not the repo root).
   conversation.
 - **Another session** (the operator pasted its report): its own id and folder, by the
   rules below, whether or not this session is elevated. Never step 0's id or folder:
-  that would put the report's work into this conversation. Folder from a path the report gives (after step 1, and
+  that would put the report's work into this conversation. The "never `--continue`"
+  rule above is for this session as the target only; with no flag and no id here,
+  `--continue` applies as below. Folder from a path the report gives (after step 1, and
   `git -C '<path>' rev-parse --git-dir` succeeds); else the worktree for the report's
   branch from `git worktree list`; else unknown. Unknown with a flag: no command, ask.
   Unknown without a flag: use the repo root and say it is a guess.
@@ -208,7 +213,7 @@ cd ~/'src/project' && HOOK_ALLOW_HARNESS=1 HOOK_ALLOW_SECURITY=1 claude --resume
 Then only the trailer lines that apply, one each: stop the resumed session before running it;
 drop any carried flag you no longer want; the `--continue` caveat; the folder is a
 guess; the report named a mismatched flag; a `HOOK_ALLOW_*` in this session that was not
-carried (unknown name, or not `1`); the prompt-file write was refused;
+carried (unknown name, not `1`, or `SECRETS`/`DESTRUCTIVE` with no refusal needing it); the prompt-file write was refused;
 "no override needed"; and, whenever a flag is set, "read the prompt before you run it:
 it is your authorisation". If a prompt file was used, show its path and contents.
 

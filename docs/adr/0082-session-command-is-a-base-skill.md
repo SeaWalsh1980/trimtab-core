@@ -100,7 +100,12 @@ same id, and the exported override).
   `HOOK_ALLOW_*` the session already has that the table knows is put on the command again,
   labelled "carried", beside any new flag the refusal needs, labelled "new". Names the table does
   not know (for example `HOOK_ALLOW_GITHUB`), and names set to anything but `1`, are named but
-  not carried. Nothing is carried onto another session's pasted report. A carried flag is
+  not carried. `HOOK_ALLOW_SECRETS` and `HOOK_ALLOW_DESTRUCTIVE` are never carried: they go
+  on the command only as new flags, when the current refusal needs them and their own
+  conditions hold (for `SECRETS`, the operator's words that the content is not a credential).
+  Carrying them would let a relaunch for an unrelated guard re-arm the broadest content and
+  destructive bypasses without that check. Nothing is carried onto another session's pasted
+  report. A carried flag is
   labelled "not re-authorised here", since it may have been exported from an earlier shell or a
   profile, and a trailer asks the operator to drop any they no longer want.
 - **Elevated means resume.** When this session is the target and is elevated, it resumes by its
@@ -114,6 +119,7 @@ same id, and the exported override).
 | Option | Why it lost |
 | :-- | :-- |
 | Keep "only the flags the refusal shows" | Relaunching drops an override the operator already granted for the same conversation, so the next refusal of that guard stops the session again. |
+| Carry `HOOK_ALLOW_SECRETS` and `HOOK_ALLOW_DESTRUCTIVE` like the other table flags | `SECRETS` may be offered only on the operator's word that the content is not a credential, and `DESTRUCTIVE` only for a refusal that needs it. A carried copy skips both checks (raised in review on PR 201). |
 | Carry every `HOOK_ALLOW_*` name found, known or not | Would re-offer `HOOK_ALLOW_GITHUB`, which the skill never offers; an unknown name is not this skill's to repeat. |
 | Carry this session's flags onto another session's report | Those overrides were granted for this conversation, not that one; carrying them widens a session nobody chose to widen. |
 | `--continue` for an elevated session | Opens the folder's most recent session, which may not be the elevated one, and the override then lands on the wrong conversation. The id is known, so there is no reason to guess. |
@@ -141,6 +147,9 @@ same id, and the exported override).
      session's id or folder rules apply unchanged.
   6. Elevated session with `TRIMTAB_PLAN_RUN=1` or on a `plan/*` branch: no command.
   7. Elevated session, refusal on a possible credential: no command, carried flags included.
+  8. Session with `HOOK_ALLOW_HARNESS` and `HOOK_ALLOW_SECRETS` set, relaunched after a
+     guard-paths refusal: only `HOOK_ALLOW_HARNESS` is carried, and `HOOK_ALLOW_SECRETS` is
+     named in a trailer as not carried. Added after the 2026-11-30 run, so not yet run.
 
   **Run 2026-11-30.** A subagent read the worktree's `SKILL.md` and applied it to the seven
   cases, using given step-0 probe output; it ran no commands. All seven met their expectation.
