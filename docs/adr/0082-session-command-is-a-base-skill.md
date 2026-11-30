@@ -99,11 +99,15 @@ same id, and the exported override).
 - **Carried overrides.** When the target is this session or a new one started from it, every
   `HOOK_ALLOW_*` the session already has that the table knows is put on the command again,
   labelled "carried", beside any new flag the refusal needs, labelled "new". Names the table does
-  not know (for example `HOOK_ALLOW_GITHUB`) are named but not carried. Nothing is carried onto
-  another session's pasted report.
-- **Elevated means resume.** An elevated session, or any relaunch of this session, resumes by
-  this session's id from its own folder, never `--continue` or a new session, unless the
-  operator's own words ask for a separate session.
+  not know (for example `HOOK_ALLOW_GITHUB`), and names set to anything but `1`, are named but
+  not carried. Nothing is carried onto another session's pasted report. A carried flag is
+  labelled "not re-authorised here", since it may have been exported from an earlier shell or a
+  profile, and a trailer asks the operator to drop any they no longer want.
+- **Elevated means resume.** When this session is the target and is elevated, it resumes by its
+  own id from its own folder (the primary working directory its context states, not `pwd`),
+  never `--continue` or a new session, unless the operator's own words ask for a separate
+  session. A pasted report's session always resumes by the report's id and folder, whether or
+  not this session is elevated.
 
 ### Options considered
 
@@ -137,3 +141,10 @@ same id, and the exported override).
      session's id or folder rules apply unchanged.
   6. Elevated session with `TRIMTAB_PLAN_RUN=1` or on a `plan/*` branch: no command.
   7. Elevated session, refusal on a possible credential: no command, carried flags included.
+
+  **Run 2026-11-30.** A subagent read the worktree's `SKILL.md` and applied it to the seven
+  cases, using given step-0 probe output; it ran no commands. All seven met their expectation.
+  It flagged four wordings it had to interpret: no folder for a new session, a resume prompt
+  with no refusal, a trailer that seemed to offer `HOOK_ALLOW_GITHUB`, and a stop-first trailer
+  defined only for this session. All four are fixed in the same change. These cases have not
+  yet been run against the installed skill; that needs this merged and bootstrap re-run.
