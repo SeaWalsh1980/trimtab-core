@@ -311,3 +311,51 @@ The list: `pull_request_read`, `issue_read`, `actions_get`, `actions_list`.
     list-equality case and the not-a-suffix case;
   - replacing the exact comparison with a `*_read|*_get|*_list` glob failed
     the not-a-suffix case and the prefix case.
+
+## Amendment (2026-11-30): GraphQL verb-last reads
+
+### Status
+
+Accepted, by the operator. Adds two names to `TOOL_READ_ALLOW`; the
+2026-10-16 amendment's mechanism and the rest of the Decision stand.
+
+### Context
+
+The claude.ai Shopify connector names its reads `graphql_query` and
+`graphql_schema`, verb last, so guard-mcp asks on every call. A guard ask
+beats a settings allow rule, so no instance rule can stop the prompt.
+
+The server's own descriptions say `graphql_query` is "read-only" and
+validated against a pinned schema, and that `graphql_schema` "never executes
+an operation". These are the vendor's claims, untested here.
+
+### Decision
+
+Add `graphql_query` and `graphql_schema` to `TOOL_READ_ALLOW`, compared by
+exact string equality as for the four GitHub names. `graphql_mutation` stays
+off the list and asks.
+
+### Options considered
+
+- **A settings-only fix.** Rejected: the guard's ask still wins.
+- **An allow rule with a glob in the server part.** Rejected: Claude Code
+  skips it (permissions docs).
+- **A hook that returns allow.** Rejected: it is a new auto-approve path, and
+  it still loses to this guard's ask.
+- **A local Shopify MCP server.** Rejected: new infrastructure and
+  credentials (ENG-5).
+- **Leave it.** Rejected: every read prompts.
+
+### Consequences
+
+- Passing the guard approves nothing: Claude Code still prompts unless a
+  settings allow rule covers that connector.
+- Accepted residual: a same-named tool on any server passes the guard. Where
+  a server-wide `mcp__x__*` allow exists, it would run unprompted.
+- `graphql_mutation` still asks. A renamed tool asks.
+- Negative control, run on a copy of the hooks on 2026-11-30: removing
+  `graphql_schema` from `TOOL_READ_ALLOW` in the guard failed the `pin_list`
+  case ("TOOL_READ_ALLOW differs from the tested names") and both
+  `graphql_schema` pass cases. The copy also failed unrelated cases that need
+  the stub-PATH and hooks-directory copies, which a copy outside `hooks/`
+  cannot make; they are not evidence about this change.

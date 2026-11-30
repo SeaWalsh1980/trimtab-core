@@ -2324,6 +2324,7 @@ fi
 # server (ADR 0013, amendment 2026-10-16).
 TOOL_READ_PASS=(
   pull_request_read issue_read actions_get actions_list
+  graphql_query graphql_schema
 )
 for t in "${TOOL_READ_PASS[@]}"; do
   tm pass "verb-last read: github__$t"        "$(j "mcp__github__$t" '{}')"
@@ -2347,6 +2348,8 @@ tm ask  "verb-last list is exact: a suffix"   "$(j mcp__github__issue_read_x '{}
 tm ask  "verb-last list is exact: a prefix"   "$(j mcp__github__xissue_read '{}')"
 tm ask  "verb-last list is exact: a case change" "$(j mcp__github__Issue_Read '{}')"
 tm ask  "verb-last name as the server part"   "$(j mcp__issue_read__create_item '{}')"
+tm ask  "graphql_mutation still asks"         "$(j mcp__shopify__graphql_mutation '{}')"
+tm ask  "graphql_query is exact: a suffix"    "$(j mcp__shopify__graphql_query_x '{}')"
 
 tm ask  "FAIL-CLOSED: garbage payload"        'NOT JSON AT ALL'
 tm ask  "FAIL-CLOSED: empty payload"          ''
