@@ -444,12 +444,14 @@ if [[ "$rest" != *__* || -z "$server" || -z "$tool" || "$tool" == *__* ]]; then
 fi
 
 # Read-only tools whose verb comes last pass by exact <tool> part, on any
-# server, since a server's name is set per deployment (ADR 0013, amendment
-# 2026-10-16). Never a suffix match: mark_all_notifications_read writes.
+# server, since a server's name is set per deployment (ADR 0013, amendments
+# 2026-10-16 and 2026-11-30). Never a suffix match: mark_all_notifications_read
+# writes. graphql_mutation stays off this list and asks.
 # This pass skips the secret-word check below, so a name carrying key, token,
 # secret, password or credential must not be listed; the tests refuse one.
 TOOL_READ_ALLOW=(
   pull_request_read issue_read actions_get actions_list
+  graphql_query graphql_schema
 )
 for allowed in "${TOOL_READ_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
