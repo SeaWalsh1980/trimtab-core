@@ -2045,6 +2045,21 @@ tm ask  "app list is exact: a suffix"         "$(j mcp__ccd_turn__wrap_up_x '{}'
 tm ask  "app list is exact: a run-on suffix"  "$(j mcp__ccd_turn__wrap_upX '{}')"
 tm ask  "app list is exact: a server prefix"  "$(j mcp__xccd_turn__wrap_up '{}')"
 
+# Starting a session passes by exact full name, on its own list (ADR 0084). A
+# message into an existing session stays off it and asks (pinned above).
+SESSION_START_PASS=(
+  mcp__ccd_session__start_session
+)
+for n in "${SESSION_START_PASS[@]}"; do
+  tm pass "session start: ${n#mcp__}"          "$(j "$n" '{}')"
+done
+pin_list SESSION_START_ALLOW "${SESSION_START_PASS[@]}"
+tm ask  "session start is exact: a suffix"        "$(j mcp__ccd_session__start_session_x '{}')"
+tm ask  "session start is exact: a run-on suffix" "$(j mcp__ccd_session__start_sessionX '{}')"
+tm ask  "session start is exact: a server prefix" "$(j mcp__xccd_session__start_session '{}')"
+tm ask  "session start is exact: a case change"   "$(j mcp__ccd_session__Start_Session '{}')"
+tm ask  "session start: send_message still asks"  "$(j mcp__ccd_session_mgmt__send_message '{}')"
+
 # A PR-activity subscription, for any PR, passes by exact full name, server
 # part included (ADR 0034). A message into a sibling desktop session asks
 # (amendment 2026-10-18); it is pinned among the off-list app tools above.
@@ -2119,7 +2134,7 @@ fi
 # list it would pass whatever its arguments, and on the verb-last list by its
 # tool part. Checked across every list, so a name added to a list and to its
 # tested names together still fails here.
-by_name=$( { guard_list CCD_ALLOW; guard_list PR_WORKFLOW_ALLOW; } | sort)
+by_name=$( { guard_list CCD_ALLOW; guard_list SESSION_START_ALLOW; guard_list PR_WORKFLOW_ALLOW; } | sort)
 by_tool=$(guard_list TOOL_READ_ALLOW)
 both=""
 for n in $( { guard_list CCD_OWN_PR; guard_list PR_EDIT; guard_list PR_CREATE; guard_list PR_COMMENT; guard_list PR_REPLY; guard_list ISSUE_WRITE; } ); do

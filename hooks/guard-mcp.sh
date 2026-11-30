@@ -42,6 +42,8 @@
 #                                                      (ADR 0028)
 #   a full name on the desktop app's exact-name list
 #   (CCD_ALLOW below, ADR 0027)                     -> pass
+#   mcp__ccd_session__start_session, by exact full
+#   name (SESSION_START_ALLOW below, ADR 0084)      -> pass
 #   [args] mcp__github__update_pull_request
 #   (PR_EDIT below, ADR 0034, ADR 0052)             -> pass when it sets only
 #                                                      title, body, reviewers or
@@ -322,6 +324,19 @@ CCD_ALLOW=(
   mcp__ccd_connectors__session_connectors_status
 )
 for allowed in "${CCD_ALLOW[@]}"; do
+  # Quoted right-hand side: a literal string comparison, never a pattern.
+  [[ "$name" == "$allowed" ]] && exit 0
+done
+
+# Starting a session passes by exact full name, on its own list (ADR 0084). Not
+# on CCD_ALLOW: that list holds tools that only drive the app's UI or read its
+# state, and this one starts work with a brief the caller chose. A message into
+# an existing session is not here and still asks (ADR 0034, amendment
+# 2026-10-18).
+SESSION_START_ALLOW=(
+  mcp__ccd_session__start_session
+)
+for allowed in "${SESSION_START_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
   [[ "$name" == "$allowed" ]] && exit 0
 done
