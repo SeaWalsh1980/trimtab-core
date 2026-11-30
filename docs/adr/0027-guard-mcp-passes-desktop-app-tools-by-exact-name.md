@@ -23,6 +23,10 @@ record stands.
 2026-10-18: ADR 0034's amendment of that date takes `send_message` off its
 list again, so it asks, as the Decision below decided.
 
+2026-11-30: ADR 0084
+(`docs/adr/0084-guard-mcp-passes-start-session-by-exact-name.md`, proposed)
+passes `mcp__ccd_session__start_session` on its own list, not this one.
+
 ## Context
 
 The Claude desktop app injects its own MCP tools into a session, on servers
