@@ -505,3 +505,89 @@ def _path_problems(policy: Policy, changes: list[planscope.Change], allow: list[
 def _listed(paths: list[str]) -> str:
     shown = ", ".join(planscope.shown(p) for p in paths[:SHOWN])
     return shown + (f" and {len(paths) - SHOWN} more" if len(paths) > SHOWN else "")
+
+
+def assess(inputs: PolicyInputs, changes: list[planscope.Change], merger: str, agent: str,
+           held: Callable[[str], bool]) -> Judgement:
+    """The whole judgement from what the base commit holds: the approvals file, its siblings and CODEOWNERS."""
+    structural: list[str] = []
+    if inputs.siblings:
+        structural.append("the base commit has another approvals file, "
+                          f"{', '.join(planscope.shown(s) for s in inputs.siblings[:SHOWN])}; only {POLICY_PATH} is read")
+    if POLICY_PATH not in inputs.present:
+        structural.append(f"no {POLICY_PATH} at the base commit")
+    elif inputs.policy is None:
+        structural.append(f"{POLICY_PATH} at the base commit is not a regular file")
+    policy = None
+    if inputs.policy is not None:
+        policy, found = parse_policy(inputs.policy)
+        structural += found
+    owned, owned_problems = parse_codeowners(inputs.codeowners, inputs.present)
+    if policy is None:
+        return Judgement((*structural, *owned_problems), False, ())
+    verdict = judge(policy, owned, owned_problems, changes, merger, agent, held)
+    if not structural:
+        return verdict
+    return Judgement((*structural, *verdict.problems), False, ())
+
+
+# ---- git and GitHub ------------------------------------------------------
+
+def read_policy_inputs(repo: str, base: str) -> PolicyInputs:
+    """The approvals file, its siblings in `.claude/` and CODEOWNERS, as the base commit holds them. A path that is
+    there but not a regular file reads as None, so it cannot pass for an empty one."""
+    wanted = [POLICY_PATH, *CODEOWNERS_PATHS]
+    try:
+        listed = planscope.names(repo, base, POLICY_DIR)
+        files = planscope.read_files(repo, base, wanted)
+        present = planscope.present(repo, base, wanted)
+    except planscope.PlanScopeError as err:
+        raise ReadError(str(err)) from err
+    siblings = tuple(sorted(n for n in listed
+                            if n.rsplit("/", 1)[-1].casefold().startswith(POLICY_STEM) and n != POLICY_PATH))
+    return PolicyInputs(files[POLICY_PATH], present, siblings, {p: files[p] for p in CODEOWNERS_PATHS})
+
+
+def read_merge_events(api: GhApi, repository: str, merger: str, now: datetime) -> int:
+    """How many PRs `merger` merged in the 24 hours before `now`, from the server's issue events (newest first), by
+    the merger's own login. Bounded at EVENT_PAGES pages: a window with more events than that, a list out of order
+    or a bad row is an error, never a smaller count."""
+    what = "gh api issues events"
+    if now.tzinfo is None:
+        raise ReadError("the clock given is not timezone-aware")
+    cutoff = (now.astimezone(timezone.utc) - WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
+    counted = 0
+    newest = ""
+    for page in range(1, EVENT_PAGES + 1):
+        try:
+            rows = api.json("GET", f"repos/{repository}/issues/events", what,
+                            query={"per_page": PER_PAGE, "page": page})
+        except SourceError as err:
+            raise ReadError(str(err)) from err
+        if not isinstance(rows, list):
+            raise ReadError(f"{what} returned unexpected JSON")
+        for row in rows:
+            try:
+                kind, at, actor = row["event"], row["created_at"], row["actor"]
+                login = actor["login"] if actor else ""
+            except (KeyError, TypeError) as err:
+                raise ReadError(f"{what} returned unexpected JSON") from err
+            if not (isinstance(kind, str) and isinstance(login, str) and isinstance(at, str) and TIME.fullmatch(at)):
+                raise ReadError(f"{what} returned unexpected JSON")
+            if newest and at > newest:
+                raise ReadError(f"{what} is not newest first, so the window cannot be read in part")
+            newest = at
+            if at < cutoff:
+                return counted
+            if kind == "merged" and login.casefold() == merger.casefold():
+                counted += 1
+        if len(rows) < PER_PAGE:
+            return counted
+    raise ReadError(f"{what} holds more than {EVENT_PAGES * PER_PAGE} events in the window; refusing a partial count")
+
+
+def limit_problems(count: int, limit: int = MERGE_LIMIT) -> list[str]:
+    """Why the merger may merge no more: it has merged `limit` PRs in the window already."""
+    if count >= limit:
+        return [f"the policy merger has merged {count} PRs in the last 24 hours; the limit is {limit}"]
+    return []

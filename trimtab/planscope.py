@@ -389,6 +389,12 @@ def present(repo: str, sha: str, paths: list[str]) -> frozenset[str]:
     return frozenset(os.fsdecode(p) for p in out.split(b"\0") if p)
 
 
+def names(repo: str, sha: str, folder: str) -> tuple[str, ...]:
+    """The paths directly inside a folder of the commit's tree, one call; none where it holds none."""
+    out = _git(repo, "ls-tree", "-z", "--name-only", "--full-tree", sha, "--", folder.rstrip("/") + "/")
+    return tuple(os.fsdecode(p) for p in out.split(b"\0") if p)
+
+
 def merge_bases(repo: str, base: str, head: str) -> tuple[str, ...]:
     """Every merge-base of two commits; none when their histories share no commit."""
     code, out = _git_answer(repo, "merge-base", "--all", "--end-of-options", base, head, answers=(0, 1))
