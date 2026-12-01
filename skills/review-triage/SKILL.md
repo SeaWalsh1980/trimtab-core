@@ -44,7 +44,8 @@ you never do, and you never write it.
   2, 3, 4 and 6), say the config failed and why, and tell the operator.
 - **No file** (a project whose instance has none): not an error. The report
   has `config` set to `absent`, `fail_closed` false, and the floor only. Say
-  that no other review type was considered.
+  that no other review type was considered, and that the items you passed were
+  not mapped (`items_not_mapped`). A bad items input still fails closed.
 - A review type with no skill configured is listed under `unresolved_skills`
   as a gap. Do not substitute one.
 

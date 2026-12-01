@@ -24,7 +24,6 @@ HARNESS_IDS = frozenset("""
 DOCUMENT = {
     "schema_version": 1,
     "rows": {
-        "1a": {"alternatives": ["superpowers:requesting-code-review"]},
         "1b": {"recommended": ["mattpocock-skills:code-review"]},
         "5": {"recommended": ["trimtab-reviewer", "mattpocock-skills:codebase-design"],
               "alternatives": ["agent-skills:api-and-interface-design"]},

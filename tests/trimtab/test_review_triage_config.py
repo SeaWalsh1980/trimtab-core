@@ -50,7 +50,7 @@ def test_the_table_the_move_began_from_is_a_valid_file_covering_every_item():
     assert CONFIG.skills("5").recommended == ("trimtab-reviewer", "mattpocock-skills:codebase-design")
 
 
-@parametrize("row", ["2", "3", "4", "6"])
+@parametrize("row", ["1a", "2", "3", "4", "6"])
 def test_a_floor_row_cannot_be_named(row):
     rows = {**DOCUMENT["rows"], row: {"recommended": ["code-review"]}}
 
@@ -58,12 +58,9 @@ def test_a_floor_row_cannot_be_named(row):
         parses(doc(rows=rows))
 
 
-def test_row_1a_may_gain_an_alternative_but_not_replace_its_skill():
-    kept = parses(doc(rows={"1a": {"alternatives": ["some-other-review"]}}))
-    assert kept.skills("1a").alternatives == ("some-other-review",)
-
+def test_row_1a_cannot_carry_an_alternative_that_would_never_be_used():
     with raises(BAD, "floor row"):
-        parses(doc(rows={"1a": {"recommended": ["some-other-review"]}}))
+        parses(doc(rows={"1a": {"alternatives": ["some-other-review"]}}))
 
 
 @parametrize("version", [0, 2, "1", True, None, 1.5])
@@ -214,6 +211,68 @@ def test_an_instance_with_no_file_runs_the_floor_only_and_that_is_no_error(capsy
     assert rc == 0 and err == ""
     assert report["config"] == "absent" and report["fail_closed"] is False and "error" not in report
     assert chosen(report) == FLOOR
+
+
+def test_an_instance_with_no_file_shows_the_items_it_was_given_and_says_none_were_mapped(capsys):
+    world = World(config=None, files={"i.txt": "- id: SEC-2.5\n  why: x\n"})
+
+    rc, report, _e = run_main(["--items-file", "i.txt", "--items", "ARC-3"], world, capsys)
+
+    assert rc == 0 and report["fail_closed"] is False and chosen(report) == FLOOR
+    assert report["items"] == ["ARC-3", "SEC-2.5"] and report["items_not_mapped"] == 2
+
+
+def test_the_comment_of_a_no_file_run_counts_the_items_it_did_not_map(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main(["--items", "SEC-2.5"], world, capsys)
+
+    assert "- items: 1 given, none mapped to a row (no config)" in triage.render_comment(report)
+
+
+def test_an_instance_with_no_file_fails_closed_when_no_items_input_is_given(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main([], world, capsys, default_items=False)
+
+    assert report["fail_closed"] is True and FLOOR <= chosen(report)
+    assert any("no items input" in u for u in report["unmapped"])
+
+
+def test_an_instance_with_no_file_fails_closed_on_a_mangled_items_file(capsys):
+    world = World(config=None, files={"i.txt": "- SEC-2.5\n"})
+
+    _rc, report, _e = run_main(["--items-file", "i.txt"], world, capsys)
+
+    assert report["fail_closed"] is True and report["unmapped"] and FLOOR <= chosen(report)
+
+
+def test_an_instance_with_no_file_fails_closed_on_an_unreadable_items_file(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main(["--items-file", "missing.txt"], world, capsys)
+
+    assert report["fail_closed"] is True and "--items-file" in report["error"]
+    assert FLOOR <= chosen(report)
+
+
+def test_an_instance_with_no_file_names_a_row_the_operator_added_as_a_gap(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main(["--add", "7"], world, capsys)
+
+    gap = [u for u in report["unresolved_skills"] if u["row"] == "7"]
+    assert gap and gap[0]["how"] == "unconfigured" and FLOOR <= chosen(report)
+
+
+def test_all_on_an_instance_with_no_file_selects_every_row_and_names_every_gap(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main(["--all"], world, capsys)
+
+    assert set(triage.REVIEW_TYPES) == chosen(report)
+    unconfigured = {u["row"] for u in report["unresolved_skills"] if u["how"] == "unconfigured"}
+    assert unconfigured == set(triage.REVIEW_TYPES) - FLOOR
 
 
 def test_an_instance_with_no_file_still_runs_the_floor_when_nothing_changed(capsys):
@@ -494,6 +553,7 @@ class ReviewTriageEndToEnd(unittest.TestCase):
 
         report = json.loads(done.stdout)
         self.assertTrue(report["fail_closed"])
+        self.assertIn("inside the tree under review", report["error"])
         self.assertEqual({e["row"] for e in report["selected"]}, FLOOR)
 
 

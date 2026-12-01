@@ -41,13 +41,13 @@ are carried here as constants. Changes no SEC-7 control.
    file lowers them.
 3. **The instance supplies data in `review-triage.json`**, read from the
    instance root (`TRIMTAB_INSTANCE`) by `trimtab/review_triage_config.py`:
-   `schema_version` 1, `rows` (the skills of rows 1b, 5 and 7 to 16, and an
-   alternative for 1a) and `items` (HARNESS prefix or ID to rows; an ID falls
+   `schema_version` 1, `rows` (the skills of rows 1b, 5 and 7 to 16) and `items` (HARNESS prefix or ID to rows; an ID falls
    back to its major, then to its prefix). It is invalid, and a run fails
    closed on it, when it has an unknown or duplicate key, a skill name outside
    `^[a-z0-9][a-z0-9:_-]{0,63}$`, a key that is no HARNESS.md prefix or ID,
-   another `schema_version`, a size over 64 KiB, or a floor row (2, 3, 4 and 6
-   cannot be named, and 1a may gain `alternatives` only). It is read from the
+   another `schema_version`, a size over 64 KiB, or a floor row (1a, 2, 3, 4 and 6
+   cannot be named: they have no substitute, so an alternative for 1a would be
+   accepted and never used). It is read from the
    instance's working tree and never from the tree under review.
 4. **The item ID set is the instance's HARNESS.md** (`registry.harness`),
    replacing the constant list of base items. An ID that HARNESS.md no longer
@@ -63,7 +63,9 @@ are carried here as constants. Changes no SEC-7 control.
    HARNESS.md ID, which replaces the old contract test and puts the check in
    the instance's CI. A report for a run with no file says `config: absent` in
    the comment header, and reads its unselected rows as "not evaluated", never
-   "no signal", because nothing but the floor was considered.
+   "no signal", because nothing but the floor was considered. The items input is
+   still read: a forgotten flag, an unreadable or mangled file fails the run
+   closed, and valid items are shown with a count that none was mapped.
 6. **The skill is `skills/review-triage/SKILL.md`, text only.** It runs
    `trimtab review-triage`, names no script path, and says to run the floor
    when the config is missing or invalid. Posting the PR comment record is

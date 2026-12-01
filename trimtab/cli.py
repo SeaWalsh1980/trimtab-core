@@ -1485,7 +1485,7 @@ def build_parser() -> argparse.ArgumentParser:
     only.add_argument("--json", action="store_true",
                       help="print instance.json's validated values and the env bootstrap writes, as JSON (schema 1)")
     only.add_argument("--check", action="store_true",
-                      help="check that the instance's instance.json, consumers.json and review-triage.json load and cover every HARNESS.md item (for its CI)")
+                      help="check that the instance's instance.json and consumers.json load, and that its review-triage.json, when it has one, loads and covers every HARNESS.md item (for its CI)")
     ins.set_defaults(func=cmd_instance)
 
     # Listed here for `trimtab --help`; `main` hands every argument after it to

@@ -149,15 +149,12 @@ assert set(REVIEW_TYPES) == triage_config.ALL_ROWS
 def effective_type(row: str, config: TriageConfig | None) -> ReviewType:
     """The review type with the instance's skills for a non-floor row.
 
-    A floor row keeps its constant skills. The config may add an alternative to
-    row 1a, but a floor row's `substitution` stays "never", so it is reported
-    and never used. With no config a non-floor row has no skill."""
+    A floor row keeps its constant skills: the config cannot name it. With no
+    config a non-floor row has no skill."""
     rt = REVIEW_TYPES[row]
-    if config is None:
+    if config is None or row in triage_config.FLOOR_ROWS:
         return rt
     configured = config.skills(row)
-    if row in triage_config.FLOOR_ROWS:
-        return replace(rt, alternatives=configured.alternatives)
     return replace(rt, recommended=configured.recommended, alternatives=configured.alternatives)
 
 
@@ -850,7 +847,7 @@ def build_report(
             continue  # reported under "offered", not "skipped"
         else:
             if row in selection.suppressed:
-                rule = ("dropped by the docs-only rule (ADR 0085: prose docs only selects "
+                rule = ("dropped by the docs-only rule (trimtab-core ADR 0085: prose docs only selects "
                         f"row 14 only): {rt.rule}")
             elif selection.unevaluated_why:
                 rule = f"not evaluated ({selection.unevaluated_why}): {rt.rule}"
@@ -1261,6 +1258,8 @@ def _render(report: dict, json_mode: str) -> str:
         f"- config: {report.get('config', 'unknown')}"
         + (" (floor only: no other review type was considered)"
            if report.get("config") == "absent" else ""),
+        *([f"- items: {int(report['items_not_mapped'])} given, none mapped to a row (no config)"]
+          if report.get("items_not_mapped") else []),
         f"- skills verified: {verified}",
         "- changed lines: "
         + ("unknown (the run failed before it measured the diff)"
@@ -1406,7 +1405,7 @@ def read_items(
 def parse_args(argv: list[str]) -> argparse.Namespace:
     # No abbreviations: `--form comment` is a bad argument, not a quiet `--format`.
     ap = argparse.ArgumentParser(prog="trimtab review-triage",
-                                 description="Choose which reviews run (ADR 0085).",
+                                 description="Choose which reviews run (trimtab-core ADR 0085).",
                                  allow_abbrev=False)
     ap.add_argument("--base", default="origin/main", help="base ref or SHA to diff against")
     ap.add_argument("--head", default="HEAD", help="head ref or SHA (pin the SHA under review)")
@@ -1422,9 +1421,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
-def floor_only_selection(why: str) -> Selection:
-    """What a run selects when the instance has no config: the AGW-2 floor and nothing else."""
+def floor_only_selection(why: str, unparsed: Iterable[str] = ()) -> Selection:
+    """What a run selects when the instance has no config: the AGW-2 floor and nothing else.
+
+    A fault in the items input still fails the run closed, as it does with a
+    config: a forgotten flag or a mangled file is never read as "no items"."""
     sel = Selection(unevaluated_why=f"{why}; the diff was not scanned")
+    for problem in unparsed:
+        sel.add_unmapped(problem)
+    sel.fail_closed = bool(sel.unmapped)
     for row in AGW2_FLOOR_ROWS:
         sel.add(row, f"AGW-2 floor: {why}")
     return sel
@@ -1451,12 +1456,15 @@ def triage(args: argparse.Namespace, edges: Edges, context: dict | None = None) 
     if config is None:
         # Another consumer's instance has no review-triage.json: not an error,
         # and nothing but the floor is selected (ADR 0085).
+        items, item_problems = read_items(args.items, args.items_file, edges.read_text)
         selection = floor_only_selection(
-            f"the instance has no {triage_config.FILE}, so only the floor runs")
-        items: list[str] = []
+            f"the instance has no {triage_config.FILE}, so only the floor runs",
+            unparsed=item_problems)
         report = build_report(selection, diff, available=available, add_rows=add_rows,
                               run_all=args.all)
         report["config"] = "absent"
+        if items:  # read and shown, but nothing maps them to a row without the file
+            report["items_not_mapped"] = len(set(items))
     else:
         items, item_problems = read_items(args.items, args.items_file, edges.read_text)
         # The prefix is read here from the base revision, never from the command

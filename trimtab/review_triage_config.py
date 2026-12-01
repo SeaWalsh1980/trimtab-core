@@ -13,8 +13,8 @@ caller fails closed on it (SEC-2.5).
      "rows":  {"5": {"recommended": ["skill"], "alternatives": ["skill"]}, ...},
      "items": {"SEC": ["6"], "REL-4": ["8"], "AGW": [], ...}}
 
-Row `1a` may carry `alternatives` only. Rows 2, 3, 4 and 6 (with 1a, the AGW-2
-floor) cannot be named under `rows`: their skills are constants in the package.
+Rows 1a, 2, 3, 4 and 6 (the AGW-2 floor) cannot be named under `rows`: their
+skills are constants in the package, and a floor row has no substitute.
 An `items` key is a harness prefix or a harness ID; an ID falls back to its
 major (`ENG-6.1` to `ENG-6`) and then to its prefix.
 """
@@ -104,7 +104,7 @@ def _skills(where: str, value: object) -> tuple[str, ...]:
 
 def _row(row: str, value: object) -> RowSkills:
     where = f"rows.{row}"
-    if row in FLOOR_ROWS and row != "1a":
+    if row in FLOOR_ROWS:
         raise TriageConfigError(f"{where} is an AGW-2 floor row; its skill is fixed and cannot be set here")
     if row not in ALL_ROWS:
         raise TriageConfigError(f"{where} is not a review row")
@@ -115,8 +115,6 @@ def _row(row: str, value: object) -> RowSkills:
         raise TriageConfigError(f"{where} has unknown key(s): {', '.join(unknown)}")
     recommended = _skills(f"{where}.recommended", value["recommended"]) if "recommended" in value else ()
     alternatives = _skills(f"{where}.alternatives", value["alternatives"]) if "alternatives" in value else ()
-    if row == "1a" and recommended:
-        raise TriageConfigError(f"{where} is an AGW-2 floor row; only `alternatives` may be set")
     if set(recommended) & set(alternatives):
         raise TriageConfigError(f"{where} names a skill as both recommended and an alternative")
     return RowSkills(recommended, alternatives)
