@@ -113,10 +113,12 @@ base.
   could ask it to change a control. The operator accepts that risk, and
   mitigates it by not running other sessions beside an elevated one. That
   mitigation is held by practice, not enforced.
-- CI's base-matrix steps expect `send_message` to ask. They go red on the pull
-  request that makes this change until their expectation is updated, which
-  touches `.github/workflows/**` (a security control, its own PR). That PR
-  lands together with this one or right after, so `main` is not left red.
+- CI's base-matrix step (`tests/base-guard-tests.sh`) runs `main`'s guard
+  tests against this change's hooks. It goes red on this pull request: two of
+  `main`'s tests expect `send_message` to ask. That is by design, as in ADR
+  0034's amendment, and a human merges over it. Once merged, `main`'s tests
+  are this change's, and the step is green again. No workflow change is
+  needed.
 - The human checkpoint ADR 0034's amendment added for sibling messages is
   removed. This is the decision itself, recorded here for visibility.
 - The desktop app or Claude Code may still prompt once the hook passes. This
