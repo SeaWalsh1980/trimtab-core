@@ -59,6 +59,13 @@ class Review(unittest.TestCase):
         found = parsed(review={**REVIEW, "review_minutes": 30, "watch_hours": 48}).review
         self.assertEqual((found.review_minutes, found.watch_hours), (30, 48))
 
+    def test_comment_policy_defaults_to_all(self):
+        self.assertEqual(parsed(review=REVIEW).review.comment_policy, "all")
+
+    def test_comment_policy_blocking_only_is_read(self):
+        found = parsed(review={**REVIEW, "comment_policy": "blocking-only"}).review
+        self.assertEqual(found.comment_policy, "blocking-only")
+
     def test_refuses_each_bad_shape(self):
         def with_(**changes):
             out = copy.deepcopy(REVIEW)
@@ -80,6 +87,8 @@ class Review(unittest.TestCase):
             "a bound of zero": with_(review_minutes=0),
             "a bound that is a string": with_(watch_hours="24"),
             "a bound that is a bool": with_(watch_hours=True),
+            "unknown comment policy": with_(comment_policy="x"),
+            "comment policy not a string": with_(comment_policy=1),
         }
         for name, value in bad.items():
             with self.subTest(name), self.assertRaises(InstanceFileError):
