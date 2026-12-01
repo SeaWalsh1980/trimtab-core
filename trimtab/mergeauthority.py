@@ -68,7 +68,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote
 
-from trimtab import actions, config, planscope
+from trimtab import actions, config, mergepolicy, planscope
 from trimtab.capture.sources import PER_PAGE, GhApi, Run, SourceError
 
 CHECK_NAME = "plan-scope"
@@ -212,6 +212,7 @@ class Accounts:
     admin: str
     approver: str  # "" when none is configured: then no approver review counts
     agent: str = ""  # "" when none is configured: then the approver route is closed
+    policy_merger: str = ""  # "" when none is configured: then no policy-route approval counts (ADR 0085)
 
 
 @dataclass(frozen=True)
@@ -230,6 +231,19 @@ class Pull:
     draft: bool
     merged: bool
     labels: tuple[str, ...]
+    auto_merge: bool = False  # GitHub's auto-merge is on: a merge it makes is not recorded under the merger's identity
+
+
+@dataclass(frozen=True)
+class PolicyRoute:
+    """What the merge policy says of a PR the policy merger approved, read only when that approval is the one it
+    rests on (ADR 0085)."""
+
+    judgement: mergepolicy.Judgement
+    checker_in_tree: bool
+
+
+PolicyRead = Callable[[], "PolicyRoute | None"]
 
 
 @dataclass(frozen=True)
@@ -253,7 +267,8 @@ class ActionResult:
     problems: tuple[str, ...]
 
 
-def accounts(admin: str, approver: str | None, agent: str | None = None) -> Accounts:
+def accounts(admin: str, approver: str | None, agent: str | None = None,
+             policy_merger: str | None = None) -> Accounts:
     """The configured logins, compared as GitHub compares them: without case."""
     admin, approver = admin.strip(), (approver or "").strip()
     if not admin:
@@ -263,7 +278,14 @@ def accounts(admin: str, approver: str | None, agent: str | None = None) -> Acco
         raise MergeAuthorityError("the approver and admin logins are the same; the configuration is wrong")
     if agent and agent.casefold() in (admin.casefold(), approver.casefold()):
         raise MergeAuthorityError("the agent login is also the admin or approver login; the configuration is wrong")
-    return Accounts(admin, approver, agent)
+    merger = (policy_merger or "").strip()
+    if merger:
+        if mergepolicy.bot_token(merger) is None:
+            raise MergeAuthorityError("the policy merger login is not an App's name; the configuration is wrong")
+        if merger.casefold() in (admin.casefold(), approver.casefold(), agent.casefold()):
+            raise MergeAuthorityError("the policy merger login is also the admin, approver or agent login; "
+                                      "the configuration is wrong")
+    return Accounts(admin, approver, agent, merger)
 
 
 def job_workflows(pairs: list[str] | None) -> dict[str, str]:
@@ -469,17 +491,18 @@ def _listed(paths: list[str]) -> str:
 
 
 def route_problems(who: Accounts, pr: Pr, last: dict[str, Review], checker_in_tree: bool, read: RouteRead,
-                   own: bool = False) -> list[str]:
-    """Why the approver's approval cannot carry this PR; empty when the approver route is open."""
+                   own: bool = False, label: str = "approver route") -> list[str]:
+    """Why the approver's approval cannot carry this PR; empty when the approver route is open. The policy route
+    (ADR 0085) rests on the same facts, under its own `label`."""
     if not who.agent:
-        return ["no agent login is configured, so the approver route is closed"]
+        return [f"no agent login is configured, so the {label} is closed"]
     if checker_in_tree:
         # A second PR into a branch the agent wrote would run that branch's checker, so plan-scope's refusal of
         # that PR, which the route rests on, proves nothing here.
-        return ["approver route closed: the repository runs its checker from its own tree"]
+        return [f"{label} closed: the repository runs its checker from its own tree"]
     facts = read()
     if facts is None:
-        return ["the approver route's facts were not read"]
+        return [f"the {label}'s facts were not read"]
     problems = []
     if facts.author.casefold() != who.agent.casefold():
         problems.append(f"the PR was opened by {facts.author or 'an unknown account'}, not {who.agent}")
@@ -499,19 +522,21 @@ def route_problems(who: Accounts, pr: Pr, last: dict[str, Review], checker_in_tr
     admin = last.get(who.admin.casefold())
     if admin and admin.state == "DISMISSED":
         problems.append(f"{who.admin}'s last review was dismissed")
-    return [f"approver route closed: {p}" for p in problems]
+    return [f"{label} closed: {p}" for p in problems]
 
 
 def decide(pr: Pr, who: Accounts, paths: list[str], checker_in_tree: bool, reviews: list[Review],
-           runs: list[CheckRun], route: RouteRead = lambda: None) -> Result:
+           runs: list[CheckRun], route: RouteRead = lambda: None, policy: PolicyRead = lambda: None) -> Result:
     """Judge the PR. `route` is called only when the approver's approval is the one the PR would pass on, so a
-    failed read can only stop the approver."""
-    last = last_reviews(reviews, (who.admin, who.approver))
+    failed read can only stop the approver; `policy` only when the policy merger's is (ADR 0085), so a broken
+    policy can only stop the merger."""
+    last = last_reviews(reviews, (who.admin, who.approver, who.policy_merger))
     problems = _changes_requested(who, last)
 
     branch = planscope.plan_of(pr.head_ref)
     if branch.ref is planscope.Ref.NOT_PLAN:
-        eligible, why = (who.admin,), "the head is not a plan branch"
+        eligible = (who.admin, who.policy_merger) if who.policy_merger else (who.admin,)
+        why = "" if who.policy_merger else "the head is not a plan branch"
     else:
         scope = plan_scope_problem(runs)
         if scope:
@@ -528,14 +553,27 @@ def decide(pr: Pr, who: Accounts, paths: list[str], checker_in_tree: bool, revie
         problems.append(f"no approval from {names} on the head commit {pr.head[:12]}{reason}{detail}")
     elif approved[0] == who.approver:
         problems += route_problems(who, pr, last, checker_in_tree, route)
+    elif approved[0] == who.policy_merger:
+        problems += _policy_route_problems(pr, who, last, policy, route)
     if problems:
         return Result("", tuple(problems))
     return Result(approved[0], ())
 
 
+def _policy_route_problems(pr: Pr, who: Accounts, last: dict[str, Review], policy: PolicyRead,
+                           route: RouteRead) -> list[str]:
+    """Why the policy merger's approval cannot carry this PR: the merge policy at the base judges its diff, and the
+    same server facts as the approver route (author, pushes, checks, containment, freshness) must hold."""
+    held = policy()
+    if held is None:
+        return ["merge policy: the policy was not read"]
+    problems = [f"merge policy: {p}" for p in held.judgement.problems]
+    return problems + route_problems(who, pr, last, held.checker_in_tree, route, label="policy route")
+
+
 def _changes_requested(who: Accounts, last: dict[str, Review]) -> list[str]:
     problems = []
-    for login in (who.admin, who.approver):
+    for login in (who.admin, who.approver, who.policy_merger):
         r = last.get(login.casefold()) if login else None
         if r and r.state == "CHANGES_REQUESTED":
             problems.append(f"{login} requested changes; that voids every approval until they approve again")
@@ -720,7 +758,7 @@ def read_pull(api: GhApi, repository: str, number: int) -> Pull:
         pr = Pr(repository, (head["repo"] or {}).get("full_name") or "", head["ref"], head["sha"], base["ref"],
                 base["repo"]["default_branch"])
         pull = Pull(pr, _login(data["user"], what), data["state"], data["draft"], data["merged"],
-                    tuple(label["name"] for label in data["labels"]))
+                    tuple(label["name"] for label in data["labels"]), data.get("auto_merge") is not None)
     except (KeyError, TypeError, AttributeError) as err:
         raise MergeAuthorityError(f"{what} returned unexpected JSON") from err
     if not (all(isinstance(v, str) for v in (pr.head_repo, pr.head_ref, pr.head, pr.base_ref, pr.default_branch,
@@ -1099,11 +1137,30 @@ def check(repo: str, pr: Pr, number: int, base: str, who: Accounts, run: Run | N
     reviews = read_reviews(api, pr.repository, number)
     runs = read_check_runs(api, pr.repository, pr.head) if is_plan else []
 
+    def read_diff() -> tuple[list[planscope.Change], bool]:
+        """The diff and whether the checker runs from the tree: held already for a plan head, read here, only when
+        the policy merger's approval needs them, for any other (ADR 0085)."""
+        if is_plan:
+            return found, checker_in_tree
+        try:
+            return planscope.changes(repo, base, pr.head), bool(planscope.present(repo, base, [CHECKER_MARK]))
+        except planscope.PlanScopeError as err:
+            raise MergeAuthorityError(str(err)) from err
+
     def route() -> RouteFacts:
         # The job judges the tip as it started (ADR 0065); the App's own step compares the server's tip.
-        return fresh(read_route_facts(api, pr, number, workflows), repo, base, pr, found, tip=None)
+        return fresh(read_route_facts(api, pr, number, workflows), repo, base, pr, read_diff()[0], tip=None)
 
-    return decide(pr, who, paths, checker_in_tree, reviews, runs, route)
+    def policy() -> PolicyRoute:
+        changes, in_tree = read_diff()
+        try:
+            inputs = mergepolicy.read_policy_inputs(repo, base)
+        except mergepolicy.ReadError as err:
+            raise MergeAuthorityError(str(err)) from err
+        held = mergepolicy.assess(inputs, changes, who.policy_merger, who.agent, lambda path: admin_only(path, in_tree))
+        return PolicyRoute(held, in_tree)
+
+    return decide(pr, who, paths, checker_in_tree, reviews, runs, route, policy)
 
 
 def fresh(facts: RouteFacts, repo: str, base: str, pr: Pr, found: list[planscope.Change], *,

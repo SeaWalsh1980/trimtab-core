@@ -337,7 +337,9 @@ def wide(pattern: str, path: str) -> bool:
     the contents of what it names, `*` across `/` and dotfiles. For an exclusion a doubt is a yes."""
     text = pattern.strip()
     anchored = text.startswith("/")
-    core = text.lstrip("/").rstrip("/")
+    # `**/` may match no segment at all (`a/**/b` names `a/b`), and `*` already crosses `/`, so it reads as `*`: it
+    # also matches `ab`, which only over-reads.
+    core = text.lstrip("/").rstrip("/").replace("**/", "*")
     if not core:
         return True
     forms = [core, f"{core}/*"] + ([] if anchored else [f"*/{core}", f"*/{core}/*"])
