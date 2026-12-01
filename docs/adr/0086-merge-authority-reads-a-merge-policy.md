@@ -167,6 +167,8 @@ Findings from review of the commits changed the code, each with tests:
   seat. Each now fails the catch-all.
 - `nested` is accepted but this module reads only the root file. Any other approvals file under a
   `.claude` folder at any depth, or a folder or file named `approvals`, now closes the route.
+- An allow pattern such as `*/**` or `?/**` passed as "not the whole tree", because only a leading `**`
+  or a bare `*` was refused. An allow pattern whose first segment names nothing is now refused.
 - The diff was read twice on the policy route; it is read once.
 - The instance record is no longer cited by its bare number from code.
 - A second, redundant "armed" gate in `check-policy-merge` was removed with the test that reached it
