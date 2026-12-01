@@ -29,7 +29,8 @@ ACCOUNTS = {"admin", "agent", "approver"}
 NO_ID_FIELDS = {"cloud", "routines"}
 ENFORCEMENT = {"record", "projects"}
 JOB = {"workflow", "job"}
-REVIEW = {"run", "facts", "login", "rerequest_label", "tags", "review_minutes", "watch_hours"}
+REVIEW = {"run", "facts", "login", "rerequest_label", "tags", "review_minutes", "watch_hours", "comment_policy"}
+COMMENT_POLICIES = ("all", "blocking-only")  # ADR 0088 decision 5: "blocking-only" opts a repo in
 RUN_JOB = {"workflow", "job", "event"}
 TAGS = {"fixed", "wrong", "intentional", "moot", "deferred"}
 TAG = re.compile(r"^\[[a-z-]{1,20}\]$")
@@ -61,6 +62,7 @@ class ReviewConfig:
     tags: MappingProxyType
     review_minutes: int = 60
     watch_hours: int = 24
+    comment_policy: str = "all"  # ADR 0088: "blocking-only" threads only CRITICAL/HIGH
 FIX_LIMITS = {"markers", "thresholds"}
 FIX_LIST_LIMIT = 200
 FIX_ITEM_LIMIT = 300
@@ -211,9 +213,12 @@ def _review(obj: object) -> ReviewConfig:
         raise InstanceFileError(f"review.tags must name exactly {sorted(TAGS)}")
     if not all(isinstance(v, str) and TAG.fullmatch(v) for v in tags.values()) or len(set(tags.values())) != len(TAGS):
         raise InstanceFileError("review.tags: each tag is a distinct word in square brackets, such as [fixed]")
+    policy = obj.get("comment_policy", "all")
+    if not isinstance(policy, str) or policy not in COMMENT_POLICIES:
+        raise InstanceFileError('review.comment_policy must be "all" or "blocking-only"')
     return ReviewConfig(run_ref, event, facts, login, label, MappingProxyType(dict(tags)),
                         _bound(obj.get("review_minutes"), "review.review_minutes", 60, 24 * 60),
-                        _bound(obj.get("watch_hours"), "review.watch_hours", 24, 24 * 14))
+                        _bound(obj.get("watch_hours"), "review.watch_hours", 24, 24 * 14), policy)
 
 
 def _strings(value: object, key: str) -> tuple[str, ...]:
