@@ -529,6 +529,9 @@ class Selection:
     # Why a run that did not fail still looked at nothing beyond the floor (no
     # config): its unselected rows read "not evaluated", never "no signal".
     unevaluated_why: str = ""
+    # True once any unmapped entry was not scanned for signals (a binary or
+    # malformed one). An unmapped text file is scanned and does not set it.
+    unscanned: bool = False
     # Rows the docs-only rule removed (row -> why they had been selected).
     suppressed: dict[str, list[str]] = field(default_factory=dict)
 
@@ -537,7 +540,11 @@ class Selection:
         if reason not in reasons:
             reasons.append(reason)
 
-    def add_unmapped(self, what: str) -> None:
+    def add_unmapped(self, what: str, scanned: bool = False) -> None:
+        """Record an unmapped entry. Unless the caller scanned its content it
+        counts as unscanned, so the report never claims a look it did not take."""
+        if not scanned:
+            self.unscanned = True
         if what not in self.unmapped:
             self.unmapped.append(what)
 
@@ -557,7 +564,10 @@ def classify_path(path: str) -> set[str]:
         # Project settings, rules, agents, overrides, lock and the write
         # allowlist: harness and security-control territory.
         classes |= {"agent_docs", "sec7"}
-    if (parts and parts[0] in AGENT_ROOTS) or name in {"CLAUDE.md", "SKILL.md"}:
+    # Root HARNESS.md is the registry `trimtab registry` generates on every rules
+    # change: agent-facing prose. Only that exact path; a nested or renamed file
+    # is unknown markdown and fails closed.
+    if (parts and parts[0] in AGENT_ROOTS) or name in {"CLAUDE.md", "SKILL.md"} or path == "HARNESS.md":
         classes.add("agent_docs")
         if parts and parts[0] in AGENT_ROOTS and not ext:
             # An extensionless file here is an executable (a hook, a script):
@@ -647,7 +657,8 @@ def select(
             sel.add_unmapped(f"{fc.path} (a changed line holds a NUL byte; content unseen)")
         classes = classify_path(fc.path)
         if not classes:
-            sel.add_unmapped(fc.path)
+            # Scanned only when git showed text; a binary file has no lines.
+            sel.add_unmapped(fc.path, scanned=fc.path not in diff.binary)
             # An unrecognised text file still has lines: scan them, so a run
             # that fails closed on it still picks up the signal rows. A binary
             # one has none to scan and stays reported as unseen.
@@ -853,9 +864,11 @@ def build_report(
                 rule = f"not evaluated ({selection.unevaluated_why}): {rt.rule}"
             elif not selection.evaluated:
                 rule = f"not evaluated (the run failed): {rt.rule}"
-            elif selection.unmapped:
+            elif selection.unmapped and selection.unscanned:
                 rule = ("no signal in the scanned input (a binary or malformed unmapped "
                         f"entry was not scanned): {rt.rule}")
+            elif selection.unmapped:
+                rule = f"no signal (unmapped text files were scanned): {rt.rule}"
             else:
                 rule = f"no signal: {rt.rule}"
             if rt.undetected:
