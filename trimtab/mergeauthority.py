@@ -564,10 +564,17 @@ def _policy_route_problems(pr: Pr, who: Accounts, last: dict[str, Review], polic
                            route: RouteRead) -> list[str]:
     """Why the policy merger's approval cannot carry this PR: the merge policy at the base judges its diff, and the
     same server facts as the approver route (author, pushes, checks, containment, freshness) must hold."""
+    problems = []
+    # What the event says, as `policymerge.pull_problems` reads it; the label, draft, auto-merge and merge-count
+    # reads are the merge-time check's (ADR 0085): a pass here is not leave to merge.
+    if pr.head_repo.casefold() != pr.repository.casefold():
+        problems.append(f"merge policy: the head is in {pr.head_repo!r}, not this repository")
+    if not planscope.targets_default(pr.base_ref, pr.default_branch):
+        problems.append(f"merge policy: the PR targets {pr.base_ref!r}, not the default branch")
     held = policy()
     if held is None:
-        return ["merge policy: the policy was not read"]
-    problems = [f"merge policy: {p}" for p in held.judgement.problems]
+        return [*problems, "merge policy: the policy was not read"]
+    problems += [f"merge policy: {p}" for p in held.judgement.problems]
     return problems + route_problems(who, pr, last, held.checker_in_tree, route, label="policy route")
 
 

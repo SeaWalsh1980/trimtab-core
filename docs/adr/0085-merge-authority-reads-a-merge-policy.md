@@ -114,6 +114,12 @@ merges, with a decision record, changes them; no input and no agent can.
 - **Negative, accepted:** no size cap, so a merge in an eligible class can carry any amount of text.
   Docs are read by agents, so this is a channel into them. The path class, CODEOWNERS and the daily
   limit bound it; the admin can re-add a cap in a later record if observe-mode shows a need.
+- **Negative, accepted:** a pass of the `merge-authority` job on the merger's approval is not leave to
+  merge. The limit, the auto-merge refusal, the labels and the draft test are read only by
+  `check-policy-merge`, as ADR 0048 put the limit at merge time. GitHub cannot restrict who clicks
+  merge (ADR 0043), so a merge by another account around that step is limited by neither; the
+  wrap-merged skill's `merged_by` check still stops a chain after it, and the merger's identity is
+  what the count keys on. The job does refuse a fork's head and a base other than the default branch.
 - **Negative, accepted:** the count is read from at most 1,000 repository events a day. A repository
   with more refuses every merge until the window quiets. It fails safe.
 - **Negative, accepted:** the policy is judged by this module and not by the vendor's check. A schema
