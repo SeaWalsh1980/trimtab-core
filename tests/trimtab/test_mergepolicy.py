@@ -1,4 +1,4 @@
-"""The merge policy (ADR 0085): the approvals file, the globs, CODEOWNERS, a diff judged against them, and the reads.
+"""The merge policy (ADR 0086): the approvals file, the globs, CODEOWNERS, a diff judged against them, and the reads.
 
 Each refusal has a test of its own that fails without the guard (the mutation trial in the ADR removes them one at
 a time)."""

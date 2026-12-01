@@ -1,4 +1,4 @@
-"""The merge policy in merge-authority and check-policy-merge (ADR 0085): a policy merger's approval, judged against the
+"""The merge policy in merge-authority and check-policy-merge (ADR 0086): a policy merger's approval, judged against the
 policy at the base and the approver route's server facts, and what the merger runs just before it merges.
 
 Where a test names a guard, it fails without that guard (the ADR's mutation trial)."""

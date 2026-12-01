@@ -1,4 +1,4 @@
-"""What the policy merger runs right before it merges: one PR, one head, from the server's facts (ADR 0085).
+"""What the policy merger runs right before it merges: one PR, one head, from the server's facts (ADR 0086).
 
 `check-merge-authority` judges a PR at one moment from the event and may pass it on the policy merger's approval
 (`mergeauthority.decide`). A pass there is not leave to merge, for the reason `check-approver-route` is not the

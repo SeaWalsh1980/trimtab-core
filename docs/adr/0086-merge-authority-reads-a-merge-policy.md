@@ -1,4 +1,4 @@
-# 0085. merge-authority reads a merge policy, for a policy merger that is not armed
+# 0086. merge-authority reads a merge policy, for a policy merger that is not armed
 
 ## Status
 

@@ -212,7 +212,7 @@ class Accounts:
     admin: str
     approver: str  # "" when none is configured: then no approver review counts
     agent: str = ""  # "" when none is configured: then the approver route is closed
-    policy_merger: str = ""  # "" when none is configured: then no policy-route approval counts (ADR 0085)
+    policy_merger: str = ""  # "" when none is configured: then no policy-route approval counts (ADR 0086)
 
 
 @dataclass(frozen=True)
@@ -237,7 +237,7 @@ class Pull:
 @dataclass(frozen=True)
 class PolicyRoute:
     """What the merge policy says of a PR the policy merger approved, read only when that approval is the one it
-    rests on (ADR 0085)."""
+    rests on (ADR 0086)."""
 
     judgement: mergepolicy.Judgement
     checker_in_tree: bool
@@ -493,7 +493,7 @@ def _listed(paths: list[str]) -> str:
 def route_problems(who: Accounts, pr: Pr, last: dict[str, Review], checker_in_tree: bool, read: RouteRead,
                    own: bool = False, label: str = "approver route") -> list[str]:
     """Why the approver's approval cannot carry this PR; empty when the approver route is open. The policy route
-    (ADR 0085) rests on the same facts, under its own `label`."""
+    (ADR 0086) rests on the same facts, under its own `label`."""
     if not who.agent:
         return [f"no agent login is configured, so the {label} is closed"]
     if checker_in_tree:
@@ -528,7 +528,7 @@ def route_problems(who: Accounts, pr: Pr, last: dict[str, Review], checker_in_tr
 def decide(pr: Pr, who: Accounts, paths: list[str], checker_in_tree: bool, reviews: list[Review],
            runs: list[CheckRun], route: RouteRead = lambda: None, policy: PolicyRead = lambda: None) -> Result:
     """Judge the PR. `route` is called only when the approver's approval is the one the PR would pass on, so a
-    failed read can only stop the approver; `policy` only when the policy merger's is (ADR 0085), so a broken
+    failed read can only stop the approver; `policy` only when the policy merger's is (ADR 0086), so a broken
     policy can only stop the merger."""
     last = last_reviews(reviews, (who.admin, who.approver, who.policy_merger))
     problems = _changes_requested(who, last)
@@ -566,7 +566,7 @@ def _policy_route_problems(pr: Pr, who: Accounts, last: dict[str, Review], polic
     same server facts as the approver route (author, pushes, checks, containment, freshness) must hold."""
     problems = []
     # What the event says, as `policymerge.pull_problems` reads it; the label, draft, auto-merge and merge-count
-    # reads are the merge-time check's (ADR 0085): a pass here is not leave to merge.
+    # reads are the merge-time check's (ADR 0086): a pass here is not leave to merge.
     if pr.head_repo.casefold() != pr.repository.casefold():
         problems.append(f"merge policy: the head is in {pr.head_repo!r}, not this repository")
     if not planscope.targets_default(pr.base_ref, pr.default_branch):
@@ -1146,7 +1146,7 @@ def check(repo: str, pr: Pr, number: int, base: str, who: Accounts, run: Run | N
 
     def read_diff() -> tuple[list[planscope.Change], bool]:
         """The diff and whether the checker runs from the tree: held already for a plan head, read here, only when
-        the policy merger's approval needs them, for any other (ADR 0085)."""
+        the policy merger's approval needs them, for any other (ADR 0086)."""
         if is_plan:
             return found, checker_in_tree
         try:

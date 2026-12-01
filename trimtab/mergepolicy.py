@@ -1,4 +1,4 @@
-"""The merge policy: what the approvals file at the base lets the policy merger merge (ADR 0085, building on ADR 0048
+"""The merge policy: what the approvals file at the base lets the policy merger merge (ADR 0086, building on ADR 0048
 in the Trimtab instance).
 
 A later merge policy may let a separate GitHub App, the policy merger, merge some PRs that are not a plan run's. This
@@ -57,7 +57,7 @@ PATH_LIMIT = 512
 CODEOWNERS_LINES = 2000
 WILD_LIMIT = 3  # `**` segments in one allow pattern
 SHOWN = 5
-# Constants, changed only by a PR the admin merges and a decision record (ADR 0085): no input can move them.
+# Constants, changed only by a PR the admin merges and a decision record (ADR 0086): no input can move them.
 MERGE_LIMIT = 20
 WINDOW = timedelta(hours=24)
 EVENT_PAGES = 10

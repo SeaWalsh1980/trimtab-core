@@ -1538,7 +1538,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the agent login, from the same configuration; without it the approver route is closed")
     ma.add_argument("--policy-merger", metavar="LOGIN",
                     help="the policy merger App's login, from the same configuration; without it the merge policy is "
-                         "never read and no policy-route approval counts (ADR 0085)")
+                         "never read and no policy-route approval counts (ADR 0086)")
     ma.add_argument("--job-workflow", action="append", metavar="CHECK=PATH",
                     help="the workflow that must run this Actions-bound required check, from the same configuration; "
                          "repeat per check. A check with none closes the approver route")
@@ -1548,7 +1548,7 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("check-policy-merge",
                         help="what the policy merger App runs before it merges: prints verdict=act, noop or refuse for "
                              "one PR on one head, from the server's facts and the merge policy at the base "
-                             "(ADR 0085). Only verdict=act may merge")
+                             "(ADR 0086). Only verdict=act may merge")
     pm.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the repository")
     pm.add_argument("--pr", required=True, type=int, metavar="N", help="the PR's number")
     pm.add_argument("--head", required=True, metavar="SHA",
