@@ -1602,7 +1602,8 @@ def test_a_failed_run_reports_unexamined_rows_as_not_evaluated(capsys):
 
 
 def test_unmapped_input_says_no_signal_only_in_what_was_scanned():
-    rep = report_for(diff("blob.xyz", "app/a.py"))
+    rep = report_for(triage.DiffInfo(
+        (triage.FileChange("blob.xyz"), triage.FileChange("app/a.py")), binary=("blob.xyz",)))
 
     assert all(r.startswith("no signal in the scanned input") for r in skipped_rules(rep).values())
 
@@ -1754,7 +1755,7 @@ def test_the_comment_shows_unmapped_and_unvalidated_and_skip_rules_as_visible_te
     visible_with_spans = outside_json(out)
     assert "Unmapped" in visible_with_spans and "blob.xyz" in visible_with_spans
     assert "Unvalidated items" in visible_with_spans and "TT-9" in visible_with_spans
-    assert "no signal in the scanned input" in visible_with_spans
+    assert "no signal (unmapped text files were scanned)" in visible_with_spans
 
 
 # --- M3: the comment fits GitHub's limit -------------------------------------------------------
@@ -2341,7 +2342,7 @@ def test_an_unmapped_text_file_still_selects_signal_rows_and_fails_closed():
 
 
 def test_the_skipped_label_says_what_was_not_scanned_when_input_is_unmapped():
-    rep = report_for(diff("lib/a.bin"))
+    rep = report_for(triage.DiffInfo((triage.FileChange("lib/a.bin"),), binary=("lib/a.bin",)))
 
     assert all(r.startswith("no signal in the scanned input") for r in skipped_rules(rep).values())
     assert "binary or malformed" in next(iter(skipped_rules(rep).values()))
@@ -3333,6 +3334,96 @@ def test_an_upper_case_word_ending_in_id_before_a_colon_fails_closed_and_that_is
     _ids, problems = triage.parse_items_text(f"- id: ENG-7\n{line}\n")
 
     assert problems
+
+
+# --- root HARNESS.md is a known agent-facing file --------------------------------------------
+
+
+def test_a_harness_md_only_diff_is_not_fail_closed_and_selects_harness_rows():
+    sel = select(diff("HARNESS.md"), (), floor=True)
+
+    assert not sel.fail_closed and sel.unmapped == []
+    assert {"3", "15"} <= set(sel.rows) and set(sel.rows) >= FLOOR
+
+
+def test_a_harness_md_only_diff_is_not_the_docs_only_shortcut():
+    sel = select(diff("HARNESS.md"), ())
+
+    assert set(sel.rows) == {"3", "15"} and sel.suppressed == {}
+
+
+def test_a_rules_pr_that_regenerates_harness_md_is_not_fail_closed():
+    d = diff("HARNESS.md", "rules/AgentWorkflows.md", "rules/AuthorisedPlanRuns.md")
+    sel = select(d, ["AGW-4", "NRM-3", "SEC-7", "ENG-7"], floor=True)
+
+    assert not sel.fail_closed and sel.unmapped == []
+    assert {"3", "15", "6"} <= set(sel.rows)
+
+
+@parametrize("path", ["sub/HARNESS.md", "NOTES.md", "harness.md", "HARNESS.md.bak"])
+def test_other_markdown_outside_the_known_roots_stays_unmapped_and_fails_closed(path):
+    sel = select(diff("HARNESS.md", path), (), floor=True)
+
+    assert sel.fail_closed and sel.unmapped == [path]
+    assert FAIL_CLOSED <= set(sel.rows)
+
+
+def test_the_skipped_label_for_an_unmapped_text_file_does_not_claim_it_was_unscanned():
+    rep = report_for(diff("NOTES.md", added=["queue.publish(x)"]))
+
+    rules = skipped_rules(rep)
+    assert not any("binary or malformed" in r for r in rules.values())
+    assert all(r.startswith("no signal (unmapped text files were scanned)") for r in rules.values())
+
+
+def test_the_skipped_label_for_an_unmapped_binary_file_still_says_it_was_unscanned():
+    rep = report_for(triage.DiffInfo((triage.FileChange("NOTES.md"),), binary=("NOTES.md",)))
+
+    assert all("binary or malformed" in r for r in skipped_rules(rep).values())
+
+
+def test_a_nul_byte_in_an_unmapped_text_file_keeps_the_unscanned_label():
+    d = triage.DiffInfo((triage.FileChange("NOTES.md", "M", None, ("a\x00b",)),))
+
+    assert all("binary or malformed" in r for r in skipped_rules(report_for(d)).values())
+
+
+def test_a_deleted_root_harness_md_is_not_fail_closed():
+    sel = select(diff("HARNESS.md", status="D"), ())
+
+    assert not sel.fail_closed and {"3", "15"} <= set(sel.rows)
+
+
+def test_a_rename_into_root_harness_md_is_not_fail_closed():
+    sel = select(diff(("HARNESS.md", "R100", "docs/old.md")), ())
+
+    assert not sel.fail_closed and {"3", "15"} <= set(sel.rows)
+
+
+def test_a_rename_out_of_root_harness_md_to_an_unknown_name_fails_closed():
+    sel = select(diff(("NOTES.md", "R100", "HARNESS.md")), ())
+
+    assert sel.fail_closed and sel.unmapped == ["NOTES.md"]
+
+
+def test_an_unmapped_rename_source_keeps_the_unscanned_label():
+    d = diff(("docs/new.md", "R100", "NOTES.md"))
+
+    assert all("binary or malformed" in r for r in skipped_rules(report_for(d)).values())
+
+
+def test_an_unmapped_item_id_keeps_the_unscanned_label_on_a_clean_text_diff():
+    rep = report_for(diff("app/a.py"), ["ZZZ-9"])
+
+    assert rep["unmapped"] and all(
+        "binary or malformed" in r for r in skipped_rules(rep).values())
+
+
+def test_one_unscanned_file_among_unmapped_text_keeps_the_unscanned_label():
+    d = triage.DiffInfo((triage.FileChange("NOTES.md"), triage.FileChange("blob.xyz")),
+                        binary=("blob.xyz",))
+
+    assert all("binary or malformed" in r for r in skipped_rules(report_for(d)).values())
 
 
 ReviewTriageTests = build_tests(globals(), "ReviewTriageTests")
