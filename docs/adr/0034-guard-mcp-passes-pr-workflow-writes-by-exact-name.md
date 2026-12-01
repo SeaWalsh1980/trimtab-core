@@ -18,6 +18,9 @@ Amended 2026-10-18: `mcp__ccd_session_mgmt__send_message` asks again; the
 subscription and the PR-edit rule stand. See
 [Amendment (2026-10-18)](#amendment-2026-10-18).
 
+That amendment is superseded by [ADR 0087](0087-guard-mcp-passes-archive-session-and-send-message-by-exact-name.md)
+(proposed): `send_message` passes by exact full name on its own list.
+
 ## Context
 
 A session that opens a pull request then drives it: it edits the PR's title
