@@ -151,18 +151,19 @@ class TheAccounts(unittest.TestCase):
 
     # The shared login is an App's, so only the collision, not the App-name check, can refuse it.
     SHARED = "shared-app[bot]"
+    OTHER_CASE = "SHARED-APP[bot]"  # the same login in GitHub's eyes; the suffix stays lower case
 
     def test_a_merger_that_is_also_the_admin_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
-            mergeauthority.accounts(self.SHARED, tm.APPROVER, tm.AGENT, self.SHARED.upper())
+            mergeauthority.accounts(self.SHARED, tm.APPROVER, tm.AGENT, self.OTHER_CASE)
 
     def test_a_merger_that_is_also_the_approver_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
-            mergeauthority.accounts(tm.ADMIN, self.SHARED, tm.AGENT, self.SHARED.upper())
+            mergeauthority.accounts(tm.ADMIN, self.SHARED, tm.AGENT, self.OTHER_CASE)
 
     def test_a_merger_that_is_also_the_agent_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
-            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, self.SHARED, self.SHARED.upper())
+            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, self.SHARED, self.OTHER_CASE)
 
     def test_a_merger_that_is_nobody_else_is_kept_beside_other_apps(self):
         who = mergeauthority.accounts("one[bot]", "two[bot]", "three[bot]", "four[bot]")
