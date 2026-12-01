@@ -149,17 +149,25 @@ class TheAccounts(unittest.TestCase):
     def test_no_merger_is_the_empty_login(self):
         self.assertEqual(mergeauthority.accounts(tm.ADMIN, tm.APPROVER, tm.AGENT).policy_merger, "")
 
+    # The shared login is an App's, so only the collision, not the App-name check, can refuse it.
+    SHARED = "shared-app[bot]"
+
     def test_a_merger_that_is_also_the_admin_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
-            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, tm.AGENT, tm.ADMIN.upper())
+            mergeauthority.accounts(self.SHARED, tm.APPROVER, tm.AGENT, self.SHARED.upper())
 
     def test_a_merger_that_is_also_the_approver_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
-            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, tm.AGENT, tm.APPROVER)
+            mergeauthority.accounts(tm.ADMIN, self.SHARED, tm.AGENT, self.SHARED.upper())
 
     def test_a_merger_that_is_also_the_agent_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
-            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, tm.AGENT, tm.AGENT)
+            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, self.SHARED, self.SHARED.upper())
+
+    def test_a_merger_that_is_nobody_else_is_kept_beside_other_apps(self):
+        who = mergeauthority.accounts("one[bot]", "two[bot]", "three[bot]", "four[bot]")
+
+        self.assertEqual(who.policy_merger, "four[bot]")
 
     def test_a_merger_login_without_the_bot_suffix_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
