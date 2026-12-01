@@ -343,6 +343,32 @@ Steps:
 
 ### Task 3 (PR B, a security control): wire the workflow
 
+**Blocked until the groundwork exists (found 2026-12-01, building PR A).** Reading
+`claude-code-review.yml` showed that trimtab-core has neither of the things this task assumed:
+
+- **No facts job.** The workflow has one job, `claude-review`. Nothing emits `TRIMTAB-REVIEW v1` or
+  `TRIMTAB-THREAD v1` lines, so there is no facts step for `trimtab review-findings` to join. ADR
+  0063's E3 facts exist only in consuming projects that configure them.
+- **No `review` instance config.** trimtab-core's `.claude/` holds only `write-allowlist`, so there
+  is no `review` key in which to set `comment_policy`.
+
+The workflow also leaves out `synchronize` on purpose, to save Actions minutes, and re-reviews by
+toggling draft and ready. Option A reverses that, and the operator accepted that cost.
+
+The operator chose to wait. Two prerequisites, each needing its own design and plan, come before
+this task:
+
+1. **G1, a facts job** for trimtab-core's review: a separate job with no model step (E3). It
+   reads the run's review comments and summary through the API and emits one `TRIMTAB-REVIEW v1`
+   line, the `TRIMTAB-THREAD v1` lines and, through `trimtab review-findings`, the
+   `TRIMTAB-FINDING v1` lines. It is a security control, so it goes in its own PR.
+2. **G2, a home for trimtab-core's `review` config**: where the instance file lives, its `run`,
+   `facts`, `login`, `rerequest_label` and `tags`, and `comment_policy: "blocking-only"`.
+
+Once G1 and G2 have merged, re-read the workflow and re-plan the steps below against it. The steps
+below are the original plan, kept for reference and not yet valid. Its last step, turning on
+`comment_policy`, becomes part of G2.
+
 **Files:**
 
 - Modify: `.github/workflows/claude-code-review.yml`.
