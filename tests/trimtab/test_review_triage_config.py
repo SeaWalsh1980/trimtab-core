@@ -1,0 +1,398 @@
+"""review-triage.json: what the instance may say, and what a run does with it (ADR 0085).
+
+The file adds rows and names skills; it never lowers the AGW-2 floor. Every
+fault in it fails a run closed, and `trimtab instance --check` rejects it.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+if __name__ == "__main__":  # run as a script: import the package from this checkout
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+try:  # sibling modules when run from tests/trimtab; the package form from the repository root
+    from instance_fixture import env_for, make_instance
+    from parametrized import build_tests, parametrize, raises
+    from review_triage_fixture import CONFIG, DOCUMENT, HARNESS_IDS, text
+    from test_review_triage import FLOOR, World, chosen, diff, run_main
+except ModuleNotFoundError:
+    from tests.trimtab.instance_fixture import env_for, make_instance
+    from tests.trimtab.parametrized import build_tests, parametrize, raises
+    from tests.trimtab.review_triage_fixture import CONFIG, DOCUMENT, HARNESS_IDS, text
+    from tests.trimtab.test_review_triage import FLOOR, World, chosen, diff, run_main
+from trimtab import review_triage as triage
+from trimtab import review_triage_config as config
+from trimtab import roots
+
+TRIMTAB = roots.code_root() / "bin" / "trimtab"
+BAD = config.TriageConfigError
+
+
+def doc(**changes):
+    return text(**changes)
+
+
+def parses(raw):
+    return config.parse(raw, HARNESS_IDS)
+
+
+# --- what the file may hold ---------------------------------------------------------------------------
+
+
+def test_the_table_the_move_began_from_is_a_valid_file_covering_every_item():
+    assert CONFIG.uncovered() == []
+    assert CONFIG.skills("5").recommended == ("trimtab-reviewer", "mattpocock-skills:codebase-design")
+
+
+@parametrize("row", ["2", "3", "4", "6"])
+def test_a_floor_row_cannot_be_named(row):
+    rows = {**DOCUMENT["rows"], row: {"recommended": ["code-review"]}}
+
+    with raises(BAD, "floor row"):
+        parses(doc(rows=rows))
+
+
+def test_row_1a_may_gain_an_alternative_but_not_replace_its_skill():
+    kept = parses(doc(rows={"1a": {"alternatives": ["some-other-review"]}}))
+    assert kept.skills("1a").alternatives == ("some-other-review",)
+
+    with raises(BAD, "floor row"):
+        parses(doc(rows={"1a": {"recommended": ["some-other-review"]}}))
+
+
+@parametrize("version", [0, 2, "1", True, None, 1.5])
+def test_a_schema_version_other_than_1_is_an_error(version):
+    with raises(BAD, "schema_version"):
+        parses(json.dumps({**DOCUMENT, "schema_version": version}))
+
+
+@parametrize("raw", [
+    "not json", "", "[]", "null", '"text"', "{",
+    '{"schema_version": 1, "rows": {}}',
+    '{"schema_version": 1, "rows": {}, "items": {}, "extra": 1}',
+    '{"schema_version": 1, "rows": [], "items": {}}',
+    '{"schema_version": 1, "rows": {}, "items": []}',
+])
+def test_a_file_of_the_wrong_shape_is_an_error(raw):
+    with raises(BAD):
+        parses(raw)
+
+
+@parametrize("raw", [
+    '{"schema_version": 1, "schema_version": 1, "rows": {}, "items": {}}',
+    '{"schema_version": 1, "rows": {"5": {"recommended": []}, "5": {}}, "items": {}}',
+    '{"schema_version": 1, "rows": {}, "items": {"SEC": ["6"], "SEC": []}}',
+])
+def test_a_duplicate_key_is_an_error_where_it_sits(raw):
+    with raises(BAD, "duplicate key"):
+        parses(raw)
+
+
+@parametrize("name", ["Upper", "-lead", "has space", "sl/ash", "", "x" * 65, "ünï", "a;b"])
+def test_a_skill_name_outside_the_fixed_pattern_is_an_error(name):
+    with raises(BAD, "skill name"):
+        parses(doc(rows={"7": {"recommended": [name]}}))
+
+
+@parametrize("value", ["a-skill", None, 7, {"a": 1}, [1], ["a", "a"], ["s%d" % n for n in range(9)]])
+def test_a_skill_list_must_be_a_short_list_of_distinct_names(value):
+    with raises(BAD):
+        parses(doc(rows={"7": {"recommended": value}}))
+
+
+def test_a_skill_cannot_be_both_recommended_and_its_own_alternative():
+    with raises(BAD, "both"):
+        parses(doc(rows={"7": {"recommended": ["x"], "alternatives": ["x"]}}))
+
+
+@parametrize("rows", [{"99": {}}, {"7": {"unknown": []}}, {"7": []}, {"7": "skill"}])
+def test_an_unknown_row_or_row_key_is_an_error(rows):
+    with raises(BAD):
+        parses(doc(rows=rows))
+
+
+@parametrize("key", ["ZZZ", "SEC-99", "sec", "SEC-", "ENG-6.9", "S", "", "SE"])
+def test_an_items_key_that_is_no_harness_prefix_or_id_is_an_error(key):
+    with raises(BAD, "HARNESS.md"):
+        parses(doc(items={**DOCUMENT["items"], key: ["6"]}))
+
+
+@parametrize("value", [["99"], ["a"], [6], "6", None, ["6", "6"], ["6"] * 9])
+def test_an_items_value_must_be_distinct_known_rows(value):
+    with raises(BAD):
+        parses(doc(items={**DOCUMENT["items"], "SEC": value}))
+
+
+def test_a_file_over_64_kib_is_an_error():
+    big = doc(rows={"7": {"recommended": ["x"]}}, items={**DOCUMENT["items"]})
+    padded = big[:-1] + ', "schema_version_": "' + "a" * config.MAX_BYTES + '"}'
+
+    with raises(BAD, "larger"):
+        parses(padded)
+
+
+def test_an_id_key_covers_its_sub_items_and_a_prefix_key_covers_the_prefix():
+    c = parses(doc(items={**DOCUMENT["items"], "SEC-7": ["6", "3"]}))
+
+    assert c.rows_for("SEC-7") == ("6", "3")      # the ID
+    assert c.rows_for("ENG-6.2") == ("10",)        # its major
+    assert c.rows_for("SEC-2.1") == ("6",)         # its prefix
+    assert c.rows_for("ZZZ-1") is None
+
+
+def test_an_item_no_key_covers_is_reported_by_name():
+    items = {k: v for k, v in DOCUMENT["items"].items() if k != "TST"}
+
+    c = parses(doc(items=items))
+
+    assert c.uncovered() == ["TST-1", "TST-2", "TST-3", "TST-4"]
+
+
+# --- a run with the file ---------------------------------------------------------------------------------
+
+
+def test_a_floor_row_is_selected_whatever_the_file_maps(capsys):
+    empty = parses(doc(rows={}, items={k: [] for k in DOCUMENT["items"]}))
+
+    _rc, report, _e = run_main([], World(d=diff("docs/guide.md"), config=empty), capsys)
+
+    assert report["fail_closed"] is False and FLOOR <= chosen(report)
+
+
+def test_the_file_decides_which_row_an_item_selects_and_the_skill_answering_it(capsys):
+    custom = parses(doc(rows={"13": {"recommended": ["my-infra-review"]}},
+                        items={**DOCUMENT["items"], "SEC": ["13"]}))
+    world = World(d=diff("app/a.py"), config=custom)
+
+    _rc, report, _e = run_main(["--items", "SEC-7"], world, capsys)
+
+    by_row = {e["row"]: e for e in report["selected"]}
+    assert by_row["13"]["skills"] == ["my-infra-review"]
+    assert report["config"] == "loaded" and report["fail_closed"] is False
+
+
+def test_an_item_the_instance_no_longer_lists_is_unmapped_and_fails_closed():
+    fewer = config.parse(text(), HARNESS_IDS - {"SEC-7"})
+
+    sel = triage.select(diff("app/a.py"), fewer, ["SEC-7"])
+
+    assert sel.fail_closed and sel.unmapped == ["SEC-7"]
+
+
+def test_a_listed_item_no_key_covers_is_unmapped_and_fails_closed():
+    items = {k: v for k, v in DOCUMENT["items"].items() if k != "TST"}
+    gap = parses(doc(items=items))
+
+    sel = triage.select(diff("app/a.py"), gap, ["TST-2"])
+
+    assert sel.fail_closed and sel.unmapped == ["TST-2"]
+
+
+def test_a_row_with_no_skill_configured_is_named_as_a_gap_and_never_skipped_silently(capsys):
+    bare = parses(doc(rows={}))
+
+    _rc, report, _e = run_main(["--add", "7"], World(config=bare), capsys)
+
+    gap = [u for u in report["unresolved_skills"] if u["row"] == "7"]
+    assert gap and gap[0]["how"] == "unconfigured"
+
+
+# --- a run with no file, or a bad one --------------------------------------------------------------------
+
+
+def test_an_instance_with_no_file_runs_the_floor_only_and_that_is_no_error(capsys):
+    world = World(d=diff("app/a.py", "docs/a.md", added=["subprocess.run(x)"]), config=None)
+
+    rc, report, err = run_main([], world, capsys)
+
+    assert rc == 0 and err == ""
+    assert report["config"] == "absent" and report["fail_closed"] is False and "error" not in report
+    assert chosen(report) == FLOOR
+
+
+def test_an_instance_with_no_file_still_runs_the_floor_when_nothing_changed(capsys):
+    world = World(d=diff(), config=None)
+
+    _rc, report, _e = run_main([], world, capsys)
+
+    assert FLOOR <= chosen(report)
+
+
+@parametrize("raw", [
+    "not json", '{"schema_version": 2, "rows": {}, "items": {}}',
+    '{"schema_version": 1, "rows": {"6": {}}, "items": {}}',
+    '{"schema_version": 1, "rows": {}, "items": {"ZZZ": []}}',
+    '{"schema_version": 1, "rows": {}, "items": {}, "extra": 1}',
+    '{"schema_version": 1, "schema_version": 1, "rows": {}, "items": {}}',
+])
+def test_every_fault_in_the_file_fails_a_run_closed_with_the_floor_and_the_reason(raw, capsys):
+    try:
+        parses(raw)
+    except BAD as err:
+        failure = err
+    world = World(d=diff("docs/guide.md"), config_error=failure)
+
+    rc, report, err_text = run_main([], world, capsys)
+
+    assert rc == 0 and report["fail_closed"] is True and report["floor"] is True
+    assert str(failure) in report["error"] and "failing closed" in err_text
+    assert FLOOR <= chosen(report)
+
+
+def test_a_failed_config_load_does_not_widen_or_narrow_what_the_operator_asked_for(capsys):
+    world = World(config_error=BAD("review-triage.json is not JSON"))
+
+    _rc, report, _e = run_main(["--add", "7"], world, capsys)
+
+    assert "7" in chosen(report) and FLOOR <= chosen(report)
+
+
+# --- reading the instance's file ---------------------------------------------------------------------------
+
+
+class InstanceFiles(unittest.TestCase):
+    """The default edge: TRIMTAB_INSTANCE, HARNESS.md and review-triage.json on disk."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.inst = make_instance(Path(self.tmp.name), harness=True)
+        self.file = self.inst / config.FILE
+        self.fixture_ids = config.harness_ids(self.inst)
+
+    def write(self, data):
+        self.file.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def valid(self):
+        return {"schema_version": 1, "rows": {}, "items": {"TST": [], "NRM": []}}
+
+    def test_no_file_loads_as_none(self):
+        self.assertIsNone(config.load(self.inst))
+
+    def test_a_valid_file_loads_against_the_instances_harness_ids(self):
+        self.write(self.valid())
+
+        loaded = config.load(self.inst)
+
+        self.assertEqual(loaded.harness_ids, self.fixture_ids)
+        self.assertEqual(loaded.uncovered(), [])
+
+    def test_a_symlink_is_refused(self):
+        (self.inst / "elsewhere.json").write_text(json.dumps(self.valid()))
+        self.file.symlink_to(self.inst / "elsewhere.json")
+
+        with self.assertRaisesRegex(BAD, "regular file"):
+            config.load(self.inst)
+
+    def test_a_file_that_is_not_utf8_is_refused(self):
+        self.file.write_bytes(b'{"schema_version": 1, "x": "\xff"}')
+
+        with self.assertRaisesRegex(BAD, "UTF-8"):
+            config.load(self.inst)
+
+    def test_an_oversize_file_is_refused_without_reading_it_all(self):
+        self.file.write_bytes(b" " * (config.MAX_BYTES + 10))
+
+        with self.assertRaisesRegex(BAD, "larger"):
+            config.load(self.inst)
+
+    def test_a_missing_harness_index_is_an_error_not_an_empty_set(self):
+        self.write(self.valid())
+        (self.inst / "HARNESS.md").unlink()
+
+        with self.assertRaisesRegex(BAD, "HARNESS.md"):
+            config.load(self.inst)
+
+    def test_check_requires_the_file(self):
+        with self.assertRaisesRegex(BAD, "missing"):
+            config.check(self.inst)
+
+    def test_check_names_the_items_no_key_covers(self):
+        self.write({**self.valid(), "items": {"TST": []}})
+
+        with self.assertRaisesRegex(BAD, "NRM-1"):
+            config.check(self.inst)
+
+    def test_the_default_edge_reads_the_instance_the_environment_names(self):
+        self.write(self.valid())
+        old = os.environ.get(roots.ENV)
+        self.addCleanup(lambda: os.environ.__setitem__(roots.ENV, old) if old is not None
+                        else os.environ.pop(roots.ENV, None))
+        os.environ[roots.ENV] = str(self.inst)
+
+        self.assertIsNotNone(triage.load_instance_config())
+
+    def test_no_instance_named_is_an_error_a_run_fails_closed_on(self):
+        old = os.environ.pop(roots.ENV, None)
+        if old is not None:
+            self.addCleanup(os.environ.__setitem__, roots.ENV, old)
+
+        with self.assertRaisesRegex(BAD, "no instance"):
+            triage.load_instance_config()
+
+
+class InstanceCheckCommand(unittest.TestCase):
+    """`trimtab instance --check` at the process boundary."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.inst = make_instance(Path(self.tmp.name), harness=True)
+        (self.inst / "consumers.json").write_text(json.dumps({"consumers": [{"repo": "o/r"}]}))
+
+    def check(self):
+        return subprocess.run([str(TRIMTAB), "instance", "--check", "--instance", str(self.inst)],
+                              capture_output=True, text=True, env=env_for(None))
+
+    def test_an_instance_without_the_file_fails_naming_it(self):
+        done = self.check()
+
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn(config.FILE, done.stderr)
+
+    def test_an_invalid_file_fails_naming_it(self):
+        (self.inst / config.FILE).write_text("{}")
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(config.FILE, done.stderr)
+
+    def test_a_file_that_leaves_a_harness_item_uncovered_fails_naming_the_item(self):
+        (self.inst / config.FILE).write_text(json.dumps(
+            {"schema_version": 1, "rows": {}, "items": {"TST": []}}))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("NRM-1", done.stderr)
+
+    def test_a_file_covering_every_item_passes(self):
+        (self.inst / config.FILE).write_text(json.dumps(
+            {"schema_version": 1, "rows": {}, "items": {"TST": [], "NRM": []}}))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_review_triage_command_runs_the_floor_for_an_instance_with_no_file(self):
+        env = env_for(self.inst)
+
+        done = subprocess.run([str(TRIMTAB), "review-triage", "--bogus"], capture_output=True,
+                              text=True, env=env)
+
+        report = json.loads(done.stdout)
+        self.assertEqual(done.returncode, 0)
+        self.assertTrue(report["fail_closed"])
+        self.assertEqual({e["row"] for e in report["selected"]}, FLOOR)
+
+
+ConfigTests = build_tests(globals(), "ConfigTests")
+
+if __name__ == "__main__":
+    unittest.main()
