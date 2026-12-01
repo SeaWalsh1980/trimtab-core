@@ -389,6 +389,15 @@ def present(repo: str, sha: str, paths: list[str]) -> frozenset[str]:
     return frozenset(os.fsdecode(p) for p in out.split(b"\0") if p)
 
 
+def all_names(repo: str, sha: str, limit: int) -> tuple[str, ...]:
+    """Every path in the commit's tree, one call. More than `limit` is an error, never a part of the list."""
+    out = _git(repo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", sha)
+    found = tuple(os.fsdecode(p) for p in out.split(b"\0") if p)
+    if len(found) > limit:
+        raise PlanScopeError(f"the tree at the base commit holds more than {limit} paths; refusing a partial list")
+    return found
+
+
 def merge_bases(repo: str, base: str, head: str) -> tuple[str, ...]:
     """Every merge-base of two commits; none when their histories share no commit."""
     code, out = _git_answer(repo, "merge-base", "--all", "--end-of-options", base, head, answers=(0, 1))

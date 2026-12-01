@@ -9,13 +9,13 @@ import shlex
 import subprocess
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from trimtab import bump
 from trimtab import config as project_config
 from trimtab import dependabot
-from trimtab import guardstate, instance, mergeauthority, planacts, planauth, planchecks, planguard
+from trimtab import guardstate, instance, mergeauthority, planacts, planauth, planchecks, planguard, policymerge
 from trimtab import planinflight, planlabels, planledger, planrecord, planrecordauth
 from trimtab import planscope, propose, review_triage, review_triage_config, roots, routines, scrub, upstream
 from trimtab.capture import citations, ingest
@@ -903,7 +903,7 @@ def cmd_check_merge_authority(args) -> int:
     pr = mergeauthority.Pr(repository=args.repository, head_repo=args.head_repo, head_ref=args.head_ref,
                            head=args.head, base_ref=args.base_ref, default_branch=args.default_branch)
     try:
-        who = mergeauthority.accounts(args.admin, args.approver, args.agent)
+        who = mergeauthority.accounts(args.admin, args.approver, args.agent, args.policy_merger)
         result = mergeauthority.check(args.repo, pr, args.pr, args.base, who, workflows=args.job_workflow)
     except mergeauthority.MergeAuthorityError as err:
         print(f"error: {err}; nothing is vouched for", file=sys.stderr)
@@ -914,6 +914,22 @@ def cmd_check_merge_authority(args) -> int:
         return 1
     print(f"merge-authority: PR {args.pr} approved by {result.approved_by} on {args.head[:12]}")
     return 0
+
+
+def cmd_check_policy_merge(args) -> int:
+    try:
+        who = mergeauthority.accounts(args.admin, args.approver, args.agent, args.policy_merger)
+        result = policymerge.check_policy_merge(args.repo, args.repository, args.pr, args.base, args.head, who,
+                                                args.gate, datetime.now(timezone.utc), workflows=args.job_workflow)
+    except mergeauthority.MergeAuthorityError as err:
+        print(f"error: {err}; nothing is vouched for", file=sys.stderr)
+        return 2
+    _print_problems(result.problems)
+    # One log line per verdict, on stderr; stdout alone is for $GITHUB_OUTPUT. Exit 0 covers act and noop.
+    print(policymerge.log_line(result, args.repository, args.pr, args.head, os.environ.get("GITHUB_RUN_ID", "")),
+          file=sys.stderr)
+    print(f"verdict={result.verdict}")
+    return 1 if result.verdict == mergeauthority.REFUSE else 0
 
 
 def cmd_check_approver_route(args) -> int:
@@ -1532,11 +1548,39 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the approver login, from the same configuration; without it no approver review counts")
     ma.add_argument("--agent", metavar="LOGIN",
                     help="the agent login, from the same configuration; without it the approver route is closed")
+    ma.add_argument("--policy-merger", metavar="LOGIN",
+                    help="the policy merger App's login, from the same configuration; without it the merge policy is "
+                         "never read and no policy-route approval counts (ADR 0086)")
     ma.add_argument("--job-workflow", action="append", metavar="CHECK=PATH",
                     help="the workflow that must run this Actions-bound required check, from the same configuration; "
                          "repeat per check. A check with none closes the approver route")
     ma.add_argument("--repo", default=".", metavar="DIR", help="the repository checkout (default: .)")
     ma.set_defaults(func=cmd_check_merge_authority)
+
+    pm = sub.add_parser("check-policy-merge",
+                        help="what the policy merger App runs before it merges: prints verdict=act, noop or refuse for "
+                             "one PR on one head, from the server's facts and the merge policy at the base "
+                             "(ADR 0086). Only verdict=act may merge")
+    pm.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the repository")
+    pm.add_argument("--pr", required=True, type=int, metavar="N", help="the PR's number")
+    pm.add_argument("--head", required=True, metavar="SHA",
+                    help="the commit the merge will be pinned to; it must be the PR's head on the server")
+    pm.add_argument("--base", required=True, metavar="SHA",
+                    help="the default branch's tip, in the checkout; it must be the tip the server reports at the "
+                         "check, or the verdict is refuse (ADR 0065)")
+    pm.add_argument("--admin", required=True, metavar="LOGIN",
+                    help="the admin login, from configuration the PR cannot change")
+    pm.add_argument("--approver", metavar="LOGIN", help="the approver login, from the same configuration")
+    pm.add_argument("--agent", required=True, metavar="LOGIN", help="the agent login, from the same configuration")
+    pm.add_argument("--policy-merger", required=True, metavar="LOGIN",
+                    help="the policy merger App's login, from the same configuration")
+    pm.add_argument("--gate", action="append", required=True, metavar="CHECK",
+                    help="a check the ruleset must require, from the same configuration; repeat per check")
+    pm.add_argument("--job-workflow", action="append", metavar="CHECK=PATH",
+                    help="the workflow that must run this Actions-bound required check, from the same configuration; "
+                         "repeat per check. A check with none refuses")
+    pm.add_argument("--repo", default=".", metavar="DIR", help="the repository checkout (default: .)")
+    pm.set_defaults(func=cmd_check_policy_merge)
 
     ar = sub.add_parser("check-approver-route",
                         help="what the approver App runs before each write: prints verdict=act, noop or refuse for one "
