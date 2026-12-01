@@ -415,6 +415,14 @@ class TheMergerChecksBeforeItMerges(PolicyRepository):
         self.assertEqual((result.verdict, result.armed, result.would_pass), (mergeauthority.REFUSE, False, True))
         self.assertIn("is not armed", result.problems[0])
 
+    def test_a_judgement_that_is_not_armed_never_acts_even_with_no_problem_named(self):
+        unarmed = Judgement((), True, (1,), False)
+
+        with mock.patch.object(mergepolicy, "assess", return_value=unarmed):
+            result = self.acted()
+
+        self.assertEqual((result.verdict, result.problems), (mergeauthority.REFUSE, ()))
+
     def test_a_required_check_that_has_not_passed_is_refused(self):
         rows = [tm.check_row(i, c, a, "failure" if c == "merge-authority" else "success")
                 for i, (c, a) in enumerate(tm.REQUIRED.items(), 1)]

@@ -119,8 +119,9 @@ def check_policy_merge(repo: str, repository: str, number: int, base: str, head:
     if again.merged:
         return PolicyMergeResult(ma.NOOP, ())
     problems += [f"the PR changed while it was judged: {p}" for p in pull_problems(again, head)]
-    return PolicyMergeResult(ma.REFUSE if problems else ma.ACT, tuple(problems), held.rules, count, held.armed,
-                             held.would_pass)
+    # `held.armed` is also what the judgement's own problems say; here it is a second, independent gate.
+    verdict = ma.REFUSE if problems or not held.armed else ma.ACT
+    return PolicyMergeResult(verdict, tuple(problems), held.rules, count, held.armed, held.would_pass)
 
 
 def log_line(result: PolicyMergeResult, repository: str, number: int, head: str, run_id: str = "") -> str:
