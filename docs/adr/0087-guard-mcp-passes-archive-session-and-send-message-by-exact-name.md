@@ -74,7 +74,16 @@ base.
   as ADR 0084 did for `start_session`.
 - **Pass `send_message` only to sessions the sender started.** Rejected, as in
   ADR 0034's amendment: what matters is the receiving session's elevation, and
-  guard-mcp cannot see it.
+  guard-mcp cannot see it. A started-sessions record (as ADR 0028 keeps for
+  PRs) would not help either: a session the caller started can itself be
+  elevated.
+- **Gate `send_message` on its argument keys, as `PR_EDIT` does.** Rejected.
+  The risk is in the message text, a free-text field every call must carry.
+  A key allowlist cannot narrow what the text says, so the gate would add
+  code and tests without reducing the exposure. `PR_EDIT` gating works
+  because there the dangerous effects (close, retarget) sit in separate keys.
+  For the same reason `archive_session` is not argument-gated: its only
+  effect is the archive itself.
 - **Pass `archive_session` only for sessions the sender started.** Rejected
   for now. guard-mcp would need a record of started sessions, as
   `pr-monitor-record.sh` keeps for PRs (ADR 0028). An archive is reversible,
@@ -106,7 +115,10 @@ base.
   mitigation is held by practice, not enforced.
 - CI's base-matrix steps expect `send_message` to ask. They go red on the pull
   request that makes this change until their expectation is updated, which
-  touches `.github/workflows/**` (a security control, its own PR).
+  touches `.github/workflows/**` (a security control, its own PR). That PR
+  lands together with this one or right after, so `main` is not left red.
+- The human checkpoint ADR 0034's amendment added for sibling messages is
+  removed. This is the decision itself, recorded here for visibility.
 - The desktop app or Claude Code may still prompt once the hook passes. This
   is unverified until observed after bootstrap. If they do, the instance adds
   `permissions.allow` entries for the two names in `settings.instance.json`.
