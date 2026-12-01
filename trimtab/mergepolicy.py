@@ -115,6 +115,7 @@ class Judgement:
     problems: tuple[str, ...]  # every reason the PR is not eligible, the file not being armed among them
     would_pass: bool  # nothing but arming stands in the way: what an observe run reports
     rules: tuple[int, ...]  # 1-based numbers of the allow rules that covered the changed paths
+    armed: bool = False  # the file's mode is enforce
 
 
 @dataclass(frozen=True)
@@ -160,7 +161,7 @@ def parse_policy(text: str) -> tuple[Policy | None, list[str]]:
         return None, [f"{POLICY_PATH} is over {FILE_LIMIT} bytes"]
     try:
         _scan(text)
-        data = yaml.load(text, Loader=_Strict)  # noqa: S506 - a SafeLoader subclass
+        data = yaml.load(text, Loader=_Strict)  # a SafeLoader subclass
     except PolicyError as err:
         return None, [f"{POLICY_PATH} holds {err}"]
     except (yaml.YAMLError, RecursionError) as err:
@@ -418,10 +419,11 @@ def judge(policy: Policy, owned: CodeOwners | None, owned_problems: list[str], c
     if allow and owned is not None:
         structural += _path_problems(policy, changes, allow, other, owned, held, used)
     problems = list(structural)
-    if policy.mode != ENFORCE:
+    armed = policy.mode == ENFORCE
+    if not armed:
         problems.append(f"{POLICY_PATH} at the base is not armed: its mode is {policy.mode or 'absent'}, "
                         f"and only {ENFORCE} arms it")
-    return Judgement(tuple(problems), not structural, () if structural else tuple(sorted(used)))
+    return Judgement(tuple(problems), not structural, () if structural else tuple(sorted(used)), armed)
 
 
 def _classify(policy: Policy, token: str, agent: str, problems: list[str]) -> tuple[list[int], list[int], bool]:
