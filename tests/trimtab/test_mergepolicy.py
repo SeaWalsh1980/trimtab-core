@@ -313,6 +313,21 @@ class TheRulesOfTheFile(unittest.TestCase):
     def test_an_allow_rule_starting_with_a_wildcard_segment_is_refused(self):
         self.assert_not_an_allow_rule(allow_rule(paths=["**/*.md"]), "whole tree")
 
+    def test_an_allow_rule_of_one_wildcard_directory_is_refused(self):
+        self.assert_not_an_allow_rule(allow_rule(paths=["*/**"]), "whole tree")
+
+    def test_an_allow_rule_of_wildcard_directories_is_refused(self):
+        self.assert_not_an_allow_rule(allow_rule(paths=["*/*/**"]), "whole tree")
+
+    def test_an_allow_rule_of_a_one_character_wildcard_directory_is_refused(self):
+        self.assert_not_an_allow_rule(allow_rule(paths=["?/**"]), "whole tree")
+
+    def test_an_allow_rule_of_a_bare_star_is_refused(self):
+        self.assert_not_an_allow_rule(allow_rule(paths=["*"]), "whole tree")
+
+    def test_an_allow_rule_naming_a_root_file_by_a_suffix_is_kept(self):
+        self.assertEqual(judged("NOTES.md", doc=document(allow_rule(paths=["*.md"]), CATCH_ALL)).problems, ())
+
     def test_an_allow_rule_with_a_class_is_refused(self):
         self.assert_not_an_allow_rule(allow_rule(paths=["docs/[ab]/*"]), "plain glob")
 

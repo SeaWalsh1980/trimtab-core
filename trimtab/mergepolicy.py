@@ -254,8 +254,8 @@ def narrow_problem(pattern: str) -> str:
     parts = body.split("/")
     if any(p in ("", ".", "..") for p in parts):
         return "an empty, `.` or `..` segment"
-    if parts[0] == "**" or body == "*":
-        return "it would cover the whole tree"
+    if all(c in "*?" for c in parts[0]):
+        return "it would cover the whole tree: its first segment names nothing"
     if parts.count("**") > WILD_LIMIT or any("**" in p and p != "**" for p in parts):
         return "`**` is not a whole segment, or there are too many"
     return ""
