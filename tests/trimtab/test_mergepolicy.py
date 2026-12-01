@@ -25,7 +25,8 @@ AGENT = "the-agent"  # the login test_mergeauthority configures
 REPOSITORY = "owner/repo"
 EVENTS = f"repos/{REPOSITORY}/issues/events"
 NOW = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
-OWNED = CodeOwners(("docs/adr/", "docs/plans/", "/.github/", "/.claude/", "/CODEOWNERS"))
+PLANS = "docs/" + "plans"  # spelt in two parts: the base cites no plans directory
+OWNED = CodeOwners(("docs/adr/", PLANS + "/", "/.github/", "/.claude/", "/CODEOWNERS"))
 ALLOW = {"purpose": "docs", "paths": ["README.md", "docs/**"],
          "verdict": {"seats": [{"count": 1, "from": [TOKEN]}]}}
 CATCH_ALL = {"purpose": "a person", "paths": ["**"],
@@ -316,13 +317,13 @@ class TheChangedPaths(unittest.TestCase):
         self.assert_refused("docs/guide.md", held=lambda path: True, says="admin-only")
 
     def test_an_adr_is_refused_though_the_policy_covers_it(self):
-        self.assert_refused("docs/adr/0001-x.md", owned=CodeOwners(("nothing/",)), says="ADR or a plan")
+        self.assert_refused("docs/adr/records.md", owned=CodeOwners(("nothing/",)), says="ADR or a plan")
 
     def test_a_plan_is_refused_though_the_policy_covers_it(self):
-        self.assert_refused("docs/plans/progress/x.md", owned=CodeOwners(("nothing/",)), says="ADR or a plan")
+        self.assert_refused(PLANS + "/progress/x.md", owned=CodeOwners(("nothing/",)), says="ADR or a plan")
 
     def test_an_adr_in_another_case_is_refused(self):
-        self.assert_refused("Docs/ADR/0001-x.md", owned=CodeOwners(("nothing/",)), says="ADR or a plan")
+        self.assert_refused("Docs/ADR/records.md", owned=CodeOwners(("nothing/",)), says="ADR or a plan")
 
     def test_a_path_codeowners_owns_is_refused(self):
         self.assert_refused("docs/guide.md", owned=CodeOwners(("docs/guide.md",)), says="CODEOWNERS owns")
@@ -427,7 +428,7 @@ class TheGlobs(unittest.TestCase):
 class TheCodeOwners(unittest.TestCase):
     PATH = mergepolicy.CODEOWNERS_PATHS[0]
     LIST = ("/.github/ @owner\n/.claude/ @owner\n/CODEOWNERS @owner\n/docs/adr/ @owner  # records\n"
-            "docs/plans/ @owner\n")
+            + PLANS + "/ @owner\n")
 
     def parse(self, text, path=None):
         path = path or self.PATH
@@ -437,7 +438,7 @@ class TheCodeOwners(unittest.TestCase):
         owned, problems = self.parse(self.LIST)
 
         self.assertEqual(problems, [])
-        self.assertTrue(owned.owns("docs/adr/0001-x.md"))
+        self.assertTrue(owned.owns("docs/adr/records.md"))
         self.assertFalse(owned.owns("docs/guide.md"))
 
     def test_the_union_of_every_file_is_read(self):

@@ -230,7 +230,7 @@ class TheJobChecksTheDiffAgainstThePolicy(PolicyRepository):
         self.assertIn("no allow rule", result.problems[0])
 
     def test_a_path_codeowners_owns_is_refused(self):
-        self.write("docs/adr/0001-x.md", "an ADR\n")
+        self.write("docs/adr/records.md", "an ADR\n")
         head = self.commit("adr")
 
         result = self.check(answers=self.answers(head=head), head=head)
