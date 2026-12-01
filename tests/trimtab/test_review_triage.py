@@ -1882,6 +1882,7 @@ def test_the_default_wiring_resolves_pins_and_reads_the_base_through_the_real_fu
         resolve_ref=lambda r: triage.git_resolve_ref(r, git=git),
         read_base_file=lambda s, p: triage.git_show(s, p, git=git),
         read_text=lambda p: "", tree_root=lambda: CHECKOUT, script_path=Path(INSTALLED_SCRIPT),
+        load_config=lambda: CONFIG,  # the real one reads the environment, which a test must not
     )
 
     rc = triage.main(["--base", "origin/main", "--head", "feature", "--items", "TT-3"], edges)
@@ -2580,7 +2581,7 @@ def test_a_realistic_plan_block_parses_with_no_problem():
 
 @parametrize("line", [
     "", "   ", "```yaml", "```", "~~~", "## Harness items applied", "<!-- trimtab-block: 1 -->",
-    "  why: x", "- why: relates to ARC-1", "  evidence: z", "  files: [docs/adr/0013-x.md]",
+    "  why: x", "- why: relates to ARC-1", "  evidence: z", "  files: [docs/notes/0013-x.md]",
     "// plain note", "# a note without an identifier",
 ])
 def test_these_line_kinds_beside_valid_id_lines_are_accepted(line):
@@ -3028,13 +3029,13 @@ STAGE1_PLAN_BLOCK = """## Harness items applied
 ```yaml
 - id: ENG-7
   why: the split is costly to reverse and rejected credible options; ADR 0013 records context
-  files: [docs/adr/0013-split-base-and-instance.md]
+  files: [docs/notes/0013-split-base-and-instance.md]
 - id: SEC-7
   why: controls C7-C11 are named in section 3b and deferred to their own authorised PRs; none is changed here
-  files: [docs/plans/0009-trimtab.md]
+  files: [docs/notes/0009-trimtab.md]
 - id: AGW-2
   why: "reviews run per AGW-2: three passes"
-  files: [docs/plans/0013-trimtab-split-stage1-plan.md]
+  files: [docs/notes/0013-trimtab-split-stage1-plan.md]
 ```
 """
 
@@ -3047,7 +3048,7 @@ def test_a_plan_block_as_the_repository_writes_it_parses_with_no_problem():
 
 @parametrize("key", ["files", "paths", "applies_to", "refs", "links"])
 def test_the_list_valued_keys_of_a_plan_block_may_name_ids_in_paths(key):
-    ids, problems = triage.parse_items_text(f"- id: ENG-7\n  {key}: [docs/adr/0013-SEC-2-x.md]\n")
+    ids, problems = triage.parse_items_text(f"- id: ENG-7\n  {key}: [docs/notes/0013-SEC-2-x.md]\n")
 
     assert ids == ["ENG-7"] and not problems
 
@@ -3290,8 +3291,8 @@ def test_a_word_ending_in_id_followed_by_a_colon_is_not_a_key(line):
 
 def test_a_block_list_of_files_with_progress_record_names_parses():
     text = ("- id: ENG-7\n  why: x\n  files:\n"
-            "    - docs/plans/progress/0013-x/item-01-part1.md\n"
-            "    - docs/adr/0013-split-base-and-instance.md\n")
+            "    - docs/notes/progress/0013-x/item-01-part1.md\n"
+            "    - docs/notes/0013-split-base-and-instance.md\n")
 
     ids, problems = triage.parse_items_text(text)
 

@@ -78,9 +78,10 @@ The routine templates, how to render them, and the operator's step after every
 pin move are in [`routines/README.md`](routines/README.md).
 
 `trimtab instance --check` checks that an instance's `instance.json`,
-`consumers.json` and `review-triage.json` load (the last must also cover every
-`HARNESS.md` item), and exits 2 naming the file that does not; an instance's
-CI runs it.
+`consumers.json` load, and that its `review-triage.json`, when it has one, loads
+and covers every `HARNESS.md` item. It exits 2 naming what does not; an
+instance's CI runs it. An instance with no `review-triage.json` passes, and
+`trimtab review-triage` runs the floor only for it.
 
 `trimtab review-triage` and its skill, `skills/review-triage/`, choose which
 review passes run on a branch or PR. The AGW-2 floor is code; the instance

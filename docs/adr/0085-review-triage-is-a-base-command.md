@@ -57,9 +57,13 @@ are carried here as constants. Changes no SEC-7 control.
    `review-triage.json` at all (another consumer) runs the floor only, with
    `config: absent` and no error. A row with no skill configured is listed
    under `unresolved_skills`, never silently passed.
-   `trimtab instance --check` fails when the file is absent or invalid, and
-   requires every HARNESS.md ID to be covered, which replaces the old contract
-   test and puts the check in the instance's CI.
+   `trimtab instance --check` accepts an instance with no file (it prints that
+   review-triage runs the floor only), so the pin bump breaks no other
+   consumer's CI. When the file is there it must be valid and cover every
+   HARNESS.md ID, which replaces the old contract test and puts the check in
+   the instance's CI. A report for a run with no file says `config: absent` in
+   the comment header, and reads its unselected rows as "not evaluated", never
+   "no signal", because nothing but the floor was considered.
 6. **The skill is `skills/review-triage/SKILL.md`, text only.** It runs
    `trimtab review-triage`, names no script path, and says to run the floor
    when the config is missing or invalid. Posting the PR comment record is
@@ -85,6 +89,7 @@ are carried here as constants. Changes no SEC-7 control.
 | Put the skill names in core and let the file only map items | The same: the plugin names are the instance's |
 | Run pytest in core CI | A new dependency and a workflow change (ENG-3, SEC-7); the tests were ported instead |
 | Keep a wall-clock bound in the ported test | It depends on the machine and on the three modules CI runs beside it |
+| Require `review-triage.json` in `instance --check` | Breaks every consumer without one on the next pin bump, with no migration step (ENG-4) |
 | Verify the snapshot on every run | A cost on every run for a risk the pin check and the bootstrap already cover; recorded below as accepted residual risk with a follow-up |
 
 ## Consequences
@@ -107,9 +112,12 @@ are carried here as constants. Changes no SEC-7 control.
   agent-writable wherever the instance's write allowlist allows. The instance's
   allowlist does not, and CODEOWNERS reviews each change.
 - Lifting the floor takes a core PR and a pin bump.
-- `trimtab instance --check` now also needs HARNESS.md and `review-triage.json`
-  in any instance whose CI runs it. An instance without them fails its check
-  until it adds them.
+- `trimtab instance --check` requires nothing new of an instance with no
+  `review-triage.json`. An instance that has one needs HARNESS.md too, and the
+  file must cover every item. An instance that deletes or misnames its file
+  gets no error from the check: it gets floor-only runs that say so. That is
+  the price of leaving the file optional (an earlier draft required it and was
+  rejected: it would turn every other consumer's CI red on a pin bump).
 - The tests no longer prove the instance's table against HARNESS.md; the
   instance's own CI does, through `instance --check`.
 - The ported suite is 938 cases (the same count as before) plus those for the

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if __name__ == "__main__":  # run as a script: import the package from this checkout
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -308,8 +309,48 @@ class InstanceFiles(unittest.TestCase):
         with self.assertRaisesRegex(BAD, "HARNESS.md"):
             config.load(self.inst)
 
-    def test_check_requires_the_file(self):
-        with self.assertRaisesRegex(BAD, "missing"):
+    def test_check_accepts_an_instance_with_no_file(self):
+        self.assertIsNone(config.check(self.inst))
+
+    def test_a_dangling_symlink_is_refused_not_read_as_no_file(self):
+        self.file.symlink_to(self.inst / "nowhere.json")
+
+        with self.assertRaisesRegex(BAD, "regular file"):
+            config.load(self.inst)
+
+    def test_a_fault_examining_the_file_is_an_error_not_no_file(self):
+        with mock.patch.object(os, "lstat", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(BAD, "cannot be examined"):
+                config.load(self.inst)
+
+    def test_a_fault_reading_the_file_is_an_error(self):
+        self.write(self.valid())
+
+        with mock.patch.object(Path, "open", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(BAD, "cannot be read"):
+                config.load(self.inst)
+
+    def test_a_harness_index_listing_no_items_is_an_error(self):
+        self.write(self.valid())
+        (self.inst / "HARNESS.md").write_text("# nothing listed\n", encoding="utf-8")
+
+        with self.assertRaisesRegex(BAD, "lists no items"):
+            config.load(self.inst)
+
+    def test_a_harness_index_that_is_not_utf8_is_an_error(self):
+        self.write(self.valid())
+        (self.inst / "HARNESS.md").write_bytes(b"\xff\xfe")
+
+        with self.assertRaisesRegex(BAD, "cannot be read"):
+            config.load(self.inst)
+
+    def test_check_counts_the_items_beyond_the_ten_it_names(self):
+        ids = [f"ZZ-{n}" for n in range(1, 13)]
+        (self.inst / "HARNESS.md").write_text(
+            "".join(f"| `{i}` | x |\n" for i in ids), encoding="utf-8")
+        self.write({"schema_version": 1, "rows": {}, "items": {"ZZ-1": []}})
+
+        with self.assertRaisesRegex(BAD, "ZZ-2.*and 1 more"):
             config.check(self.inst)
 
     def test_check_names_the_items_no_key_covers(self):
@@ -349,11 +390,11 @@ class InstanceCheckCommand(unittest.TestCase):
         return subprocess.run([str(TRIMTAB), "instance", "--check", "--instance", str(self.inst)],
                               capture_output=True, text=True, env=env_for(None))
 
-    def test_an_instance_without_the_file_fails_naming_it(self):
+    def test_an_instance_without_the_file_passes_and_says_triage_runs_the_floor_only(self):
         done = self.check()
 
-        self.assertEqual((done.returncode, done.stdout), (2, ""))
-        self.assertIn(config.FILE, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("floor only", done.stdout)
 
     def test_an_invalid_file_fails_naming_it(self):
         (self.inst / config.FILE).write_text("{}")
@@ -388,6 +429,70 @@ class InstanceCheckCommand(unittest.TestCase):
 
         report = json.loads(done.stdout)
         self.assertEqual(done.returncode, 0)
+        self.assertTrue(report["fail_closed"])
+        self.assertEqual({e["row"] for e in report["selected"]}, FLOOR)
+
+
+class ReviewTriageEndToEnd(unittest.TestCase):
+    """`trimtab review-triage` as a process, over a real git repository and the default edges."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.inst = make_instance(Path(self.tmp.name) / "inst", harness=True)
+        self.repo = Path(self.tmp.name) / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "a.py").write_text("x = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        (self.repo / "a.py").write_text("x = 2\n")
+        self.git("commit", "-qam", "change")
+        self.head = self.git("rev-parse", "HEAD").strip()
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.email=t@t",
+                               "-c", "user.name=t", *args], check=True, capture_output=True,
+                              text=True).stdout
+
+    def run_triage(self, instance, *extra):
+        return subprocess.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,
+                               "--items", "none", *extra], capture_output=True, text=True,
+                              cwd=self.repo, env=env_for(instance))
+
+    def test_an_instance_with_no_file_gets_the_floor_and_says_no_other_row_was_evaluated(self):
+        done = self.run_triage(self.inst)
+
+        report = json.loads(done.stdout)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((report["config"], report["fail_closed"]), ("absent", False))
+        self.assertEqual({e["row"] for e in report["selected"]}, FLOOR)
+        self.assertTrue(all(s["rule"].startswith("not evaluated") for s in report["skipped"]))
+
+    def test_the_comment_of_a_floor_only_run_states_the_config_is_absent(self):
+        done = self.run_triage(self.inst, "--format", "comment")
+
+        self.assertIn("- config: absent", done.stdout)
+        self.assertNotIn("no signal", done.stdout)
+
+    def test_an_instance_with_a_file_is_loaded_and_its_rows_are_evaluated(self):
+        (self.inst / config.FILE).write_text(json.dumps(
+            {"schema_version": 1, "rows": {}, "items": {"TST": [], "NRM": []}}))
+
+        done = self.run_triage(self.inst)
+
+        report = json.loads(done.stdout)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((report["config"], report["fail_closed"]), ("loaded", False))
+        self.assertTrue(any(s["rule"].startswith("no signal") for s in report["skipped"]))
+
+    def test_a_package_inside_the_tree_under_review_is_refused_with_the_floor(self):
+        done = subprocess.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,
+                               "--items", "none"], capture_output=True, text=True,
+                              cwd=Path(TRIMTAB).parent.parent, env=env_for(self.inst))
+
+        report = json.loads(done.stdout)
         self.assertTrue(report["fail_closed"])
         self.assertEqual({e["row"] for e in report["selected"]}, FLOOR)
 

@@ -74,7 +74,7 @@ checkout.
    line (`why`, `reason`, `evidence`, `note`, `kind`, `scope`, `severity`, `files`...) and its indented wrapped lines
    that does not also hold an `id:` key, and a heading or comment that names no
    ID. The plan's `## Harness items applied` block is exactly that. **Any other
-   line fails closed**, including prose (`ADR-0045 says`), `- SEC-2.5`,
+   line fails closed**, including prose (`the ADR says`), `- SEC-2.5`,
    `- **ARC-1**`, `identifier: x` and a wrapper line such as `items:`, so keep
    prose out of the file. An `id:` that does not parse (`id: SEC-2 (path-scoped)`,
    `ids: [SEC-2]`), one the harness does not define (`SEC-2.99`, `SKL-x`: the
@@ -141,12 +141,11 @@ response):
 ## 4. Run the selected passes
 
 Run the selected skills in parallel, report-only, on the same pinned target.
-Rows 8, 13 and 14 are guidance skills, not reviewers: give each a prompt to
-review the diff against its checklist. Fold all output into one report,
-de-duplicated, each finding attributed to its pass, graded the higher of the
-pass's own severity and NRM-1's. `mattpocock-skills:code-review` (row 1b) keeps
-its output as its own section. A pass that fails or returns nothing usable is
-named as such; the review is then incomplete, never silently narrower.
+A skill that is a checklist rather than a reviewer gets a prompt to review the
+diff against that checklist. Fold all output into one report, de-duplicated,
+each finding attributed to its pass, graded the higher of the pass's own
+severity and NRM-1's. A pass that fails or returns nothing usable is named as
+such; the review is then incomplete, never silently narrower.
 
 **The AGW-2 floor runs through the required skills themselves.** Rows 2, 3 and 4
 run as **`/trimtab-review`** (not its three agents called by hand), so its
@@ -154,11 +153,11 @@ citations check of the plan against the diff, the harness feedback and the
 process cost for the PR body are produced with it. Row 6 runs as
 `/security-review` and row 1a as `/code-review`, at the effort the command set.
 The three `trimtab-*` agents are never called by hand for rows 2, 3 and 4: the
-floor always selects them, and they run as `/trimtab-review`. Rows 5 and 9 name
-`trimtab-reviewer` with the scope the report gives (for example `ARC items`);
-for those rows call that agent with that scope. Rows 8 and 12 run the skill the
-report resolved for them (row 8 is a guidance skill, above), and call
-`trimtab-reviewer` only when the report names it for that row.
+floor always selects them, and they run as `/trimtab-review`. Every other
+selected row runs the skills or agents the report resolved for it, with the
+scope the report gives (for example `ARC items`), and nothing else: the
+instance's `review-triage.json` names them, not this skill. When a row's entry
+names an agent, call that agent with that scope.
 
 ## 5. The evaluation record: a comment on the PR, never a file
 

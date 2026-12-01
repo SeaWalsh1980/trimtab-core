@@ -834,11 +834,13 @@ def cmd_instance(args) -> int:
             print(f"error: {err}", file=sys.stderr)
             return 2
         try:
-            review_triage_config.check(base)
-        except review_triage_config.TriageConfigError as err:  # its messages name the file
+            triage_config = review_triage_config.check(base)
+        except review_triage_config.TriageConfigError as err:
             print(f"error: {err}", file=sys.stderr)
             return 2
-        print(f"instance: ok ({n} consumer(s), {review_triage_config.FILE})")
+        triage_note = (review_triage_config.FILE if triage_config is not None
+                       else f"no {review_triage_config.FILE}: review-triage runs the floor only")
+        print(f"instance: ok ({n} consumer(s), {triage_note})")
         return 0
     if args.json:  # for bootstrap: the validated values it writes
         try:

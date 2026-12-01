@@ -22,6 +22,7 @@ major (`ENG-6.1` to `ENG-6`) and then to its prefix.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -195,16 +196,21 @@ def _read(path: Path) -> str:
 def load(instance: Path) -> TriageConfig | None:
     """The instance's config, or None when it has no file (floor-only runs, no error)."""
     path = Path(instance) / FILE
-    if not path.exists() and not path.is_symlink():
-        return None
+    try:
+        os.lstat(path)  # a dangling symlink exists here; Path.exists() would call it absent
+    except FileNotFoundError:
+        return None  # the only "no file": any other fault below is an error, not an absence
+    except OSError as err:
+        raise TriageConfigError(f"{FILE} cannot be examined ({type(err).__name__})") from err
     return parse(_read(path), harness_ids(instance))
 
 
-def check(instance: Path) -> TriageConfig:
-    """For `trimtab instance --check`: the file is present, valid and covers every HARNESS.md ID."""
+def check(instance: Path) -> TriageConfig | None:
+    """For `trimtab instance --check`: no file is fine (floor-only runs); a file must be valid
+    and cover every HARNESS.md ID. Returns None when there is no file."""
     config = load(instance)
     if config is None:
-        raise TriageConfigError(f"{FILE} is missing")
+        return None
     gaps = config.uncovered()
     if gaps:
         shown = ", ".join(gaps[:10]) + (f" and {len(gaps) - 10} more" if len(gaps) > 10 else "")

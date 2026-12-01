@@ -529,6 +529,9 @@ class Selection:
     # False for a run that failed before looking: its unselected rows were not
     # checked, so the report must not say they had no signal.
     evaluated: bool = True
+    # Why a run that did not fail still looked at nothing beyond the floor (no
+    # config): its unselected rows read "not evaluated", never "no signal".
+    unevaluated_why: str = ""
     # Rows the docs-only rule removed (row -> why they had been selected).
     suppressed: dict[str, list[str]] = field(default_factory=dict)
 
@@ -849,6 +852,8 @@ def build_report(
             if row in selection.suppressed:
                 rule = ("dropped by the docs-only rule (ADR 0085: prose docs only selects "
                         f"row 14 only): {rt.rule}")
+            elif selection.unevaluated_why:
+                rule = f"not evaluated ({selection.unevaluated_why}): {rt.rule}"
             elif not selection.evaluated:
                 rule = f"not evaluated (the run failed): {rt.rule}"
             elif selection.unmapped:
@@ -1253,6 +1258,9 @@ def _render(report: dict, json_mode: str) -> str:
         f"- range: {md_safe(report.get('base_sha', '?'))}...{md_safe(report.get('head_sha', '?'))}",
         f"- status: {status}",
         f"- AGW-2 floor: {'on' if report.get('floor') else 'off'}",
+        f"- config: {report.get('config', 'unknown')}"
+        + (" (floor only: no other review type was considered)"
+           if report.get("config") == "absent" else ""),
         f"- skills verified: {verified}",
         "- changed lines: "
         + ("unknown (the run failed before it measured the diff)"
@@ -1416,7 +1424,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def floor_only_selection(why: str) -> Selection:
     """What a run selects when the instance has no config: the AGW-2 floor and nothing else."""
-    sel = Selection()
+    sel = Selection(unevaluated_why=f"{why}; the diff was not scanned")
     for row in AGW2_FLOOR_ROWS:
         sel.add(row, f"AGW-2 floor: {why}")
     return sel
