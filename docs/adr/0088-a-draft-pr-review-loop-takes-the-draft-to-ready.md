@@ -213,3 +213,177 @@ prompt is filed as an issue and replied `[deferred] <issue URL>`, without E8's m
 - How interactive sessions re-request after a lone `fail-closed` where the instance names no label.
 - The module split, following `planreview.py` and `planfacts.py`.
 - Test fixtures (recorded facts logs).
+
+## Build plan, piece 1: the review job's new output
+
+> For agentic workers: use superpowers:subagent-driven-development or superpowers:executing-plans,
+> task by task. Piece 2 (`trimtab ci-round` and guard-github) and piece 3 (skills) are planned once
+> the pre-PR loop's ledger has merged. They consume what this piece produces.
+
+**Goal.** The CI review posts threads for CRITICAL and HIGH only. It lists MEDIUM and LOW in a
+parseable block, and its facts job emits one `TRIMTAB-FINDING v1` line per listed finding.
+trimtab-core reviews drafts, and an instance can opt in.
+
+**Shape.** Two PRs:
+
+- **PR A** (code, no control) holds Tasks 1 and 2, deterministic and tested here.
+- **PR B** (a security control, in its own PR per SEC-7) holds Task 3. It wires PR A's command into
+  `claude-code-review.yml`.
+
+Before PR B's session starts, the operator exports `HOOK_ALLOW_HARNESS=1`, and also
+`HOOK_ALLOW_SECURITY=1` if guard-security refuses. The operator authorised editing
+`.github/workflows/claude-code-review.yml` in chat on 2026-12-01. The building session confirms that
+with the operator again before the edit.
+
+**Global constraints:**
+
+- Standard library only (ENG-3).
+- Pure decision code imports no adapters (ARC-3).
+- Facts are read only at a line's start, and a malformed marker line fails the read (SEC-2.1, as in
+  `planreview.parse_facts`).
+- Keys use `planreview.thread_key`.
+- Tests are deterministic, use recorded fixtures and touch no network (TST-1).
+
+**Review focus.** Each case is pinned by a test in the task that owns it:
+
+1. The model puts a CRITICAL or HIGH row in the MEDIUM/LOW block. That fails the read, so a hidden
+   blocker never becomes an issue.
+2. A row names a path absent at the head, or a line past the file's end. That fails the read.
+3. The summary has no block, or two blocks. Either fails the read. Only a present, empty block means
+   zero findings.
+4. A cell holds `|`, a newline or a control character. That fails the read, so it cannot forge a
+   second row or a facts line.
+5. The same finding is listed twice. It yields one line, deduplicated by key.
+
+### Task 1: the opt-in key
+
+**Files:**
+
+- Modify: `trimtab/instance.py` (`REVIEW`, `ReviewConfig`, `_review`).
+- Test: `tests/trimtab/test_instance_review_keys.py`.
+
+**Produces:** `ReviewConfig.comment_policy: str`, which is `"all"` (the default, today's
+behaviour) or `"blocking-only"`.
+
+- [ ] Write the tests in class `Review`:
+  - `test_comment_policy_defaults_to_all`: an absent key reads as `"all"`;
+  - `test_comment_policy_blocking_only_is_read`;
+  - in `test_refuses_each_bad_shape`, add `"unknown comment policy"` with `comment_policy="x"` and
+    `"comment policy not a string"` with `comment_policy=1`.
+- [ ] Run `python -m pytest tests/trimtab/test_instance_review_keys.py -q`. The new tests fail.
+- [ ] Add `"comment_policy"` to `REVIEW`. In `_review`, read it and refuse any other value with
+  `InstanceFileError('review.comment_policy must be "all" or "blocking-only"')`.
+- [ ] Run that file's tests (they pass), then the full suite (`python -m pytest -q`).
+- [ ] Commit:
+  `feat(instance): review.comment_policy opts a repo into blocking-only review threads (ADR 0088)`.
+
+### Task 2: the findings block and `TRIMTAB-FINDING v1`
+
+**Files:**
+
+- Create: `trimtab/reviewfindings.py`.
+- Modify: `trimtab/cli.py` (the subcommand).
+- Test: `tests/trimtab/test_reviewfindings.py`.
+
+**The block.** It goes in the review's summary comment, exactly as below; the prompt in Task 3
+quotes it:
+
+    <!-- trimtab-findings v1 -->
+    | severity | path | line | category | finding |
+    |---|---|---|---|---|
+    | medium | trimtab/x.py | 12 | error-handling | One-line finding. |
+    <!-- /trimtab-findings -->
+
+A block with only its header rows means no MEDIUM or LOW findings.
+
+**The line:**
+
+    TRIMTAB-FINDING v1 run=<run> severity=<medium|low> path=<path> line=<n> category=<slug> key=<64 hex>
+
+`path` and `category` use `planreview._THREAD_LINE`'s character classes. The finding's text never
+goes in the line; piece 2 reads it from the summary comment.
+
+**Produces:**
+
+- `Finding`, a frozen dataclass with fields `run: str`, `severity: str`, `path: str`, `line: int`,
+  `category: str` and `key: str`.
+- `parse_block(body: str) -> list[tuple[str, str, int, str]]` returns the rows as (severity, path,
+  line, category). It raises `planrows.FactsError` for review-focus cases 1, 3 and 4.
+- `findings(run: str, body: str, read_line: Callable[[str, int], str | None]) -> list[Finding]`
+  computes each key as `planreview.thread_key(path, category, read_line(path, line))`. A `None` from
+  `read_line` is review-focus case 2. It deduplicates by key and keeps the first.
+- `finding_line(f: Finding) -> str` writes a line. `parse_finding_lines(log: str) -> list[Finding]`
+  reads them back for piece 2, under `parse_facts`'s rules: line start only, split on `\n` only.
+- The CLI `trimtab review-findings --run <id> --body <file> --root <dir>` prints one line per
+  finding. A failed read exits 2 with the error on stderr. It reads only the checkout under
+  `--root`, by relative path, and refuses `..` and absolute paths.
+
+Steps:
+
+- [ ] Write the tests, one behaviour each:
+  - `test_a_block_yields_one_line_per_row`
+  - `test_an_empty_block_yields_none`
+  - `test_a_missing_block_fails`
+  - `test_two_blocks_fail`
+  - `test_a_critical_or_high_row_fails`
+  - `test_a_path_absent_at_the_head_fails`
+  - `test_a_line_past_the_end_fails`
+  - `test_a_pipe_or_control_character_in_a_cell_fails`
+  - `test_a_repeated_finding_is_listed_once`
+  - `test_the_key_matches_thread_key`
+  - `test_lines_round_trip_through_the_reader`
+  - `test_a_malformed_finding_line_fails_the_read`
+  - `test_a_marker_inside_a_longer_line_is_not_read`
+  - `test_the_cli_refuses_a_path_outside_the_root`
+- [ ] Run `python -m pytest tests/trimtab/test_reviewfindings.py -q`. They fail.
+- [ ] Implement. Run these tests (they pass), then the full suite.
+- [ ] Commit:
+  `feat(review-findings): parse the MEDIUM/LOW block and emit TRIMTAB-FINDING v1 lines (ADR 0088)`.
+- [ ] Open PR A as a draft holding ADR 0088 and Tasks 1 and 2.
+
+### Task 3 (PR B, a security control): wire the workflow
+
+**Files:**
+
+- Modify: `.github/workflows/claude-code-review.yml`.
+- Modify: `tests/trimtab/test_draft_ci_workflow.py`.
+- Create: `docs/adr/0089-claude-review-runs-on-drafts.md`.
+- Modify: `docs/adr/0053-ci-runs-only-when-a-pr-is-ready.md`, its Status only. Add "Superseded for
+  `claude-review` by ADR 0089". The lifecycle rule is to mark and link forward, never rewrite.
+
+Read the workflow first. The guard blocked it while this plan was written, so the steps name the
+outcome, not the line.
+
+- [ ] Change the tests first, in `test_draft_ci_workflow.py`'s review class:
+  - `test_a_draft_is_reviewed`: the job has no draft condition;
+  - `test_the_job_always_reports_as_claude_review`: its name is plain `claude-review`;
+  - `test_marking_ready_does_not_re_review`: the review workflow's types include `opened`,
+    `synchronize` and `reopened`, and exclude `ready_for_review` and `converted_to_draft`;
+  - `test_a_push_cancels_the_previous_heads_review`: the per-PR group with
+    `cancel-in-progress: true` stays;
+  - `test_the_facts_job_emits_finding_lines`: a step runs `trimtab review-findings`.
+
+  Remove the two tests these replace: `test_the_run_that_cancels_does_not_review`, and the review
+  class's `test_the_skipped_job_never_reports_as_the_required_check`. Leave `ci.yml`'s tests
+  unchanged.
+- [ ] Run them. They fail.
+- [ ] Edit the workflow:
+  - set the triggers and the job name as the tests say;
+  - the prompt tells the review to post inline threads only for CRITICAL and HIGH, and to list every
+    MEDIUM and LOW finding in the summary comment in exactly Task 2's block, which it quotes. When
+    there are none, it writes an empty block;
+  - the facts job fetches the review's summary comment and runs `trimtab review-findings` on the
+    checked-out head. A failed read makes the run's verdict `fail-closed`.
+- [ ] Run these tests (they pass), then the full suite.
+- [ ] Write ADR 0089:
+  - context: ADR 0053, and ADR 0088's decision 3;
+  - decision: review drafts, and do not review again on ready or on return to draft; `lint-test`
+    is unchanged;
+  - options: ADR 0088's first options table;
+  - consequences: a billed review on every draft push, and a ready mark that reuses the draft-era
+    `claude-review` result on the same head.
+- [ ] Turn trimtab-core on: set `review.comment_policy` to `"blocking-only"` in its instance file.
+  That is a harness path; do it in the same session.
+- [ ] Commit, then open PR B as a draft. Its body names the control and gives its before and after.
+  It also says that PR B's own `claude-review` is a self-review, because PR B edits that workflow,
+  so a human must review the diff.
