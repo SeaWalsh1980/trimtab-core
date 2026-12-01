@@ -214,6 +214,49 @@ prompt is filed as an issue and replied `[deferred] <issue URL>`, without E8's m
 - The module split, following `planreview.py` and `planfacts.py`.
 - Test fixtures (recorded facts logs).
 
+## Amendment 1: the findings formats and dedupe (after the PR 206 review)
+
+Status: proposed with the PR that adds it. Records two format choices that PR 206 made without
+writing down what they rejected, and one change of behaviour.
+
+### The `TRIMTAB-FINDING v1` line
+
+Chosen: one `key=value` line with fixed fields and no free text, the same shape as
+`TRIMTAB-THREAD v1`. It is read only at a line's start, under `parse_facts`'s rules.
+
+| Option | Why it lost |
+|---|---|
+| A JSON object per line | A second facts shape beside E3's `key=value` lines, with quoting rules the readers would have to share. Nothing it carries needs JSON. |
+| The finding's text in the line | Model text in the facts log, unbounded, and able to carry a marker of its own. Piece 2 reads the text from the summary comment instead. |
+| A `TRIMTAB-THREAD v1` line with a made-up id | Thread ids are review comment ids. E5 and E8 would treat each finding as a thread that needs a reply. |
+
+### The block in the summary
+
+Chosen: a five-column Markdown table between `<!-- trimtab-findings v1 -->` and
+`<!-- /trimtab-findings -->`. Exactly one block per summary, its header rows fixed. Any row out of
+shape, or a control character anywhere in the block, fails the whole read.
+
+| Option | Why it lost |
+|---|---|
+| A fenced JSON or YAML block | YAML needs a dependency (ENG-3). JSON written by a model breaks on one stray comma or quote, and it is harder for a person to read in the PR. |
+| A free-form list parsed by pattern | No fixed shape to refuse against, so a malformed entry is skipped instead of failing the read (SEC-2.5). |
+| One thread per MEDIUM/LOW finding, filtered by a label | Reverses decision 1. MEDIUM/LOW would be back on the path to ready. |
+
+### Changes to `trimtab review-findings`
+
+- **Dedupe on key plus line.** E8's key holds the path, the category and the line's text, but no
+  line number. Deduplicating on the key alone merged one finding on two identical lines (two
+  `pass` lines, say) into one, and the second was lost. A repeat is now the same key on the same
+  line. Putting the line number into the key was rejected: it would change E8's key, which threads
+  and the merge-base review are matched on.
+- **Lines are read as E8 reads them.** Files are decoded as UTF-8 with replacement, as
+  `planfacts.line_text` does, so a file that is not UTF-8 gets the same key as E8 gives it,
+  instead of failing the read. A final newline ends the last line rather than starting an empty
+  one, so the line after it is past the end. Each file is read once per run.
+- **Control characters are checked only inside the block.** The rest of the summary is prose
+  nobody parses, so a tab or escape there no longer fails the read. A block line may end in CRLF,
+  but a carriage return anywhere else in a block line fails the read, since it could hide a row.
+
 ## Build plan, piece 1: the review job's new output
 
 > For agentic workers: use superpowers:subagent-driven-development or superpowers:executing-plans,
