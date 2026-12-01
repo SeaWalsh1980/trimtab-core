@@ -358,7 +358,10 @@ class CliInstanceCheck(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.inst = make_instance(Path(self.tmp.name))
+        self.inst = make_instance(Path(self.tmp.name), harness=True)
+        # The fixture doctrine's two prefixes, so every HARNESS.md item is covered.
+        (self.inst / "review-triage.json").write_text(json.dumps(
+            {"schema_version": 1, "rows": {}, "items": {"TST": [], "NRM": []}}))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -375,7 +378,7 @@ class CliInstanceCheck(unittest.TestCase):
 
         done = self.run_check()
 
-        self.assertEqual((done.returncode, done.stdout), (0, "instance: ok (1 consumer(s))\n"), done.stderr)
+        self.assertEqual((done.returncode, done.stdout), (0, "instance: ok (1 consumer(s), review-triage.json)\n"), done.stderr)
 
     def test_a_consumers_object_instead_of_a_list_exits_2_naming_consumers_json(self):
         self.write_consumers({"consumers": {}})
