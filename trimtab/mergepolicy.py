@@ -155,6 +155,15 @@ def _scan(text: str) -> None:
             raise PolicyError("an anchor or an alias")
 
 
+def _why(err: Exception) -> str:
+    """What a loader error says, bounded: its type, and for a YAML error what and where in the file."""
+    mark = getattr(err, "problem_mark", None)
+    problem = getattr(err, "problem", None)
+    said = f": {problem[:80]}" if isinstance(problem, str) else ""
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+    return f"{type(err).__name__}{said}{where}"
+
+
 def parse_policy(text: str) -> tuple[Policy | None, list[str]]:
     """The approvals file as a typed policy, or why it is not one. Closed key sets: a key this module does not
     know may mean something it does not judge."""
@@ -168,7 +177,7 @@ def parse_policy(text: str) -> tuple[Policy | None, list[str]]:
     except (yaml.YAMLError, RecursionError, ValueError, KeyError, TypeError) as err:
         # SafeLoader's own constructors raise a bare ValueError or KeyError for a scalar such as an impossible
         # date or `!!bool maybe`: the file is refused, never a traceback.
-        return None, [f"{POLICY_PATH} is not one YAML document ({type(err).__name__})"]
+        return None, [f"{POLICY_PATH} is not one YAML document ({_why(err)})"]
     if not isinstance(data, dict):
         return None, [f"{POLICY_PATH} is not a mapping"]
     problems = [f"{POLICY_PATH} has the key {k!r}, which is not read" for k in sorted(set(data) - TOP_KEYS)]
@@ -554,7 +563,8 @@ def assess(inputs: PolicyInputs, changes: list[planscope.Change], merger: str, a
     verdict = judge(policy, owned, owned_problems, changes, merger, agent, held)
     if not structural:
         return verdict
-    return Judgement((*structural, *verdict.problems), False, ())
+    # `armed` is the file's own mode: a stray sibling is no reason to log an enforce file as observe.
+    return Judgement((*structural, *verdict.problems), False, (), verdict.armed)
 
 
 # ---- git and GitHub ------------------------------------------------------

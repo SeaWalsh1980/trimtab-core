@@ -71,6 +71,12 @@ class TheDecision(unittest.TestCase):
         self.assertIn("no approval from", result.problems[0])
         self.assertNotIn(MERGER, result.problems[0])
 
+    def test_a_change_request_from_the_merger_does_not_void_a_plan_runs_approval(self):
+        result = decided(tm.review(tm.APPROVER), tm.review(MERGER, "CHANGES_REQUESTED"), head_ref=tm.PLAN_REF,
+                         runs=tm.PASSED)
+
+        self.assertEqual(result, mergeauthority.Result(tm.APPROVER, ()))
+
     def test_the_mergers_approval_does_not_count_with_no_merger_configured(self):
         result = decided(tm.review(MERGER), who=tm.WHO)
 
@@ -154,6 +160,10 @@ class TheAccounts(unittest.TestCase):
     def test_a_merger_that_is_also_the_agent_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
             mergeauthority.accounts(tm.ADMIN, tm.APPROVER, tm.AGENT, tm.AGENT)
+
+    def test_a_merger_login_without_the_bot_suffix_is_an_error(self):
+        with self.assertRaises(MergeAuthorityError):
+            mergeauthority.accounts(tm.ADMIN, tm.APPROVER, tm.AGENT, "some-person")
 
     def test_a_merger_login_that_is_no_app_name_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
@@ -447,7 +457,7 @@ class TheMergerChecksBeforeItMerges(PolicyRepository):
 
         self.assert_refused("is not the default branch's tip")
 
-    def test_the_limit_refuses_the_twentieth_merge_after_nineteen(self):
+    def test_twenty_merges_in_the_window_refuse_the_next(self):
         self.served[EVENTS] = json.dumps([tp.merged(m) for m in range(1, mergepolicy.MERGE_LIMIT + 1)])
 
         result = self.acted()
@@ -490,6 +500,28 @@ class TheMergerChecksBeforeItMerges(PolicyRepository):
         self.assertLess(paths.index(tm.RULES_PATH), paths.index(tm.BRANCH_PATH))
         self.assertLess(paths.index(tm.BRANCH_PATH), paths.index(EVENTS))
         self.assertEqual(paths[-1], tm.PULL_PATH)
+
+    def refused_before_any_call(self, **changes):
+        arguments = {"repo": str(self.repo), "repository": tm.REPOSITORY, "number": tm.NUMBER, "base": self.base,
+                     "head": self.head, **changes}
+        gh = FakeGh(self.served)
+
+        with self.assertRaises(MergeAuthorityError):
+            policymerge.check_policy_merge(arguments["repo"], arguments["repository"], arguments["number"],
+                                           arguments["base"], arguments["head"], WHO, tm.GATES, tp.NOW, run=gh)
+        self.assertEqual(gh.calls, [])
+
+    def test_a_base_that_is_not_a_sha_is_an_error_before_any_call(self):
+        self.refused_before_any_call(base="zz")
+
+    def test_a_repository_that_is_not_owner_and_name_is_an_error_before_any_call(self):
+        self.refused_before_any_call(repository="not-a-repository")
+
+    def test_a_repository_with_a_dot_dot_segment_is_an_error_before_any_call(self):
+        self.refused_before_any_call(repository="owner/..")
+
+    def test_a_pr_number_below_one_is_an_error_before_any_call(self):
+        self.refused_before_any_call(number=0)
 
     def test_no_merger_login_is_an_error(self):
         with self.assertRaises(MergeAuthorityError):
@@ -565,6 +597,13 @@ class TheCommandLine(PolicyRepository):
         done = subprocess.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
 
         self.assertEqual((done.returncode, done.stdout.strip()), (1, "verdict=refuse"), done.stderr)
+
+    def test_the_merger_command_exits_0_and_prints_verdict_noop_for_a_merged_pr(self):
+        answers = self.served(**{tm.PULL_PATH: pulled(self.head, merged=True, state="closed")})
+
+        done = subprocess.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
+
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "verdict=noop"), done.stderr)
 
     def test_the_merger_command_exits_2_on_a_read_that_fails(self):
         answers = self.served(**{EVENTS: json.dumps({"message": "no"})})

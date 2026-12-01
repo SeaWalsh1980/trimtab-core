@@ -127,6 +127,16 @@ merges, with a decision record, changes them; no input and no agent can.
   fact may only refuse a write. Unresolved inline threads stop the merge on the server, because
   `required_review_thread_resolution` is one of the containment settings the route demands. A
   conversation comment that is not in a thread is not read.
+- **Negative, accepted:** the limit is a read then an act, with nothing that reserves a merge. Merger
+  runs that start together can each read 19 and each merge, so the day's count can pass 20 by the
+  number of runs at once. The merger's workflow must run one at a time (a single `concurrency`
+  group); until the wiring PR does, the limit is approximate under parallel runs.
+- With `--policy-merger` set, the merger's reviews count only on a head outside `plan/`: its request
+  for changes voids every approval there, the admin's included, until it approves again; on a plan
+  run's PR its reviews are not read. The merger login must be an App's, ending in `[bot]`.
+- **Negative, accepted:** to find approvals files below the root, the route lists every path at the
+  base (`git ls-tree -r`), bounded at `TREE_LIMIT` (200,000). A repository with more paths closes
+  the route, and the listing is held in memory before the bound is applied.
 - **Negative, accepted:** the count is read from at most 1,000 repository events a day. A repository
   with more refuses every merge until the window quiets. It fails safe.
 - **Negative, accepted:** the policy is judged by this module and not by the vendor's check. A schema

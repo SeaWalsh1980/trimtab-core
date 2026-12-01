@@ -103,6 +103,118 @@ class TheApprovalsFile(unittest.TestCase):
     def test_text_that_is_not_yaml_is_refused(self):
         self.assert_refused("version: [1\n", "not one YAML document")
 
+    def parses(self, doc):
+        policy, problems = mergepolicy.parse_policy(dump(doc))
+
+        self.assertEqual(problems, [])
+        return policy
+
+    def test_a_loader_error_says_where_in_the_file_it_is(self):
+        policy, problems = mergepolicy.parse_policy("version: [1\n")
+
+        self.assertIsNone(policy)
+        self.assertIn("line", problems[0])
+
+    def test_a_top_level_nested_that_is_neither_value_is_refused(self):
+        doc = document()
+        doc["nested"] = "sideways"
+
+        self.assert_refused(dump(doc), "top-level nested")
+
+    def test_a_top_level_nested_of_inherit_or_overwrite_parses(self):
+        for value in ("inherit", "overwrite"):
+            doc = document()
+            doc["nested"] = value
+
+            self.parses(doc)
+
+    def test_a_rule_nested_that_is_neither_value_is_refused(self):
+        self.assert_refused(dump(document(allow_rule(nested="sideways"), CATCH_ALL)), "nested is not one of")
+
+    def test_a_rule_nested_of_inherit_parses(self):
+        self.parses(document(allow_rule(nested="inherit"), CATCH_ALL))
+
+    def test_a_rule_that_is_not_a_mapping_is_refused(self):
+        self.assert_refused(dump({"version": 1, "rules": ["docs/**"]}), "rule 1 is not a mapping")
+
+    def test_a_rule_with_no_verdict_mapping_is_refused(self):
+        self.assert_refused(dump(document(allow_rule(verdict="humans"), CATCH_ALL)), "no verdict mapping")
+
+    def test_a_claude_that_is_not_text_is_refused(self):
+        rule = allow_rule(verdict={"claude": 5, "seats": [{"count": 1, "from": [TOKEN]}]})
+
+        self.assert_refused(dump(document(rule, CATCH_ALL)), "claude is not text")
+
+    def test_seats_that_are_not_a_list_are_refused(self):
+        self.assert_refused(dump(document(allow_rule(verdict={"seats": "one"}), CATCH_ALL)), "seats is not a list")
+
+    def test_more_seats_than_the_bound_are_refused_and_exactly_the_bound_parses(self):
+        seat = {"count": 1, "from": [TOKEN]}
+
+        self.parses(document(allow_rule(verdict={"seats": [seat] * mergepolicy.SEAT_LIMIT}), CATCH_ALL))
+        self.assert_refused(dump(document(allow_rule(verdict={"seats": [seat] * (mergepolicy.SEAT_LIMIT + 1)}),
+                                          CATCH_ALL)), "seats is not a list")
+
+    def assert_seat_refused(self, seat):
+        self.assert_refused(dump(document(allow_rule(verdict={"seats": [seat]}), CATCH_ALL)), "a seat that is not")
+
+    def test_a_seat_count_that_is_text_is_refused(self):
+        self.assert_seat_refused({"count": "1", "from": [TOKEN]})
+
+    def test_a_seat_that_is_not_a_mapping_is_refused(self):
+        self.assert_seat_refused(TOKEN)
+
+    def test_a_seat_with_no_sources_is_refused(self):
+        self.assert_seat_refused({"count": 1, "from": []})
+
+    def test_a_seat_with_more_sources_than_the_bound_is_refused(self):
+        self.assert_seat_refused({"count": 1, "from": [f"a{i}" for i in range(mergepolicy.SOURCE_LIMIT + 1)]})
+
+    def test_a_seat_source_that_is_not_text_is_refused(self):
+        self.assert_seat_refused({"count": 1, "from": [TOKEN, 7]})
+
+    def test_a_blank_seat_source_is_refused(self):
+        self.assert_seat_refused({"count": 1, "from": [TOKEN, "   "]})
+
+    def test_a_seat_source_over_a_hundred_characters_is_refused_and_a_hundred_parses(self):
+        self.parses(document(allow_rule(verdict={"seats": [{"count": 1, "from": [TOKEN, "a" * 100]}]}), CATCH_ALL))
+        self.assert_seat_refused({"count": 1, "from": [TOKEN, "a" * 101]})
+
+    def assert_paths_refused(self, paths):
+        self.assert_refused(dump(document(allow_rule(paths=paths), CATCH_ALL)), "paths is not a list")
+
+    def test_no_paths_are_refused(self):
+        self.assert_paths_refused([])
+
+    def test_more_paths_than_the_bound_are_refused_and_exactly_the_bound_parses(self):
+        self.parses(document(allow_rule(paths=[f"d{i}/**" for i in range(mergepolicy.PATH_PATTERN_LIMIT)]),
+                             CATCH_ALL))
+        self.assert_paths_refused([f"d{i}/**" for i in range(mergepolicy.PATH_PATTERN_LIMIT + 1)])
+
+    def test_a_path_that_is_not_text_is_refused(self):
+        self.assert_paths_refused(["docs/**", 7])
+
+    def test_an_empty_path_is_refused(self):
+        self.assert_paths_refused([""])
+
+    def test_a_pattern_over_the_bound_is_refused_and_exactly_the_bound_parses(self):
+        self.parses(document(allow_rule(paths=["a" * mergepolicy.PATTERN_LIMIT]), CATCH_ALL))
+        self.assert_paths_refused(["a" * (mergepolicy.PATTERN_LIMIT + 1)])
+
+    def test_text_nested_too_deeply_is_refused_not_raised(self):
+        self.assert_refused("a: " + "[" * 5000 + "]" * 5000, "not one YAML document")
+
+    def test_a_policy_of_exactly_the_size_bound_parses_and_one_byte_over_is_refused(self):
+        base = dump(document())
+        exact = base + "#" * (mergepolicy.FILE_LIMIT - len(base.encode()))
+
+        self.assertEqual(len(exact.encode()), mergepolicy.FILE_LIMIT)
+        self.assertEqual(mergepolicy.parse_policy(exact)[1], [])
+        self.assert_refused(exact + "#", "bytes")
+
+    def test_exactly_the_rule_bound_parses(self):
+        self.parses(document(*([CATCH_ALL] * mergepolicy.RULE_LIMIT)))
+
     def test_an_impossible_date_is_refused_not_raised(self):
         self.assert_refused("version: 1\nrules: []\npurpose: 2026-13-45\n", "not one YAML document")
 
@@ -419,6 +531,11 @@ class TheChangedPaths(unittest.TestCase):
     def test_a_path_over_the_length_bound_is_refused(self):
         self.assert_refused("docs/" + "a" * mergepolicy.PATH_LIMIT, says="characters")
 
+    def test_a_path_of_exactly_the_length_bound_passes(self):
+        path = "docs/" + "a" * (mergepolicy.PATH_LIMIT - len("docs/"))
+
+        self.assertEqual((len(path), judged(path).problems), (mergepolicy.PATH_LIMIT, ()))
+
     def test_a_pr_that_changes_nothing_is_refused(self):
         self.assert_refused(says="changes no path")
 
@@ -496,6 +613,31 @@ class TheGlobs(unittest.TestCase):
     def test_an_allow_question_mark_is_one_character(self):
         self.assertEqual((mergepolicy.narrow("docs/a?c.md", "docs/abc.md"),
                           mergepolicy.narrow("docs/a?c.md", "docs/abbc.md")), (True, False))
+
+
+class TheAllowPatternRules(unittest.TestCase):
+    def test_a_plain_pattern_is_allowed(self):
+        self.assertEqual([mergepolicy.narrow_problem(p) for p in ("docs/**", "README.md", "docs/", "*.md")],
+                         [""] * 4)
+
+    def test_an_empty_pattern_is_refused(self):
+        self.assertIn("plain glob", mergepolicy.narrow_problem(""))
+
+    def test_a_pattern_over_the_length_bound_is_refused_and_exactly_the_bound_is_allowed(self):
+        self.assertEqual(mergepolicy.narrow_problem("a" * mergepolicy.PATTERN_LIMIT), "")
+        self.assertIn("plain glob", mergepolicy.narrow_problem("a" * (mergepolicy.PATTERN_LIMIT + 1)))
+
+    def test_a_bare_star_is_refused(self):
+        self.assertIn("whole tree", mergepolicy.narrow_problem("*"))
+
+    def test_an_empty_segment_is_refused(self):
+        self.assertIn("empty", mergepolicy.narrow_problem("docs//a"))
+        self.assertIn("empty", mergepolicy.narrow_problem("docs//"))
+
+    def test_a_dot_segment_is_refused_wherever_it_is(self):
+        for pattern in ("./docs", "docs/./a", "docs/.", "docs/../a"):
+            with self.subTest(pattern=pattern):
+                self.assertIn("`.` or `..`", mergepolicy.narrow_problem(pattern))
 
 
 class TheCodeOwners(unittest.TestCase):
@@ -577,6 +719,16 @@ class TheCodeOwners(unittest.TestCase):
         self.assertEqual(judged("docs/guide.md", owned=owned).problems[0].split(":")[0],
                          "the PR changes a path CODEOWNERS owns")
 
+    def test_a_file_of_exactly_the_line_bound_is_read_and_one_line_more_is_refused(self):
+        padding = "#\n" * (mergepolicy.CODEOWNERS_LINES - self.LIST.count("\n"))
+        exact = self.LIST + padding
+
+        self.assertEqual(exact.count("\n"), mergepolicy.CODEOWNERS_LINES)
+        self.assertEqual(self.parse(exact)[1], [])
+        owned, problems = self.parse(exact + "#\n")
+        self.assertIsNone(owned)
+        self.assertIn("too long", problems[0])
+
     def test_a_file_over_the_size_bound_is_refused(self):
         owned, problems = self.parse("# " + "x" * mergepolicy.FILE_LIMIT)
 
@@ -593,6 +745,10 @@ def inputs(policy=None, siblings=(), codeowners=None):
 
 
 POLICY = dump(document())
+
+
+def tp_observe():
+    return dump(document(mode="observe"))
 
 
 class TheBaseJudgedWhole(unittest.TestCase):
@@ -619,6 +775,16 @@ class TheBaseJudgedWhole(unittest.TestCase):
 
         self.assertIn("another approvals file", verdict.problems[0])
         self.assertFalse(verdict.would_pass)
+
+    def test_a_stray_sibling_does_not_change_what_the_files_own_mode_says(self):
+        verdict = self.assess(inputs(POLICY, siblings=[".claude/approvals.yml"]))
+
+        self.assertEqual((verdict.armed, verdict.would_pass), (True, False))
+
+    def test_a_stray_sibling_beside_an_observe_file_reads_as_not_armed(self):
+        verdict = self.assess(inputs(tp_observe(), siblings=[".claude/approvals.yml"]))
+
+        self.assertEqual(verdict.armed, False)
 
     def test_a_policy_that_does_not_parse_is_refused(self):
         verdict = self.assess(inputs("rules: ["))
@@ -732,6 +898,15 @@ class ReadsTheBase(unittest.TestCase):
 
         self.assertEqual(read.siblings, ())
 
+    def test_a_tree_of_exactly_the_bound_is_listed_and_one_path_over_is_an_error(self):
+        for name in ("a.md", "b.md", "c.md"):
+            self.write(name, "x\n")
+        base = self.commit()
+
+        self.assertEqual(planscope.all_names(str(self.repo), base, 3), ("a.md", "b.md", "c.md"))
+        with self.assertRaises(planscope.PlanScopeError):
+            planscope.all_names(str(self.repo), base, 2)
+
     def test_a_tree_with_more_paths_than_can_be_read_is_an_error(self):
         self.write("a.md", "x\n")
         base = self.commit()
@@ -784,6 +959,39 @@ class TheMergeCount(unittest.TestCase):
 
     def test_an_event_just_inside_the_window_counts_and_just_outside_does_not(self):
         self.assertEqual(counted([merged(24 * 60 - 1), merged(24 * 60 + 1)])[0], 1)
+
+    def test_an_event_at_exactly_twenty_four_hours_counts_and_one_second_older_does_not(self):
+        self.assertEqual(counted([merged(24 * 60)])[0], 1)
+        self.assertEqual(counted([merged(24 * 60 + 1 / 60)])[0], 0)
+
+    def test_a_full_page_followed_by_an_empty_one_is_all_there_is(self):
+        full = [merged(m) for m in range(1, PER_PAGE + 1)]
+
+        count, gh = counted(full, [])
+
+        self.assertEqual((count, len(gh.calls)), (PER_PAGE, 2))
+
+    def assert_row_is_an_error(self, row):
+        with self.assertRaises(ReadError):
+            counted([row])
+
+    def test_an_event_name_that_is_not_text_is_an_error(self):
+        self.assert_row_is_an_error({**merged(10), "event": 5})
+
+    def test_an_actor_login_that_is_not_text_is_an_error(self):
+        self.assert_row_is_an_error({**merged(10), "actor": {"login": 7}})
+
+    def test_an_actor_that_is_not_a_mapping_is_an_error(self):
+        self.assert_row_is_an_error({**merged(10), "actor": "the-merger"})
+
+    def test_a_timestamp_with_an_offset_is_an_error(self):
+        self.assert_row_is_an_error({**merged(10), "created_at": "2026-12-01T10:00:00+00:00"})
+
+    def test_a_timestamp_with_fractional_seconds_is_an_error(self):
+        self.assert_row_is_an_error({**merged(10), "created_at": "2026-12-01T10:00:00.123Z"})
+
+    def test_a_row_that_is_not_a_mapping_is_an_error(self):
+        self.assert_row_is_an_error("merged")
 
     def test_every_page_of_the_window_is_read(self):
         first = [merged(m) for m in range(1, 101)]

@@ -280,8 +280,9 @@ def accounts(admin: str, approver: str | None, agent: str | None = None,
         raise MergeAuthorityError("the agent login is also the admin or approver login; the configuration is wrong")
     merger = (policy_merger or "").strip()
     if merger:
-        if mergepolicy.bot_token(merger) is None:
-            raise MergeAuthorityError("the policy merger login is not an App's name; the configuration is wrong")
+        if mergepolicy.bot_token(merger) is None or not merger.casefold().endswith("[bot]"):
+            raise MergeAuthorityError("the policy merger login is not an App's login (NAME[bot]); "
+                                      "the configuration is wrong")
         if merger.casefold() in (admin.casefold(), approver.casefold(), agent.casefold()):
             raise MergeAuthorityError("the policy merger login is also the admin, approver or agent login; "
                                       "the configuration is wrong")
@@ -529,11 +530,14 @@ def decide(pr: Pr, who: Accounts, paths: list[str], checker_in_tree: bool, revie
            runs: list[CheckRun], route: RouteRead = lambda: None, policy: PolicyRead = lambda: None) -> Result:
     """Judge the PR. `route` is called only when the approver's approval is the one the PR would pass on, so a
     failed read can only stop the approver; `policy` only when the policy merger's is (ADR 0086), so a broken
-    policy can only stop the merger."""
+    policy can only stop the merger. The merger's reviews matter only on a head outside `plan/`: a plan run's PR is
+    never its to approve or to veto."""
+    branch = planscope.plan_of(pr.head_ref)
+    if branch.ref is not planscope.Ref.NOT_PLAN:
+        who = replace(who, policy_merger="")
     last = last_reviews(reviews, (who.admin, who.approver, who.policy_merger))
     problems = _changes_requested(who, last)
 
-    branch = planscope.plan_of(pr.head_ref)
     if branch.ref is planscope.Ref.NOT_PLAN:
         eligible = (who.admin, who.policy_merger) if who.policy_merger else (who.admin,)
         why = "" if who.policy_merger else "the head is not a plan branch"
