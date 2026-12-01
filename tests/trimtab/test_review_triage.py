@@ -3382,6 +3382,43 @@ def test_the_skipped_label_for_an_unmapped_binary_file_still_says_it_was_unscann
     assert all("binary or malformed" in r for r in skipped_rules(rep).values())
 
 
+def test_a_nul_byte_in_an_unmapped_text_file_keeps_the_unscanned_label():
+    d = triage.DiffInfo((triage.FileChange("NOTES.md", "M", None, ("a\x00b",)),))
+
+    assert all("binary or malformed" in r for r in skipped_rules(report_for(d)).values())
+
+
+def test_a_deleted_root_harness_md_is_not_fail_closed():
+    sel = select(diff("HARNESS.md", status="D"), ())
+
+    assert not sel.fail_closed and {"3", "15"} <= set(sel.rows)
+
+
+def test_a_rename_into_root_harness_md_is_not_fail_closed():
+    sel = select(diff(("HARNESS.md", "R100", "docs/old.md")), ())
+
+    assert not sel.fail_closed and {"3", "15"} <= set(sel.rows)
+
+
+def test_a_rename_out_of_root_harness_md_to_an_unknown_name_fails_closed():
+    sel = select(diff(("NOTES.md", "R100", "HARNESS.md")), ())
+
+    assert sel.fail_closed and sel.unmapped == ["NOTES.md"]
+
+
+def test_an_unmapped_rename_source_keeps_the_unscanned_label():
+    d = diff(("docs/new.md", "R100", "NOTES.md"))
+
+    assert all("binary or malformed" in r for r in skipped_rules(report_for(d)).values())
+
+
+def test_an_unmapped_item_id_keeps_the_unscanned_label_on_a_clean_text_diff():
+    rep = report_for(diff("app/a.py"), ["ZZZ-9"])
+
+    assert rep["unmapped"] and all(
+        "binary or malformed" in r for r in skipped_rules(rep).values())
+
+
 def test_one_unscanned_file_among_unmapped_text_keeps_the_unscanned_label():
     d = triage.DiffInfo((triage.FileChange("NOTES.md"), triage.FileChange("blob.xyz")),
                         binary=("blob.xyz",))
