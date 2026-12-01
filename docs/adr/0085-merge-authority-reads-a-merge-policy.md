@@ -120,6 +120,12 @@ merges, with a decision record, changes them; no input and no agent can.
   merge (ADR 0043), so a merge by another account around that step is limited by neither; the
   wrap-merged skill's `merged_by` check still stops a chain after it, and the merger's identity is
   what the count keys on. The job does refuse a fork's head and a base other than the default branch.
+- `check-policy-merge` does not read review threads or conversation comments for the agent's replies,
+  as `check-approver-route` does before a merge (ADR 0057). The approver's merge needs those replies
+  because it resolves threads itself; here a reply is a fact the agent writes, and an agent-written
+  fact may only refuse a write. Unresolved inline threads stop the merge on the server, because
+  `required_review_thread_resolution` is one of the containment settings the route demands. A
+  conversation comment that is not in a thread is not read.
 - **Negative, accepted:** the count is read from at most 1,000 repository events a day. A repository
   with more refuses every merge until the window quiets. It fails safe.
 - **Negative, accepted:** the policy is judged by this module and not by the vendor's check. A schema
