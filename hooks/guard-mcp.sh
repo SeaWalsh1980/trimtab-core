@@ -44,6 +44,10 @@
 #   (CCD_ALLOW below, ADR 0027)                     -> pass
 #   mcp__ccd_session__start_session, by exact full
 #   name (SESSION_START_ALLOW below, ADR 0084)      -> pass
+#   mcp__ccd_session_mgmt__archive_session, by exact
+#   full name (SESSION_ARCHIVE_ALLOW below, ADR 0087) -> pass
+#   mcp__ccd_session_mgmt__send_message, by exact
+#   full name (SESSION_MESSAGE_ALLOW below, ADR 0087) -> pass
 #   [args] mcp__github__update_pull_request
 #   (PR_EDIT below, ADR 0034, ADR 0052)             -> pass when it sets only
 #                                                      title, body, reviewers or
@@ -330,13 +334,33 @@ done
 
 # Starting a session passes by exact full name, on its own list (ADR 0084). Not
 # on CCD_ALLOW: that list holds tools that only drive the app's UI or read its
-# state, and this one starts work with a brief the caller chose. A message into
-# an existing session is not here and still asks (ADR 0034, amendment
-# 2026-10-18).
+# state, and this one starts work with a brief the caller chose.
 SESSION_START_ALLOW=(
   mcp__ccd_session__start_session
 )
 for allowed in "${SESSION_START_ALLOW[@]}"; do
+  # Quoted right-hand side: a literal string comparison, never a pattern.
+  [[ "$name" == "$allowed" ]] && exit 0
+done
+
+# Archiving a session passes by exact full name, on its own list (ADR 0087).
+# Reversible with unarchive_session, which is not here and still asks, as do
+# delete, stop, clear and detach.
+SESSION_ARCHIVE_ALLOW=(
+  mcp__ccd_session_mgmt__archive_session
+)
+for allowed in "${SESSION_ARCHIVE_ALLOW[@]}"; do
+  # Quoted right-hand side: a literal string comparison, never a pattern.
+  [[ "$name" == "$allowed" ]] && exit 0
+done
+
+# A message into a sibling desktop session passes by exact full name, on its
+# own list so it can be reverted alone (ADR 0087, superseding ADR 0034's
+# amendment of 2026-10-18). The same tool on another server still asks.
+SESSION_MESSAGE_ALLOW=(
+  mcp__ccd_session_mgmt__send_message
+)
+for allowed in "${SESSION_MESSAGE_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
   [[ "$name" == "$allowed" ]] && exit 0
 done

@@ -2034,7 +2034,10 @@ for n in \
   mcp__ccd_session_mgmt__set_session_permission_mode \
   mcp__ccd_host__sync_with_base_branch \
   mcp__ccd_session_mgmt__delete_session \
-  mcp__ccd_session_mgmt__send_message \
+  mcp__ccd_session_mgmt__unarchive_session \
+  mcp__ccd_session_mgmt__stop_session \
+  mcp__ccd_session_mgmt__clear_session \
+  mcp__ccd_session_mgmt__detach_session \
   mcp__ccd_session_mgmt__set_session_model \
   mcp__ccd_session_mgmt__set_session_effort \
   mcp__ccd_session_mgmt__set_session_fast_mode \
@@ -2045,8 +2048,7 @@ tm ask  "app list is exact: a suffix"         "$(j mcp__ccd_turn__wrap_up_x '{}'
 tm ask  "app list is exact: a run-on suffix"  "$(j mcp__ccd_turn__wrap_upX '{}')"
 tm ask  "app list is exact: a server prefix"  "$(j mcp__xccd_turn__wrap_up '{}')"
 
-# Starting a session passes by exact full name, on its own list (ADR 0084). A
-# message into an existing session stays off it and asks (pinned above).
+# Starting a session passes by exact full name, on its own list (ADR 0084).
 SESSION_START_PASS=(
   mcp__ccd_session__start_session
 )
@@ -2058,11 +2060,40 @@ tm ask  "session start is exact: a suffix"        "$(j mcp__ccd_session__start_s
 tm ask  "session start is exact: a run-on suffix" "$(j mcp__ccd_session__start_sessionX '{}')"
 tm ask  "session start is exact: a server prefix" "$(j mcp__xccd_session__start_session '{}')"
 tm ask  "session start is exact: a case change"   "$(j mcp__ccd_session__Start_Session '{}')"
-tm ask  "session start: send_message still asks"  "$(j mcp__ccd_session_mgmt__send_message '{}')"
+
+# Archiving a session passes by exact full name, on its own list (ADR 0087).
+# Unarchive, delete, stop, clear and detach stay off it and ask (pinned above).
+SESSION_ARCHIVE_PASS=(
+  mcp__ccd_session_mgmt__archive_session
+)
+for n in "${SESSION_ARCHIVE_PASS[@]}"; do
+  tm pass "session archive: ${n#mcp__}"        "$(j "$n" '{"session_id":"local_x"}')"
+done
+pin_list SESSION_ARCHIVE_ALLOW "${SESSION_ARCHIVE_PASS[@]}"
+tm ask  "session archive is exact: a suffix"        "$(j mcp__ccd_session_mgmt__archive_session_x '{}')"
+tm ask  "session archive is exact: a run-on suffix" "$(j mcp__ccd_session_mgmt__archive_sessionX '{}')"
+tm ask  "session archive is exact: a server prefix" "$(j mcp__xccd_session_mgmt__archive_session '{}')"
+tm ask  "session archive is exact: a case change"   "$(j mcp__ccd_session_mgmt__Archive_Session '{}')"
+tm ask  "session archive names the server"          "$(j mcp__evil__archive_session '{}')"
+
+# A message into a sibling desktop session passes by exact full name, on its
+# own list (ADR 0087, superseding ADR 0034's amendment of 2026-10-18).
+SESSION_MESSAGE_PASS=(
+  mcp__ccd_session_mgmt__send_message
+)
+for n in "${SESSION_MESSAGE_PASS[@]}"; do
+  tm pass "session message: ${n#mcp__}"        "$(j "$n" '{"session_id":"local_x","message":"m"}')"
+done
+pin_list SESSION_MESSAGE_ALLOW "${SESSION_MESSAGE_PASS[@]}"
+tm ask  "session message is exact: a suffix"        "$(j mcp__ccd_session_mgmt__send_message_x '{}')"
+tm ask  "session message is exact: a run-on suffix" "$(j mcp__ccd_session_mgmt__send_messageX '{}')"
+tm ask  "session message is exact: a server prefix" "$(j mcp__xccd_session_mgmt__send_message '{}')"
+tm ask  "session message is exact: a case change"   "$(j mcp__ccd_session_mgmt__Send_Message '{}')"
+tm ask  "session message names the server"          "$(j mcp__evil__send_message '{}')"
 
 # A PR-activity subscription, for any PR, passes by exact full name, server
-# part included (ADR 0034). A message into a sibling desktop session asks
-# (amendment 2026-10-18); it is pinned among the off-list app tools above.
+# part included (ADR 0034). A message into a sibling desktop session passes on
+# its own list (ADR 0087, above); on the remote server it still asks (below).
 PR_WORKFLOW_PASS=(
   mcp__claude-code-remote__subscribe_pr_activity
 )
@@ -2134,7 +2165,7 @@ fi
 # list it would pass whatever its arguments, and on the verb-last list by its
 # tool part. Checked across every list, so a name added to a list and to its
 # tested names together still fails here.
-by_name=$( { guard_list CCD_ALLOW; guard_list SESSION_START_ALLOW; guard_list PR_WORKFLOW_ALLOW; } | sort)
+by_name=$( { guard_list CCD_ALLOW; guard_list SESSION_START_ALLOW; guard_list SESSION_ARCHIVE_ALLOW; guard_list SESSION_MESSAGE_ALLOW; guard_list PR_WORKFLOW_ALLOW; } | sort)
 by_tool=$(guard_list TOOL_READ_ALLOW)
 both=""
 for n in $( { guard_list CCD_OWN_PR; guard_list PR_EDIT; guard_list PR_CREATE; guard_list PR_COMMENT; guard_list PR_REPLY; guard_list ISSUE_WRITE; } ); do
