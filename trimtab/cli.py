@@ -17,7 +17,7 @@ from trimtab import config as project_config
 from trimtab import dependabot
 from trimtab import guardstate, instance, mergeauthority, planacts, planauth, planchecks, planguard
 from trimtab import planinflight, planlabels, planledger, planrecord, planrecordauth
-from trimtab import planscope, propose, roots, routines, scrub, upstream
+from trimtab import planscope, propose, review_triage, review_triage_config, roots, routines, scrub, upstream
 from trimtab.capture import citations, ingest
 from trimtab.capture.prblock import check_pr_body, parse_applied, run_references
 from trimtab.ids import ID_SHAPE
@@ -833,7 +833,12 @@ def cmd_instance(args) -> int:
         except upstream.ConsumersError as err:  # its messages already name consumers.json
             print(f"error: {err}", file=sys.stderr)
             return 2
-        print(f"instance: ok ({n} consumer(s))")
+        try:
+            review_triage_config.check(base)
+        except review_triage_config.TriageConfigError as err:  # its messages name the file
+            print(f"error: {err}", file=sys.stderr)
+            return 2
+        print(f"instance: ok ({n} consumer(s), {review_triage_config.FILE})")
         return 0
     if args.json:  # for bootstrap: the validated values it writes
         try:
@@ -1478,8 +1483,13 @@ def build_parser() -> argparse.ArgumentParser:
     only.add_argument("--json", action="store_true",
                       help="print instance.json's validated values and the env bootstrap writes, as JSON (schema 1)")
     only.add_argument("--check", action="store_true",
-                      help="check that the instance's instance.json and consumers.json load (for its CI)")
+                      help="check that the instance's instance.json, consumers.json and review-triage.json load and cover every HARNESS.md item (for its CI)")
     ins.set_defaults(func=cmd_instance)
+
+    # Listed here for `trimtab --help`; `main` hands every argument after it to
+    # `review_triage.main`, which parses them itself.
+    sub.add_parser("review-triage", add_help=False,
+                   help="choose which review passes run on a branch or PR (read-only; `trimtab review-triage --help`)")
 
     scr = sub.add_parser("scrub", parents=[common], help="check a tree before it is pushed to the public base")
     scr.add_argument("--tree", required=True, help="the tree to check (a trimtab-core clone)")
@@ -1677,6 +1687,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["review-triage"]:
+        # Its own parser: a bad argument must fail closed with the AGW-2 floor
+        # (a report, exit 0), where this parser would exit 2 with usage.
+        return review_triage.main(argv[1:])
     args = build_parser().parse_args(argv)
     if getattr(args, "apply", False) and not args.confirm:
         print("--apply needs --confirm <token>; run --dry-run first to get it", file=sys.stderr)
