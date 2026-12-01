@@ -17,7 +17,7 @@ from trimtab import config as project_config
 from trimtab import dependabot
 from trimtab import guardstate, instance, mergeauthority, planacts, planauth, planchecks, planguard, policymerge
 from trimtab import planinflight, planlabels, planledger, planrecord, planrecordauth
-from trimtab import planscope, propose, review_triage, review_triage_config, roots, routines, scrub, upstream
+from trimtab import planscope, propose, review_triage, reviewfindings, review_triage_config, roots, routines, scrub, upstream
 from trimtab.capture import citations, ingest
 from trimtab.capture.prblock import check_pr_body, parse_applied, run_references
 from trimtab.ids import ID_SHAPE
@@ -1508,6 +1508,8 @@ def build_parser() -> argparse.ArgumentParser:
     # `review_triage.main`, which parses them itself.
     sub.add_parser("review-triage", add_help=False,
                    help="choose which review passes run on a branch or PR (read-only; `trimtab review-triage --help`)")
+    sub.add_parser("review-findings", add_help=False,
+                   help="print a TRIMTAB-FINDING v1 line per MEDIUM/LOW finding in a review's summary (ADR 0088)")
 
     scr = sub.add_parser("scrub", parents=[common], help="check a tree before it is pushed to the public base")
     scr.add_argument("--tree", required=True, help="the tree to check (a trimtab-core clone)")
@@ -1738,6 +1740,8 @@ def main(argv=None) -> int:
         # Its own parser: a bad argument must fail closed with the AGW-2 floor
         # (a report, exit 0), where this parser would exit 2 with usage.
         return review_triage.main(argv[1:])
+    if argv[:1] == ["review-findings"]:
+        return reviewfindings.main(argv[1:])
     args = build_parser().parse_args(argv)
     if getattr(args, "apply", False) and not args.confirm:
         print("--apply needs --confirm <token>; run --dry-run first to get it", file=sys.stderr)
