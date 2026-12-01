@@ -142,23 +142,35 @@ merges, with a decision record, changes them; no input and no agent can.
 
 ## Trials
 
-A mutation trial broke 78 guards one at a time (a condition made false, a check dropped, a bound
+A mutation trial broke 86 guards one at a time (a condition made false, a check dropped, a bound
 removed), and ran `test_mergepolicy.py` and `test_mergeauthority_policy.py` after each: a test failed
-for all 78. They are the armed test, the soft stop, the catch-all, each exclusion, each part of an
-allow rule's shape and pattern, each path refusal, the ordering and case rules of the globs, each
-CODEOWNERS refusal, the strict-YAML refusals, the limit and window, the merger's own checks and
-each of `check-policy-merge`'s PR, review and fact guards. The script is not kept: a guard added
-later is added with its test.
+for all 86. They are the armed test, the soft stop, the catch-all and its shape, each exclusion, each
+part of an allow rule's shape and pattern, the syntax other rules may use, each path refusal, the
+ordering and case rules of the globs, each CODEOWNERS refusal, the strict-YAML refusals and the
+loader's own errors, approvals files at any depth, the limit and window, the merger's own checks, the
+required `auto_merge` field and each of `check-policy-merge`'s PR, review and fact guards. The script
+is not kept: a guard added later is added with its test.
 
-Two findings from automated review of the commits changed the code before the trial:
+Findings from review of the commits changed the code, each with tests:
 
 - `wide("a/**/b", "a/b")` was false, because `**/` was read as needing a segment; an exclusion could
-  miss a path. `**/` now reads as matching none, and a test covers it.
+  miss a path. `**/` now reads as matching none.
 - The job's policy route did not refuse a fork head or a non-default base, which
-  `check-policy-merge` does. It now does, and tests cover both.
-
-`check-policy-merge` also refuses unless the judgement says the file is armed, apart from the
-problem the judgement names for it, so one removed guard is not enough.
+  `check-policy-merge` does. It now does.
+- A scalar PyYAML cannot construct (an impossible date, `!!bool maybe`) raised a bare `ValueError`
+  out of the loader. Any loader error is now a refusal, never a traceback.
+- `auto_merge` was read with `.get`, so a missing field read as off. `check-policy-merge` now needs
+  it present, null or an object.
+- A non-allow rule's pattern in a syntax `wide` does not read (braces, negation, extended globs,
+  spaces, escapes) was read literally and could miss a path. Such a pattern now closes the route.
+- A rule over `**` alone counted as the catch-all with an `if`, no seat, or the model filling a
+  seat. Each now fails the catch-all.
+- `nested` is accepted but this module reads only the root file. Any other approvals file under a
+  `.claude` folder at any depth, or a folder or file named `approvals`, now closes the route.
+- The diff was read twice on the policy route; it is read once.
+- The instance record is no longer cited by its bare number from code.
+- A second, redundant "armed" gate in `check-policy-merge` was removed with the test that reached it
+  by patching an internal function: the judgement's own problem already refuses an unarmed file.
 
 Not trialled: the live read of the merger's events and the live ruleset. The route is read-only here
 and nothing calls it, so a live read-only trial before arming is a condition of its step 6.
