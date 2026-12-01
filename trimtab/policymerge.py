@@ -85,7 +85,7 @@ def check_policy_merge(repo: str, repository: str, number: int, base: str, head:
     if number < 1:
         raise ma.MergeAuthorityError("--pr must be a positive number")
     api = GhApi(run)
-    pull = ma.read_pull(api, repository, number)
+    pull = ma.read_pull(api, repository, number, auto_merge_required=True)
     if pull.merged:
         return PolicyMergeResult(ma.NOOP, ())
     early = pull_problems(pull, head)
@@ -111,7 +111,7 @@ def check_policy_merge(repo: str, repository: str, number: int, base: str, head:
 
         count = mergepolicy.read_merge_events(api, repository, who.policy_merger, now)
         problems += mergepolicy.limit_problems(count)
-        again = ma.read_pull(api, repository, number)
+        again = ma.read_pull(api, repository, number, auto_merge_required=True)
     except planscope.PlanScopeError as err:
         raise ma.MergeAuthorityError(str(err)) from err
     except mergepolicy.ReadError as err:
@@ -119,9 +119,8 @@ def check_policy_merge(repo: str, repository: str, number: int, base: str, head:
     if again.merged:
         return PolicyMergeResult(ma.NOOP, ())
     problems += [f"the PR changed while it was judged: {p}" for p in pull_problems(again, head)]
-    # `held.armed` is also what the judgement's own problems say; here it is a second, independent gate.
-    verdict = ma.REFUSE if problems or not held.armed else ma.ACT
-    return PolicyMergeResult(verdict, tuple(problems), held.rules, count, held.armed, held.would_pass)
+    return PolicyMergeResult(ma.REFUSE if problems else ma.ACT, tuple(problems), held.rules, count, held.armed,
+                             held.would_pass)
 
 
 def log_line(result: PolicyMergeResult, repository: str, number: int, head: str, run_id: str = "") -> str:

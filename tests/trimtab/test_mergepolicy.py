@@ -103,6 +103,16 @@ class TheApprovalsFile(unittest.TestCase):
     def test_text_that_is_not_yaml_is_refused(self):
         self.assert_refused("version: [1\n", "not one YAML document")
 
+    def test_an_impossible_date_is_refused_not_raised(self):
+        self.assert_refused("version: 1\nrules: []\npurpose: 2026-13-45\n", "not one YAML document")
+
+    def test_a_tag_the_loader_cannot_read_is_refused_not_raised(self):
+        self.assert_refused("version: !!int abc\n", "not one YAML document")
+        self.assert_refused("version: !!bool maybe\n", "not one YAML document")
+
+    def test_an_impossible_date_as_a_key_is_refused_not_raised(self):
+        self.assert_refused("2026-13-45: 1\n", "not one YAML document")
+
     def test_a_policy_over_the_size_bound_is_refused(self):
         self.assert_refused("# " + "x" * mergepolicy.FILE_LIMIT, "bytes")
 
@@ -218,6 +228,54 @@ class TheRulesOfTheFile(unittest.TestCase):
         verdict = judged("docs/guide.md", doc=document(ALLOW, weak))
 
         self.assertTrue(any("does not exclude" in p for p in verdict.problems), verdict.problems)
+
+    def assert_catch_all_refused(self, weak, says):
+        verdict = judged("docs/guide.md", doc=document(ALLOW, weak))
+
+        self.assertTrue(any("covers `**` alone but" in p and says in p for p in verdict.problems), verdict.problems)
+        self.assertTrue(any("`**` alone, so a path" in p for p in verdict.problems), verdict.problems)
+        self.assertFalse(verdict.would_pass)
+
+    def test_a_catch_all_with_a_condition_is_refused(self):
+        self.assert_catch_all_refused({**CATCH_ALL, "if": "false"}, "`if`")
+
+    def test_a_catch_all_with_no_seat_is_refused(self):
+        self.assert_catch_all_refused({**CATCH_ALL, "verdict": {"claude": "comments"}}, "no seat")
+
+    def test_a_catch_all_where_the_model_fills_a_seat_is_refused(self):
+        weak = {**CATCH_ALL, "verdict": {"claude": "approves", "seats": CATCH_ALL["verdict"]["seats"]}}
+
+        self.assert_catch_all_refused(weak, "model")
+
+    def assert_syntax_refused(self, pattern):
+        other = {"paths": [pattern], "verdict": {"seats": [{"count": 1, "from": ["humans", f"!{TOKEN}",
+                                                                                 f"!{AGENT}"]}]}}
+
+        verdict = judged("docs/guide.md", doc=document(ALLOW, other, CATCH_ALL))
+
+        self.assertTrue(any("syntax this module does not read" in p for p in verdict.problems), verdict.problems)
+        self.assertFalse(verdict.would_pass)
+
+    def test_another_rules_brace_set_is_refused(self):
+        self.assert_syntax_refused("src/{api,web}/**")
+
+    def test_another_rules_negation_is_refused(self):
+        self.assert_syntax_refused("!docs/*")
+
+    def test_another_rules_extended_glob_is_refused(self):
+        self.assert_syntax_refused("docs/@(a|b)/*")
+
+    def test_another_rules_pattern_with_a_space_is_refused(self):
+        self.assert_syntax_refused("docs/a b.md")
+
+    def test_another_rules_escape_is_refused(self):
+        self.assert_syntax_refused("docs/a\\*b")
+
+    def test_another_rules_class_is_read_as_any_character_and_not_refused(self):
+        other = {"paths": ["src/[ab]*"], "verdict": {"seats": [{"count": 1, "from": ["humans", f"!{TOKEN}",
+                                                                                     f"!{AGENT}"]}]}}
+
+        self.assertEqual(judged("docs/guide.md", doc=document(ALLOW, other, CATCH_ALL)).problems, ())
 
     def test_an_exclusion_is_matched_without_case(self):
         loose = {**CATCH_ALL, "verdict": {"seats": [{"count": 1, "from": ["humans", f"!{TOKEN.upper()}",
@@ -625,6 +683,46 @@ class ReadsTheBase(unittest.TestCase):
         read = mergepolicy.read_policy_inputs(str(self.repo), self.commit())
 
         self.assertEqual(read.siblings, (".claude/Approvals.yaml",))
+
+    def test_a_nested_approvals_file_is_a_sibling(self):
+        self.write(mergepolicy.POLICY_PATH, POLICY)
+        self.write("docs/.claude/approvals.yaml", POLICY)
+
+        read = mergepolicy.read_policy_inputs(str(self.repo), self.commit())
+
+        self.assertEqual(read.siblings, ("docs/.claude/approvals.yaml",))
+
+    def test_an_approvals_file_with_no_extension_is_a_sibling(self):
+        self.write(mergepolicy.POLICY_PATH, POLICY)
+        self.write(".claude/approvals", POLICY)
+
+        read = mergepolicy.read_policy_inputs(str(self.repo), self.commit())
+
+        self.assertEqual(read.siblings, (".claude/approvals",))
+
+    def test_a_folder_named_approvals_is_a_sibling(self):
+        self.write(mergepolicy.POLICY_PATH, POLICY)
+        self.write(".claude/approvals/policy.yaml", POLICY)
+
+        read = mergepolicy.read_policy_inputs(str(self.repo), self.commit())
+
+        self.assertEqual(read.siblings, (".claude/approvals/policy.yaml",))
+
+    def test_other_files_are_not_siblings(self):
+        self.write(mergepolicy.POLICY_PATH, POLICY)
+        self.write(".claude/notes.md", "x\n")
+        self.write("docs/approvals.md", "x\n")
+
+        read = mergepolicy.read_policy_inputs(str(self.repo), self.commit())
+
+        self.assertEqual(read.siblings, ())
+
+    def test_a_tree_with_more_paths_than_can_be_read_is_an_error(self):
+        self.write("a.md", "x\n")
+        base = self.commit()
+
+        with mock.patch.object(mergepolicy, "TREE_LIMIT", 0), self.assertRaises(ReadError):
+            mergepolicy.read_policy_inputs(str(self.repo), base)
 
     def test_a_policy_that_is_a_symlink_reads_as_none_but_present(self):
         (self.repo / ".claude").mkdir()

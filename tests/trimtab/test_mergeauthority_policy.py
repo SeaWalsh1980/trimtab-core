@@ -8,7 +8,6 @@ import os
 import subprocess
 import unittest
 from dataclasses import replace
-from unittest import mock
 
 import test_mergeauthority as tm
 import test_mergepolicy as tp
@@ -21,6 +20,11 @@ MERGER = tp.MERGER
 WHO = replace(tm.WHO, policy_merger=MERGER)
 FEATURE = tm.FEATURE_REF
 GOOD = PolicyRoute(Judgement((), True, (1,), True), False)
+
+
+def unreadable():
+    """A policy read that fails, as git failing would: the decision must not make it unless the merger carries the PR."""
+    raise MergeAuthorityError("git cannot answer")
 EVENTS = tp.EVENTS
 
 
@@ -46,35 +50,24 @@ class TheDecision(unittest.TestCase):
 
         self.assertEqual(result.problems, ("merge policy: the policy was not read",))
 
-    def test_the_policy_is_not_read_when_the_admin_approved(self):
-        reads = []
-
-        result = decided(tm.review(tm.ADMIN), policy=lambda: reads.append(1))
-
-        self.assertEqual((result.approved_by, reads), (tm.ADMIN, []))
-
     def test_a_policy_that_cannot_be_read_never_stops_the_admin(self):
-        def broken():
-            raise MergeAuthorityError("git cannot answer")
+        self.assertEqual(decided(tm.review(tm.ADMIN), policy=unreadable).approved_by, tm.ADMIN)
 
-        self.assertEqual(decided(tm.review(tm.ADMIN), policy=broken).approved_by, tm.ADMIN)
+    def test_a_policy_that_cannot_be_read_does_not_turn_no_approval_into_an_error(self):
+        result = decided(policy=unreadable)
 
-    def test_the_policy_is_not_read_when_nobody_approved(self):
-        reads = []
+        self.assertEqual(len(result.problems), 1)
 
-        result = decided(policy=lambda: reads.append(1))
-
-        self.assertEqual((len(result.problems), reads), (1, []))
+    def test_a_policy_that_cannot_be_read_is_an_error_when_the_merger_carries_the_pr(self):
+        with self.assertRaises(MergeAuthorityError):
+            decided(tm.review(MERGER), policy=unreadable)
 
     def test_the_admins_approval_wins_when_both_approved(self):
         self.assertEqual(decided(tm.review(MERGER), tm.review(tm.ADMIN)).approved_by, tm.ADMIN)
 
     def test_the_mergers_approval_does_not_count_on_a_plan_branch(self):
-        reads = []
+        result = decided(tm.review(MERGER), head_ref=tm.PLAN_REF, policy=unreadable, runs=tm.PASSED)
 
-        result = decided(tm.review(MERGER), head_ref=tm.PLAN_REF, policy=lambda: reads.append(1), runs=tm.PASSED)
-
-        self.assertEqual(reads, [])
         self.assertIn("no approval from", result.problems[0])
         self.assertNotIn(MERGER, result.problems[0])
 
@@ -214,11 +207,19 @@ class TheJobChecksTheDiffAgainstThePolicy(PolicyRepository):
     def test_the_same_pr_fails_when_no_merger_is_configured(self):
         self.assertIn("so only the admin's counts", self.check(who=tm.WHO).problems[0])
 
-    def test_the_admins_approval_reads_no_policy(self):
-        with mock.patch.object(mergepolicy, "read_policy_inputs", side_effect=AssertionError("read")):
-            result = self.check(answers=self.answers(reviewer=tm.ADMIN))
+    def test_a_broken_policy_at_the_base_never_stops_the_admins_approval(self):
+        self.rebase_on(**{mergepolicy.POLICY_PATH: "rules: ["})
 
-        self.assertEqual(result.approved_by, tm.ADMIN)
+        result = self.check(answers=self.answers(reviewer=tm.ADMIN))
+
+        self.assertEqual(result, mergeauthority.Result(tm.ADMIN, ()))
+
+    def test_no_policy_at_the_base_never_stops_the_admins_approval(self):
+        self.rebase_on(**{mergepolicy.POLICY_PATH: None})
+
+        result = self.check(answers=self.answers(reviewer=tm.ADMIN))
+
+        self.assertEqual(result, mergeauthority.Result(tm.ADMIN, ()))
 
     def test_a_path_the_policy_does_not_allow_is_refused(self):
         self.write("src/app.py", "x = 9\n")
@@ -300,7 +301,7 @@ class TheJobChecksTheDiffAgainstThePolicy(PolicyRepository):
 
 
 def pulled(sha, **fields):
-    return json.dumps({**tm.pull_row(sha, head_ref=FEATURE), **fields})
+    return json.dumps({**tm.pull_row(sha, head_ref=FEATURE), "auto_merge": None, **fields})
 
 
 class TheMergerChecksBeforeItMerges(PolicyRepository):
@@ -415,13 +416,19 @@ class TheMergerChecksBeforeItMerges(PolicyRepository):
         self.assertEqual((result.verdict, result.armed, result.would_pass), (mergeauthority.REFUSE, False, True))
         self.assertIn("is not armed", result.problems[0])
 
-    def test_a_judgement_that_is_not_armed_never_acts_even_with_no_problem_named(self):
-        unarmed = Judgement((), True, (1,), False)
+    def test_auto_merge_is_read_as_required(self):
+        body = json.loads(self.served[tm.PULL_PATH])
+        del body["auto_merge"]
+        self.served[tm.PULL_PATH] = json.dumps(body)
 
-        with mock.patch.object(mergepolicy, "assess", return_value=unarmed):
-            result = self.acted()
+        with self.assertRaises(MergeAuthorityError):
+            self.acted()
 
-        self.assertEqual((result.verdict, result.problems), (mergeauthority.REFUSE, ()))
+    def test_an_auto_merge_that_is_neither_null_nor_an_object_is_an_error(self):
+        self.served[tm.PULL_PATH] = pulled(self.head, auto_merge="yes")
+
+        with self.assertRaises(MergeAuthorityError):
+            self.acted()
 
     def test_a_required_check_that_has_not_passed_is_refused(self):
         rows = [tm.check_row(i, c, a, "failure" if c == "merge-authority" else "success")

@@ -4,27 +4,28 @@
 
 Proposed; accepted when the PR that adds it merges. Builds on ADR 0043
 (`docs/adr/0043-merge-authority-check-decides-whose-approval-a-pr-needs.md`), ADR 0057 and ADR
-0065; edits none of them. It is the trimtab-core part of ADR 0048 in the Trimtab instance (step 3, "a
-policy input and a diff-against-policy step"), and it departs from that record in five places,
-listed under Decision. It changes no workflow, ruleset or rule: it adds checker code that nothing
+0065; edits none of them. It is the trimtab-core part of the Trimtab instance's merge-policy record
+(step 3 there, "a policy input and a diff-against-policy step"), called "the instance record" below.
+It is the instance's own ADR 0048; this repository's 0048 is an unrelated record. This one departs
+from the instance record in five places, listed under Decision. It changes no workflow, ruleset or rule: it adds checker code that nothing
 calls until a later change wires it, so nothing is armed.
 
 ## Context
 
-ADR 0048 lets a separate GitHub App, the policy merger, merge some PRs that are not an authorised
+The instance record lets a separate GitHub App, the policy merger, merge some PRs that are not an authorised
 plan's, under a path list, a limit and a kill switch, decided by `merge-authority` and never by the
 model. `check-merge-authority` had no policy input and judged a non-plan PR on the admin's approval
-alone. ADR 0048 left to this record the form of the check, and named the open points: how the
+alone. The instance record left to this record the form of the check, and named the open points: how the
 approvals file's schema is read, how CODEOWNERS is read as an exclusion list, how the merge limit is
 counted, and what "fails without its guard" means for a new route.
 
 Two things the checker cannot know are marked UNVERIFIED and sit in one place each: the approvals
-file's schema (relayed second-hand from the vendor's public beta, ADR 0048 Decision 1), and the
+file's schema (relayed second-hand from the vendor's public beta, the instance record's Decision 1), and the
 spellings `bot:<name>` and `!<account>` (`mergepolicy.bot_token`, `mergepolicy.excluded`).
 
 SEC-2.3's standing confirmation covers only approving, resolving review threads and merging on an
 authorised plan's item PRs. This change merges nothing and writes nothing, so it needs none of that;
-ADR 0048 step 5 changes the rule before anything is armed.
+the instance record's step 5 changes the rule before anything is armed.
 
 ## Decision
 
@@ -75,14 +76,14 @@ with more events, an unordered list or a bad row is an error, never a smaller co
 **Constants.** The limit, the window and the other bounds are code constants. Only a PR the admin
 merges, with a decision record, changes them; no input and no agent can.
 
-**Departures from ADR 0048**, each the operator's decision on 2026-12-01:
+**Departures from the instance record**, each the operator's decision on 2026-12-01:
 
 1. The limit is 20, not 10.
-2. The file is `.claude/approvals.yaml` alone; ADR 0048's `.claude/approvals.yml` is not read, and a
+2. The file is `.claude/approvals.yaml` alone; the instance record's `.claude/approvals.yml` is not read, and a
    `.yml` beside it closes the route.
 3. The file arms only with an explicit `mode: enforce`; an absent mode is not armed.
-4. Only PRs the agent opened are eligible, with ADR 0057's push-chain test. ADR 0048 did not say.
-5. There is no size cap (ADR 0048 Decision 4 had about 50 changed lines). The bounds left are the
+4. Only PRs the agent opened are eligible, with ADR 0057's push-chain test. The instance record did not say.
+5. There is no size cap (the instance record's Decision 4 had about 50 changed lines). The bounds left are the
    path class, CODEOWNERS and the admin-only paths, the agent-only chain, 20 merges a day, and the
    admin's `enforce`. One merge can carry any amount of text under an allowed path.
 
@@ -90,8 +91,8 @@ merges, with a decision record, changes them; no input and no agent can.
 
 | Option | Why it lost |
 |---|---|
-| Tighten ADR 0027's enforcement rows instead of a new record | Instance ADR 0027's rows are plan-run rows; the "fails without its guard" duty is SEC-2.3's "Shown by tests". This is a new route and the departures need a record |
-| Read the policy from the PR head | A PR could widen its own permission and merge itself (ADR 0048) |
+| Tighten the instance's enforcement-table rows instead of a new record | Its rows are plan-run rows; the "fails without its guard" duty is SEC-2.3's "Shown by tests". This is a new route and the departures need a record |
+| Read the policy from the PR head | A PR could widen its own permission and merge itself (the instance record) |
 | Rely on how the vendor orders rules (first or last match) | Not known, and a wrong guess fails open. Judging every path against every rule makes the verdict independent of order |
 | Read both `.yaml` and `.yml` | The operator wants one name; two files are two policies to disagree |
 | Absent `mode` means armed (the vendor's default, if it is one) | Not explicit; least permission means nothing passes unless the file says `enforce` |
@@ -100,7 +101,7 @@ merges, with a decision record, changes them; no input and no agent can.
 | Count merges with GraphQL | Banned in this repository by `test_no_graphql` |
 | A repository variable or a file as the counter | An agent can write both; the count must come from the server's record |
 | Count in the job as well as at merge time | A red check would linger until the window rolls, and the job cannot see merges that happen after it |
-| Let any author's PR be eligible | A person's PR would be merged by a bot without the admin; ADR 0048 intended Claude's own PRs |
+| Let any author's PR be eligible | A person's PR would be merged by a bot without the admin; the instance record intended Claude's own PRs |
 | Keep the 50-line cap | The operator saw no reason for it: CODEOWNERS already puts the paths that matter in the admin's hands |
 | Merge with GitHub auto-merge | The merge would not be recorded under the merger's identity, so the count would miss it |
 | Skip `containment_problems` on the policy route | The ruleset's guards (code-owner review, last-push approval, the workflow lock) are what keep a bad merge from landing around the check |
@@ -116,7 +117,7 @@ merges, with a decision record, changes them; no input and no agent can.
   limit bound it; the admin can re-add a cap in a later record if observe-mode shows a need.
 - **Negative, accepted:** a pass of the `merge-authority` job on the merger's approval is not leave to
   merge. The limit, the auto-merge refusal, the labels and the draft test are read only by
-  `check-policy-merge`, as ADR 0048 put the limit at merge time. GitHub cannot restrict who clicks
+  `check-policy-merge`, as the instance record put the limit at merge time. GitHub cannot restrict who clicks
   merge (ADR 0043), so a merge by another account around that step is limited by neither; the
   wrap-merged skill's `merged_by` check still stops a chain after it, and the merger's identity is
   what the count keys on. The job does refuse a fork's head and a base other than the default branch.
@@ -132,9 +133,9 @@ merges, with a decision record, changes them; no input and no agent can.
   change, or a key this module does not know, closes the route until the code is updated.
 - A merge can set off a deploy. The classes here set off none; a consumer adopting the policy names
   what its merges set off in its own authorisation.
-- The seven-day lapse of ADR 0048 is not read here; it waits for step 5's rule change and the
+- The seven-day lapse of the instance record is not read here; it waits for step 5's rule change and the
   record's header, and arming must not precede it.
-- ADR 0043 says the admin merges its own PRs by bypassing the ruleset; ADR 0048 read the live ruleset
+- ADR 0043 says the admin merges its own PRs by bypassing the ruleset; the instance record read the live ruleset
   with no bypass actors. That is unresolved and not this record's.
 - Today's core job passes neither `--agent` nor `--job-workflow`, so on the policy route the approver
   facts would be refused until the wiring PR supplies them. That is the safe direction.
@@ -160,4 +161,4 @@ Two findings from automated review of the commits changed the code before the tr
 problem the judgement names for it, so one removed guard is not enough.
 
 Not trialled: the live read of the merger's events and the live ruleset. The route is read-only here
-and nothing calls it, so a live read-only trial before arming is a condition of ADR 0048 step 6.
+and nothing calls it, so a live read-only trial before arming is a condition of its step 6.

@@ -756,7 +756,9 @@ def read_author(api: GhApi, repository: str, number: int) -> str:
     return _login(data["user"], what)
 
 
-def read_pull(api: GhApi, repository: str, number: int) -> Pull:
+def read_pull(api: GhApi, repository: str, number: int, auto_merge_required: bool = False) -> Pull:
+    """A PR from the server. `auto_merge_required` is for the policy merger, whose count rests on its own merges: the
+    field must be there, null or an object, since a missing one would otherwise read as auto-merge off."""
     what = "gh api pulls"
     data = _json(api, f"repos/{repository}/pulls/{number}", what)
     try:
@@ -771,6 +773,9 @@ def read_pull(api: GhApi, repository: str, number: int) -> Pull:
     if not (all(isinstance(v, str) for v in (pr.head_repo, pr.head_ref, pr.head, pr.base_ref, pr.default_branch,
                                              pull.state, *pull.labels))
             and type(pull.draft) is bool and type(pull.merged) is bool):
+        raise MergeAuthorityError(f"{what} returned unexpected JSON")
+    if auto_merge_required and not ("auto_merge" in data and (data["auto_merge"] is None
+                                                              or isinstance(data["auto_merge"], dict))):
         raise MergeAuthorityError(f"{what} returned unexpected JSON")
     return pull
 
@@ -1144,15 +1149,20 @@ def check(repo: str, pr: Pr, number: int, base: str, who: Accounts, run: Run | N
     reviews = read_reviews(api, pr.repository, number)
     runs = read_check_runs(api, pr.repository, pr.head) if is_plan else []
 
+    read: list[tuple[list[planscope.Change], bool]] = []
+
     def read_diff() -> tuple[list[planscope.Change], bool]:
-        """The diff and whether the checker runs from the tree: held already for a plan head, read here, only when
-        the policy merger's approval needs them, for any other (ADR 0086)."""
+        """The diff and whether the checker runs from the tree: held already for a plan head, read here, once and
+        only when the policy merger's approval needs them, for any other (ADR 0086)."""
         if is_plan:
             return found, checker_in_tree
-        try:
-            return planscope.changes(repo, base, pr.head), bool(planscope.present(repo, base, [CHECKER_MARK]))
-        except planscope.PlanScopeError as err:
-            raise MergeAuthorityError(str(err)) from err
+        if not read:
+            try:
+                read.append((planscope.changes(repo, base, pr.head),
+                             bool(planscope.present(repo, base, [CHECKER_MARK]))))
+            except planscope.PlanScopeError as err:
+                raise MergeAuthorityError(str(err)) from err
+        return read[0]
 
     def route() -> RouteFacts:
         # The job judges the tip as it started (ADR 0065); the App's own step compares the server's tip.

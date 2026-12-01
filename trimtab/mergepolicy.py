@@ -1,5 +1,4 @@
-"""The merge policy: what the approvals file at the base lets the policy merger merge (ADR 0086, building on ADR 0048
-in the Trimtab instance).
+"""The merge policy: what the approvals file at the base lets the policy merger merge (ADR 0086).
 
 A later merge policy may let a separate GitHub App, the policy merger, merge some PRs that are not a plan run's. This
 module is the whole of what the checker knows about that. It reads `.claude/approvals.yaml` and CODEOWNERS from the
@@ -14,9 +13,9 @@ exist, so a path no allow rule names falls to a person. A changed path passes on
 rule but that catch-all touches it, it is not an admin-only path, an ADR or a plan, and CODEOWNERS does not own it.
 Allow rules are matched narrowly (anchored, case-sensitive, `*` stays in a segment, no dotfile wildcard) and every
 exclusion widely (any depth, any case, `*` crosses `/`), so a doubt can only refuse. The result does not depend on how
-the file orders its rules, which this module does not know (ADR 0048, "Where the allowlist lives").
+the file orders its rules, which this module does not know (ADR 0086, "Options considered").
 
-The file's schema is unverified: it was relayed second-hand from the vendor's public beta (ADR 0048, Decision 1). A
+The file's schema is unverified: it was relayed second-hand from the vendor's public beta (ADR 0086, "Context"). A
 key this module does not know closes the route. The `bot:<name>` spelling and the `!<account>` exclusion are one
 function each (`bot_token`, `excluded`) so a correction is one line.
 
@@ -40,9 +39,10 @@ from trimtab.capture.sources import PER_PAGE, GhApi, SourceError
 
 POLICY_PATH = ".claude/approvals.yaml"
 POLICY_DIR = ".claude"
+TREE_LIMIT = 200_000  # paths in the base tree read to find approvals files below the root
 POLICY_STEM = "approvals."
 CODEOWNERS_PATHS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
-# A CODEOWNERS that does not own these is not the exclusion list ADR 0048 (Decision 3) needs.
+# A CODEOWNERS that does not own these is not the exclusion list this route needs (ADR 0086, "Decision").
 PROBES = (".github/workflows/x.yml", POLICY_PATH, "docs/adr/x.md", "CODEOWNERS")
 NEVER = ("docs/adr", "docs/plans")  # a record or a plan can never be policy-merged: it could authorise its own merge
 ENFORCE, OBSERVE = "enforce", "observe"
@@ -56,6 +56,7 @@ PATTERN_LIMIT = 200
 PATH_LIMIT = 512
 CODEOWNERS_LINES = 2000
 WILD_LIMIT = 3  # `**` segments in one allow pattern
+WIDE_SYNTAX = re.compile(r"[A-Za-z0-9._*?/\[\]-]+")  # what `wide` reads; any other spelling may mean more than it reads
 SHOWN = 5
 # Constants, changed only by a PR the admin merges and a decision record (ADR 0086): no input can move them.
 MERGE_LIMIT = 20
@@ -124,7 +125,7 @@ class PolicyInputs:
 
     policy: str | None  # None where `.claude/approvals.yaml` is not a regular file
     present: frozenset[str]  # which of the policy and CODEOWNERS paths exist at all
-    siblings: tuple[str, ...]  # any other `.claude/approvals.*`
+    siblings: tuple[str, ...]  # any other approvals file under a `.claude` folder at any depth, nested ones included
     codeowners: Mapping[str, str | None]
 
 
@@ -164,7 +165,9 @@ def parse_policy(text: str) -> tuple[Policy | None, list[str]]:
         data = yaml.load(text, Loader=_Strict)  # a SafeLoader subclass
     except PolicyError as err:
         return None, [f"{POLICY_PATH} holds {err}"]
-    except (yaml.YAMLError, RecursionError) as err:
+    except (yaml.YAMLError, RecursionError, ValueError, KeyError, TypeError) as err:
+        # SafeLoader's own constructors raise a bare ValueError or KeyError for a scalar such as an impossible
+        # date or `!!bool maybe`: the file is refused, never a traceback.
         return None, [f"{POLICY_PATH} is not one YAML document ({type(err).__name__})"]
     if not isinstance(data, dict):
         return None, [f"{POLICY_PATH} is not a mapping"]
@@ -390,13 +393,13 @@ def parse_codeowners(files: Mapping[str, str | None], present: frozenset[str]) -
 
 def bot_token(login: str) -> str | None:
     """The policy file's spelling of the App whose login is `login`; None where the login is not an App's name.
-    UNVERIFIED against the vendor's schema (ADR 0048): one place to correct."""
+    UNVERIFIED against the vendor's schema (ADR 0086, "Context"): one place to correct."""
     name = login.strip().removesuffix("[bot]")
     return f"bot:{name}" if BOT_NAME.fullmatch(name) else None
 
 
 def excluded(account: str) -> str:
-    """The policy file's spelling of excluding an account from a seat. UNVERIFIED (ADR 0048)."""
+    """The policy file's spelling of excluding an account from a seat. UNVERIFIED (ADR 0086, "Context")."""
     return f"!{account}"
 
 
@@ -441,6 +444,10 @@ def _classify(policy: Policy, token: str, agent: str, problems: list[str]) -> tu
             else:
                 allow.append(index)
             continue
+        for pattern in rule.paths:
+            if not WIDE_SYNTAX.fullmatch(pattern):
+                problems.append(f"{where}'s pattern {pattern!r} uses a syntax this module does not read, so what it "
+                                "names cannot be told")
         for seat in rule.seats:
             have = {s.casefold() for s in seat.sources}
             missing = [e for e in (excluded(token), excluded(agent)) if e.casefold() not in have]
@@ -448,10 +455,25 @@ def _classify(policy: Policy, token: str, agent: str, problems: list[str]) -> tu
                 problems.append(f"{where} has a seat that does not exclude {' and '.join(missing)}")
                 break
         if rule.paths == CATCH_ALL:
-            catch_all = True
+            why = _catch_all_problem(rule)
+            if why:
+                problems.append(f"{where} covers `**` alone but {why}")
+            else:
+                catch_all = True
         else:
             other.append(index)
     return allow, other, catch_all
+
+
+def _catch_all_problem(rule: Rule) -> str:
+    """Why a rule over `**` alone does not send a path no allow rule names to a person; "" when it does."""
+    if rule.conditional:
+        return "has an `if`, so it may not apply"
+    if rule.claude not in (None, "comments"):
+        return "lets the model fill or block a seat"
+    if not rule.seats:
+        return "has no seat, so it asks nobody"
+    return ""
 
 
 def _allow_problem(rule: Rule, token: str) -> str:
@@ -538,18 +560,25 @@ def assess(inputs: PolicyInputs, changes: list[planscope.Change], merger: str, a
 # ---- git and GitHub ------------------------------------------------------
 
 def read_policy_inputs(repo: str, base: str) -> PolicyInputs:
-    """The approvals file, its siblings in `.claude/` and CODEOWNERS, as the base commit holds them. A path that is
-    there but not a regular file reads as None, so it cannot pass for an empty one."""
+    """The approvals file, any other approvals file under a `.claude` folder at any depth (a nested one is a policy
+    this module does not read, and `nested` would make the vendor read it), and CODEOWNERS, as the base commit
+    holds them. A path that is there but not a regular file reads as None, so it cannot pass for an empty one."""
     wanted = [POLICY_PATH, *CODEOWNERS_PATHS]
     try:
-        listed = planscope.names(repo, base, POLICY_DIR)
+        listed = planscope.all_names(repo, base, TREE_LIMIT)
         files = planscope.read_files(repo, base, wanted)
         present = planscope.present(repo, base, wanted)
     except planscope.PlanScopeError as err:
         raise ReadError(str(err)) from err
-    siblings = tuple(sorted(n for n in listed
-                            if n.rsplit("/", 1)[-1].casefold().startswith(POLICY_STEM) and n != POLICY_PATH))
+    siblings = tuple(sorted(n for n in listed if n != POLICY_PATH and _under_approvals(n)))
     return PolicyInputs(files[POLICY_PATH], present, siblings, {p: files[p] for p in CODEOWNERS_PATHS})
+
+
+def _under_approvals(path: str) -> bool:
+    """Whether a path is, or sits in something named for, an approvals file below a `.claude` folder, in any case."""
+    parts = [p.casefold() for p in path.split("/")]
+    return any(p == POLICY_DIR and any(q.startswith(POLICY_STEM[:-1]) for q in parts[i + 1:])
+               for i, p in enumerate(parts))
 
 
 def read_merge_events(api: GhApi, repository: str, merger: str, now: datetime) -> int:
