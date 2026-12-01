@@ -75,7 +75,9 @@ class World:
     """In-memory stand-ins for git and the filesystem. Nothing in it can write."""
 
     def __init__(self, d=None, files=None, script=INSTALLED_SCRIPT, root=CHECKOUT,
-                 diff_error=None, trimtab_json=None, config=CONFIG, config_error=None):
+                 diff_error=None, trimtab_json=None, config=CONFIG, config_error=None,
+                 instance_dir=None):
+        self.instance_dir = instance_dir
         self.trimtab_json = trimtab_json
         self.config, self.config_error = config, config_error
         self.resolved = []
@@ -91,7 +93,7 @@ class World:
             diff_source=self._diff, read_text=self._read,
             tree_root=lambda: self._root, script_path=Path(self._script),
             resolve_ref=self._resolve, read_base_file=self._show,
-            load_config=self._load_config,
+            load_config=self._load_config, instance_dir=lambda: self.instance_dir,
         )
 
     def _load_config(self):

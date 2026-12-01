@@ -48,7 +48,11 @@ are carried here as constants. Changes no SEC-7 control.
    another `schema_version`, a size over 64 KiB, or a floor row (1a, 2, 3, 4 and 6
    cannot be named: they have no substitute, so an alternative for 1a would be
    accepted and never used). It is read from the
-   instance's working tree and never from the tree under review.
+   instance's working tree. When that working tree is the checkout under review
+   (a review of the instance's own PR), the report says so, because the PR's
+   version of the file and of HARNESS.md then shapes the optional rows of its
+   own review; the floor is unaffected. The alternative, reading both at the
+   base revision, is rejected below.
 4. **The item ID set is the instance's HARNESS.md** (`registry.harness`),
    replacing the constant list of base items. An ID that HARNESS.md no longer
    lists, or that no key of the file covers, is unmapped and fails closed.
@@ -65,7 +69,11 @@ are carried here as constants. Changes no SEC-7 control.
    the comment header, and reads its unselected rows as "not evaluated", never
    "no signal", because nothing but the floor was considered. The items input is
    still read: a forgotten flag, an unreadable or mangled file fails the run
-   closed, and valid items are shown with a count that none was mapped.
+   closed, and items that parse are shown with a count that none was mapped. They are
+   parsed, not checked against HARNESS.md: floor-only selection cannot be
+   narrowed by them. With no file the diff is not scanned, so `/code-review`
+   effort comes from the line count only and `--spec` is ignored; the comment
+   header says so.
 6. **The skill is `skills/review-triage/SKILL.md`, text only.** It runs
    `trimtab review-triage`, names no script path, and says to run the floor
    when the config is missing or invalid. Posting the PR comment record is
@@ -92,6 +100,8 @@ are carried here as constants. Changes no SEC-7 control.
 | Run pytest in core CI | A new dependency and a workflow change (ENG-3, SEC-7); the tests were ported instead |
 | Keep a wall-clock bound in the ported test | It depends on the machine and on the three modules CI runs beside it |
 | Require `review-triage.json` in `instance --check` | Breaks every consumer without one on the next pin bump, with no migration step (ENG-4) |
+| Read `review-triage.json` and HARNESS.md at the base revision | A second git-show path and a second source of truth for HARNESS.md, to narrow only the optional rows of an instance's own PR; the report note covers it |
+| Let `rows.1a` carry an alternative (AGW-2's `superpowers` ALLOW) | Accepted and never used: a floor row's substitution is never. The ALLOW stays the operator's choice outside triage |
 | Verify the snapshot on every run | A cost on every run for a risk the pin check and the bootstrap already cover; recorded below as accepted residual risk with a follow-up |
 
 ## Consequences

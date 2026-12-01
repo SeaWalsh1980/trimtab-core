@@ -1146,6 +1146,14 @@ def load_instance_config() -> TriageConfig | None:
     return triage_config.load(instance)
 
 
+def instance_dir_or_none() -> str | None:
+    """The instance's root, or None when none is named (the config load reports that)."""
+    try:
+        return str(roots.instance_root())
+    except roots.InstanceError:
+        return None
+
+
 @dataclass(frozen=True)
 class Edges:
     """Everything the CLI touches outside this process. Nothing here writes."""
@@ -1158,6 +1166,7 @@ class Edges:
     # The instance's config, or None when it has no file. Raises
     # TriageConfigError when the file or the instance cannot be read or is invalid.
     load_config: Callable[[], TriageConfig | None] = lambda: load_instance_config()
+    instance_dir: Callable[[], str | None] = instance_dir_or_none
     # This module's file inside the code root (the installed snapshot).
     script_path: Path = roots.code_root() / "trimtab" / "review_triage.py"
 
@@ -1256,8 +1265,12 @@ def _render(report: dict, json_mode: str) -> str:
         f"- status: {status}",
         f"- AGW-2 floor: {'on' if report.get('floor') else 'off'}",
         f"- config: {report.get('config', 'unknown')}"
-        + (" (floor only: no other review type was considered)"
+        + (" (floor only: no other review type or signal was considered, --spec was "
+           "ignored, and /code-review effort comes from the line count only)"
            if report.get("config") == "absent" else ""),
+        *(["- config read from the checkout under review: a change to it shapes the optional "
+           "rows of this review (the floor is unaffected)"]
+          if report.get("config_in_reviewed_tree") else []),
         *([f"- items: {int(report['items_not_mapped'])} given, none mapped to a row (no config)"]
           if report.get("items_not_mapped") else []),
         f"- skills verified: {verified}",
@@ -1330,6 +1343,13 @@ def render_comment(report: dict) -> str:
             return text
     note = "\n… comment truncated to fit GitHub's limit"
     return text[:limit - len(note)] + note
+
+
+def _inside(path: str | None, tree_root: str) -> bool:
+    if not path:
+        return False
+    root, inner = Path(tree_root).resolve(), Path(path).resolve()
+    return inner == root or root in inner.parents
 
 
 def check_not_in_reviewed_tree(
@@ -1480,6 +1500,10 @@ def triage(args: argparse.Namespace, edges: Edges, context: dict | None = None) 
         report = build_report(selection, diff, available=available, add_rows=add_rows,
                               run_all=args.all, config=config)
         report["config"] = "loaded"
+        if _inside(edges.instance_dir(), edges.tree_root()):
+            # The config was read from the checkout under review: a change to it
+            # shapes the optional rows of its own review. The floor is unaffected.
+            report["config_in_reviewed_tree"] = True
     report["items"] = [shown_item(i) for i in items]
     report["floor"] = AGW2_FLOOR
     # The exact range this report is about, so a record of it (the PR comment)

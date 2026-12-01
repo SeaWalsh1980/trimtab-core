@@ -20,12 +20,12 @@ try:  # sibling modules when run from tests/trimtab; the package form from the r
     from instance_fixture import env_for, make_instance
     from parametrized import build_tests, parametrize, raises
     from review_triage_fixture import CONFIG, DOCUMENT, HARNESS_IDS, text
-    from test_review_triage import FLOOR, World, chosen, diff, run_main
+    from test_review_triage import CHECKOUT, FLOOR, World, chosen, diff, run_main
 except ModuleNotFoundError:
     from tests.trimtab.instance_fixture import env_for, make_instance
     from tests.trimtab.parametrized import build_tests, parametrize, raises
     from tests.trimtab.review_triage_fixture import CONFIG, DOCUMENT, HARNESS_IDS, text
-    from tests.trimtab.test_review_triage import FLOOR, World, chosen, diff, run_main
+    from tests.trimtab.test_review_triage import CHECKOUT, FLOOR, World, chosen, diff, run_main
 from trimtab import review_triage as triage
 from trimtab import review_triage_config as config
 from trimtab import roots
@@ -244,7 +244,8 @@ def test_an_instance_with_no_file_fails_closed_on_a_mangled_items_file(capsys):
 
     _rc, report, _e = run_main(["--items-file", "i.txt"], world, capsys)
 
-    assert report["fail_closed"] is True and report["unmapped"] and FLOOR <= chosen(report)
+    assert report["fail_closed"] is True and FLOOR <= chosen(report)
+    assert any(u.startswith("line 1:") for u in report["unmapped"])
 
 
 def test_an_instance_with_no_file_fails_closed_on_an_unreadable_items_file(capsys):
@@ -252,7 +253,7 @@ def test_an_instance_with_no_file_fails_closed_on_an_unreadable_items_file(capsy
 
     _rc, report, _e = run_main(["--items-file", "missing.txt"], world, capsys)
 
-    assert report["fail_closed"] is True and "--items-file" in report["error"]
+    assert report["fail_closed"] is True and "--items-file missing.txt" in report["error"]
     assert FLOOR <= chosen(report)
 
 
@@ -270,9 +271,86 @@ def test_all_on_an_instance_with_no_file_selects_every_row_and_names_every_gap(c
 
     _rc, report, _e = run_main(["--all"], world, capsys)
 
-    assert set(triage.REVIEW_TYPES) == chosen(report)
+    every_row = {"1a", "1b", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13",
+                 "14", "15", "16"}
+    assert chosen(report) == every_row
     unconfigured = {u["row"] for u in report["unresolved_skills"] if u["how"] == "unconfigured"}
-    assert unconfigured == set(triage.REVIEW_TYPES) - FLOOR
+    assert unconfigured == every_row - FLOOR
+
+
+def test_the_count_of_items_not_mapped_counts_each_id_once(capsys):
+    world = World(config=None, files={"i.txt": "- id: SEC-2.5\n- id: ARC-3\n"})
+
+    _rc, report, _e = run_main(["--items", "SEC-2.5", "--items-file", "i.txt"], world, capsys)
+
+    assert report["items_not_mapped"] == 2
+
+
+def test_a_no_file_run_with_good_and_bad_item_lines_fails_closed_and_still_counts_the_good(capsys):
+    world = World(config=None, files={"i.txt": "- id: ARC-3\n- SEC-2.5\n"})
+
+    _rc, report, _e = run_main(["--items-file", "i.txt"], world, capsys)
+
+    assert report["fail_closed"] is True and report["items_not_mapped"] == 1
+    assert "- items: 1 given, none mapped to a row (no config)" in triage.render_comment(report)
+
+
+def test_a_no_file_run_with_no_valid_item_has_no_items_line(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main(["--items", "none"], world, capsys)
+
+    assert "items_not_mapped" not in report
+    assert "none mapped to a row" not in triage.render_comment(report)
+
+
+def test_a_no_file_comment_says_the_diff_was_not_scanned_and_spec_was_ignored(capsys):
+    world = World(config=None)
+
+    _rc, report, _e = run_main(["--spec"], world, capsys)
+
+    text = triage.render_comment(report)
+    assert "--spec was ignored" in text and "line count only" in text
+
+
+@parametrize("argv, files, problem", [
+    (["--items-file", "e.txt"], {"e.txt": ""}, "items file is empty"),
+    (["--items", ""], {}, "--items has no item IDs"),
+])
+def test_a_no_file_run_fails_closed_on_an_empty_items_input(argv, files, problem, capsys):
+    world = World(config=None, files=files)
+
+    _rc, report, _e = run_main(argv, world, capsys)
+
+    assert report["fail_closed"] is True and any(problem in u for u in report["unmapped"])
+
+
+def test_a_no_file_run_fails_closed_on_an_items_file_that_is_not_utf8(capsys):
+    class Latin1(World):
+        def _read(self, path):
+            raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte")
+
+    _rc, report, _e = run_main(["--items-file", "p.txt"], Latin1(config=None), capsys)
+
+    assert report["fail_closed"] is True and "not UTF-8" in report["error"]
+
+
+def test_a_config_read_from_the_checkout_under_review_is_said_so_in_the_report(capsys):
+    world = World(instance_dir=CHECKOUT + "/instance")
+
+    _rc, report, _e = run_main([], world, capsys)
+
+    assert report["config_in_reviewed_tree"] is True and report["fail_closed"] is False
+    assert chosen(report) >= FLOOR
+    assert "config read from the checkout under review" in triage.render_comment(report)
+
+
+def test_a_config_read_from_outside_the_checkout_carries_no_such_note(capsys):
+    world = World(instance_dir="/elsewhere/instance")
+
+    _rc, report, _e = run_main([], world, capsys)
+
+    assert "config_in_reviewed_tree" not in report
 
 
 def test_an_instance_with_no_file_still_runs_the_floor_when_nothing_changed(capsys):
@@ -545,6 +623,24 @@ class ReviewTriageEndToEnd(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((report["config"], report["fail_closed"]), ("loaded", False))
         self.assertTrue(any(s["rule"].startswith("no signal") for s in report["skipped"]))
+
+    def test_an_instance_inside_the_repository_under_review_is_flagged(self):
+        inner = make_instance(self.repo / "nested", harness=True)
+        (inner / config.FILE).write_text(json.dumps(
+            {"schema_version": 1, "rows": {}, "items": {"TST": [], "NRM": []}}))
+
+        done = self.run_triage(inner)
+
+        report = json.loads(done.stdout)
+        self.assertEqual((report["config"], report.get("config_in_reviewed_tree")), ("loaded", True))
+
+    def test_an_instance_outside_the_repository_under_review_is_not_flagged(self):
+        (self.inst / config.FILE).write_text(json.dumps(
+            {"schema_version": 1, "rows": {}, "items": {"TST": [], "NRM": []}}))
+
+        report = json.loads(self.run_triage(self.inst).stdout)
+
+        self.assertNotIn("config_in_reviewed_tree", report)
 
     def test_a_package_inside_the_tree_under_review_is_refused_with_the_floor(self):
         done = subprocess.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,

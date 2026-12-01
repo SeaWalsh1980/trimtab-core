@@ -45,7 +45,10 @@ you never do, and you never write it.
 - **No file** (a project whose instance has none): not an error. The report
   has `config` set to `absent`, `fail_closed` false, and the floor only. Say
   that no other review type was considered, and that the items you passed were
-  not mapped (`items_not_mapped`). A bad items input still fails closed.
+  not mapped (`items_not_mapped`), that effort comes from the line count only and
+  that `--spec` was ignored. A bad items input still fails closed.
+- **`config_in_reviewed_tree`** true: the config was read from the checkout
+  under review. Say so: that change shapes the optional rows of its own review.
 - A review type with no skill configured is listed under `unresolved_skills`
   as a gap. Do not substitute one.
 
