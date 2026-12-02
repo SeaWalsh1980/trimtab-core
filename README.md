@@ -153,10 +153,21 @@ blocks every write until fixed: the guards fail closed.
 From the root of this checkout:
 
 ```bash
+env -u TRIMTAB_INSTANCE python3 tests/trimtab/parallel_suite.py
+```
+
+This runs each `tests/trimtab/test_*.py` module in its own process, one per
+core (`--jobs N` to change that), and prints every failed module's output
+(ADR 0087, `docs/adr/0087-unit-suite-runs-one-process-per-module.md`).
+The serial command below runs the same tests in one process. It is slower but
+gives the same result, and is the one to use when you need a single
+traceback stream or a debugger:
+
+```bash
 env -u TRIMTAB_INSTANCE python3 -m unittest discover -s tests/trimtab -q
 ```
 
-Expected: `OK (skipped=4)`. The four skips are the *instance checks*: they
+Expected from either: `OK (skipped=4)`. The four skips are the *instance checks*: they
 check an instance's own doctrine against its generated registry, and the
 base has no `rules/`, so they skip here whether the variable is unset or
 set. Any other skip, error or failure is a real problem. The variable is
@@ -171,11 +182,25 @@ The guard matrix and the usage-report tests:
 ```
 
 `guard-tests.sh` prints one `PASS` or `FAIL` line per case; none may fail.
+Its guard-github cases run one per core. Set `GUARD_TESTS_JOBS=1` to run them
+one by one, for example to tell a race from a real failure (ADR 0087,
+amendment 2026-12-02).
 One known gap: its `rules frontmatter` section checks an instance's
 `rules/*.md`, and in the base, which has none, it errors and the script
 reports one failure. Every guard case passes.
 `tests/bootstrap-env-tests.sh` runs bootstrap into a temporary config
 directory and checks the environment it writes.
+
+Every suite in one command:
+
+```bash
+./tests/all-tests.sh
+```
+
+It runs the unit, bootstrap and rule-usage suites together, then
+`guard-tests.sh` alone, because the guard matrix's timed cases must not share
+the machine. It prints one line per suite and the full output of any that
+failed, and exits 1 if any did (ADR 0087, amendment 2026-12-02, "all suites").
 
 The package needs Python 3.11 or later (the installer refuses older) and PyYAML installed system-wide (for
 example `apt install python3-yaml`): the CLI and the hooks run `python3 -I`, which ignores user site-packages and

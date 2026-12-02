@@ -9,6 +9,7 @@ import subprocess
 import unittest
 from dataclasses import replace
 
+import cli_fixture
 import test_mergeauthority as tm
 import test_mergepolicy as tp
 from gh_fake import FakeGh, path_of
@@ -595,7 +596,7 @@ class TheCommandLine(PolicyRepository):
                 EVENTS: "[]", **changes}
 
     def test_the_merger_command_prints_verdict_act_and_one_log_line(self):
-        done = subprocess.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(self.served()))
+        done = cli_fixture.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(self.served()))
 
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "verdict=act"), done.stderr)
         self.assertEqual(json.loads(done.stderr.strip().splitlines()[-1])["event"], "policy-merge")
@@ -603,21 +604,21 @@ class TheCommandLine(PolicyRepository):
     def test_the_merger_command_exits_1_and_prints_verdict_refuse(self):
         answers = self.served(**{tm.REVIEWS_PATH: json.dumps([])})
 
-        done = subprocess.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
+        done = cli_fixture.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
 
         self.assertEqual((done.returncode, done.stdout.strip()), (1, "verdict=refuse"), done.stderr)
 
     def test_the_merger_command_exits_0_and_prints_verdict_noop_for_a_merged_pr(self):
         answers = self.served(**{tm.PULL_PATH: pulled(self.head, merged=True, state="closed")})
 
-        done = subprocess.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
+        done = cli_fixture.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
 
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "verdict=noop"), done.stderr)
 
     def test_the_merger_command_exits_2_on_a_read_that_fails(self):
         answers = self.served(**{EVENTS: json.dumps({"message": "no"})})
 
-        done = subprocess.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
+        done = cli_fixture.run(self.merge_args(), capture_output=True, text=True, env=self.fake_gh(answers))
 
         self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
 

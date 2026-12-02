@@ -17,11 +17,13 @@ if __name__ == "__main__":  # run as a script: import the package from this chec
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 try:  # sibling modules when run from tests/trimtab; the package form from the repository root
+    import cli_fixture
     from instance_fixture import env_for, make_instance
     from parametrized import build_tests, parametrize, raises
     from review_triage_fixture import CONFIG, DOCUMENT, HARNESS_IDS, text
     from test_review_triage import CHECKOUT, FLOOR, World, chosen, diff, run_main
 except ModuleNotFoundError:
+    from tests.trimtab import cli_fixture
     from tests.trimtab.instance_fixture import env_for, make_instance
     from tests.trimtab.parametrized import build_tests, parametrize, raises
     from tests.trimtab.review_triage_fixture import CONFIG, DOCUMENT, HARNESS_IDS, text
@@ -524,7 +526,7 @@ class InstanceCheckCommand(unittest.TestCase):
         (self.inst / "consumers.json").write_text(json.dumps({"consumers": [{"repo": "o/r"}]}))
 
     def check(self):
-        return subprocess.run([str(TRIMTAB), "instance", "--check", "--instance", str(self.inst)],
+        return cli_fixture.run([str(TRIMTAB), "instance", "--check", "--instance", str(self.inst)],
                               capture_output=True, text=True, env=env_for(None))
 
     def test_an_instance_without_the_file_passes_and_says_triage_runs_the_floor_only(self):
@@ -561,7 +563,7 @@ class InstanceCheckCommand(unittest.TestCase):
     def test_the_review_triage_command_runs_the_floor_for_an_instance_with_no_file(self):
         env = env_for(self.inst)
 
-        done = subprocess.run([str(TRIMTAB), "review-triage", "--bogus"], capture_output=True,
+        done = cli_fixture.run([str(TRIMTAB), "review-triage", "--bogus"], capture_output=True,
                               text=True, env=env)
 
         report = json.loads(done.stdout)
@@ -594,7 +596,7 @@ class ReviewTriageEndToEnd(unittest.TestCase):
                               text=True).stdout
 
     def run_triage(self, instance, *extra):
-        return subprocess.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,
+        return cli_fixture.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,
                                "--items", "none", *extra], capture_output=True, text=True,
                               cwd=self.repo, env=env_for(instance))
 
@@ -643,7 +645,7 @@ class ReviewTriageEndToEnd(unittest.TestCase):
         self.assertNotIn("config_in_reviewed_tree", report)
 
     def test_a_package_inside_the_tree_under_review_is_refused_with_the_floor(self):
-        done = subprocess.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,
+        done = cli_fixture.run([str(TRIMTAB), "review-triage", "--base", self.base, "--head", self.head,
                                "--items", "none"], capture_output=True, text=True,
                               cwd=Path(TRIMTAB).parent.parent, env=env_for(self.inst))
 

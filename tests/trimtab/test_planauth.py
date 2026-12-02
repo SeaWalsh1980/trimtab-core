@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import cli_fixture
 from gh_fake import FakeGh, path_of, query_of
 from instance_fixture import env_for, make_instance
 from test_scrub import isolated_git_env
@@ -570,7 +571,7 @@ class Cli(GitRepository):
                 "--repo", str(self.repo), *extra]
         if stdout is not None:
             return subprocess.run(argv, stdout=stdout, stderr=subprocess.PIPE, encoding="utf-8", env=env)
-        return subprocess.run(argv, capture_output=True, encoding="utf-8", env=env)
+        return cli_fixture.run(argv, capture_output=True, encoding="utf-8", env=env)
 
     def test_a_pass_exits_0_naming_the_pr_and_merge_commit(self):
         done = self.cli()

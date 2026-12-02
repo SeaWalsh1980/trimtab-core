@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import REPO_NAME, env_for, make_instance
 from trimtab import roots, routines
 from trimtab.capture.written import ATTRIBUTION_LINE
@@ -306,7 +307,7 @@ class RenderCommand(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_render(self, *args: str, instance: Path | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run([str(TRIMTAB), "routine", "render", "upstream-retro", *args],
+        return cli_fixture.run([str(TRIMTAB), "routine", "render", "upstream-retro", *args],
                               capture_output=True, text=True, env=env_for(instance), cwd=self.tmp.name)
 
     def test_it_prints_the_rendered_spec(self):

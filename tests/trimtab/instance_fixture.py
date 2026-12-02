@@ -32,8 +32,10 @@ if __name__ == "__main__":  # run as a script: import the package from this chec
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 try:  # as a script or from tests/trimtab, hook_fixture is a sibling module; tests/bootstrap-env-tests.sh imports the package form
+    import cli_fixture  # noqa: E402
     from hook_fixture import without_hook_overrides  # noqa: E402
 except ModuleNotFoundError:
+    from tests.trimtab import cli_fixture  # noqa: E402
     from tests.trimtab.hook_fixture import without_hook_overrides  # noqa: E402
 from trimtab import roots  # noqa: E402
 
@@ -95,8 +97,8 @@ def make_instance(parent: Path, *, commit: bool = False, harness: bool = False,
         (inst / "CLAUDE.md").write_text("# Fixture instance\n")
     if harness:
         # The explicit --instance lets `registry` write HARNESS.md.
-        subprocess.run([str(roots.code_root() / "bin" / "trimtab"), "registry", "--instance", str(inst)],
-                       check=True, capture_output=True, text=True, env=env_for(None))
+        cli_fixture.run([str(roots.code_root() / "bin" / "trimtab"), "registry", "--instance", str(inst)],
+                        check=True, capture_output=True, text=True, env=env_for(None))
     if commit:
         git(inst, "init", "-q")
         git(inst, "add", "-A")

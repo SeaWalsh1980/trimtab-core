@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import cli_fixture
 from trimtab import instance as instance_file
 from trimtab import scrub
 
@@ -415,7 +416,7 @@ class CommandLine(unittest.TestCase):
         self.tmp.cleanup()
 
     def scrub(self, *args):
-        return subprocess.run([str(TRIMTAB), "scrub", "--tree", str(self.tree), *args],
+        return cli_fixture.run([str(TRIMTAB), "scrub", "--tree", str(self.tree), *args],
                               capture_output=True, text=True, env=self.env)
 
     def test_a_planted_hit_exits_1_naming_the_class_but_not_the_text(self):
@@ -443,7 +444,7 @@ class CommandLine(unittest.TestCase):
     def test_a_tree_that_does_not_exist_exits_2(self):
         for extra in (("--instance", str(self.instance)), ("--public",)):
             with self.subTest(extra=extra):
-                done = subprocess.run([str(TRIMTAB), "scrub", "--tree", str(self.root / "missing"), *extra],
+                done = cli_fixture.run([str(TRIMTAB), "scrub", "--tree", str(self.root / "missing"), *extra],
                                       capture_output=True, text=True, env=self.env)
 
                 self.assertEqual(done.returncode, 2)
@@ -451,7 +452,7 @@ class CommandLine(unittest.TestCase):
     def test_a_tree_that_is_a_file_exits_2(self):
         (self.root / "file.txt").write_text("x\n", encoding="utf-8")
 
-        done = subprocess.run([str(TRIMTAB), "scrub", "--tree", str(self.root / "file.txt"), "--public"],
+        done = cli_fixture.run([str(TRIMTAB), "scrub", "--tree", str(self.root / "file.txt"), "--public"],
                               capture_output=True, text=True, env=self.env)
 
         self.assertEqual(done.returncode, 2)
@@ -478,7 +479,7 @@ class CommandLine(unittest.TestCase):
         (self.tree / "rel.patterns").write_text("acme-[0-9]{4}\tacme key\n", encoding="utf-8")
         self.env[scrub.PATTERNS_ENV] = "rel.patterns"
 
-        done = subprocess.run([str(TRIMTAB), "scrub", "--tree", str(self.tree), "--instance", str(self.instance)],
+        done = cli_fixture.run([str(TRIMTAB), "scrub", "--tree", str(self.tree), "--instance", str(self.instance)],
                               capture_output=True, text=True, env=self.env, cwd=self.tree)
 
         self.assertEqual(done.returncode, 2)

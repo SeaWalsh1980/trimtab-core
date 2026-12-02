@@ -3126,8 +3126,43 @@ python3 -c 'import json,sys; json.dump({"draft": True, "pad": "x" * 1100000}, op
 gg_payload() { # gg_payload <command> [cwd]  — a Bash payload with a cwd
   python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$1" "${2:-$GG}"
 }
+# tg cases run GUARD_TESTS_JOBS at a time (default: the core count; 1 runs them
+# one by one). Each costs about 0.3 s, two python3 starts, and the 368 of them
+# were over half of a pass run serially (ADR 0087, amendment 2026-12-02). They are
+# independent: guard-github writes nothing, the fixture under $GG is only read,
+# and each argument is expanded here, in this shell, before the job starts. Each
+# job writes its PASS/FAIL line to its own numbered file; tg_flush waits for all
+# of them, prints the lines in call order and counts the FAILs, so the output and
+# the verdict match a serial run. A job that printed nothing is a failure, never
+# a silent skip. Code that is not a tg case calls tg_flush first, above all the
+# timed gg_long cases, which must not share the machine with tg jobs.
+GUARD_TESTS_JOBS="${GUARD_TESTS_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+TG_OUT="$CPTMP/tg-results"
+mkdir -p "$TG_OUT"
+tg_n=0 tg_running=0 tg_flushed=0
 tg() { # tg <expected-exit> <command> [label]  — one guard-github case, run in the fixture
-  t guard-github.sh "$1" "${3:-$2}" "$(gg_payload "$2")" "$GG"
+  local want="$1" label="${3:-$2}" command="$2"
+  tg_n=$((tg_n+1))
+  if (( tg_running >= GUARD_TESTS_JOBS )); then wait -n; tg_running=$((tg_running-1)); fi
+  ( t guard-github.sh "$want" "$label" "$(gg_payload "$command")" "$GG" ) > "$TG_OUT/$(printf '%05d' "$tg_n")" &
+  tg_running=$((tg_running+1))
+}
+tg_flush() { # print the tg results since the last flush, in call order, and count their FAILs
+  local i f line
+  wait; tg_running=0
+  for (( i = tg_flushed + 1; i <= tg_n; i++ )); do
+    f="$TG_OUT/$(printf '%05d' "$i")"
+    if [[ -s "$f" ]]; then
+      while IFS= read -r line; do
+        printf '%s\n' "$line"
+        [[ "$line" == FAIL* ]] && fails=$((fails+1))
+      done < "$f"
+    else
+      printf 'FAIL  %-14s tg case %s printed no result\n' "guard-github.sh" "$i"
+      fails=$((fails+1))
+    fi
+  done
+  tg_flushed=$tg_n
 }
 
 # --- gh pr create: a draft, and nothing that opens a form -------------------
@@ -3446,6 +3481,7 @@ tg 0 '${G}h run --json x delete 1'                       'residual: --json x rea
 # Only a repository option marks a built word as gh; another tool's -R does not.
 tg 0 'gh pr view 1 && $TOOL -Rfoo run $X'                'another tool with a -R option'
 tg 2 '$GH -Ro/r run $X'                                  'a repository option in its short form'
+tg_flush  # the gg_long cases below are timed: no tg job may share the machine with them
 # A hook that outlives its timeout fails open, so a long command must not cost the
 # prefilter time: this shape took over 20 s through the regex. $SECONDS counts whole
 # seconds, so a run reads up to 1 s long: the adapter's stop stays 2 s under the limit.
@@ -3553,6 +3589,7 @@ tg 2 "gh pr merge $PB --delete-branch"                   'E16: merge with --dele
 tg 0 'gh pr close feature/x'                             'closing another branch'"'"'s PR'
 tg 2 'gh api graphql -f query='"'"'mutation { closePullRequest(input:{pullRequestId:"PR_x"}) { clientMutationId } }'"'"'' 'E16: closePullRequest'
 tg 2 "gh api graphql -f query='mutation { createRef(input:{name:\"refs/heads/$PB\"}) { ref { id } } }'" 'E14: createRef on plan/*'
+tg_flush  # the last tg case: every result is printed and counted before the next section
 
 # --- the payload, the parser and the override ------------------------------
 t guard-github.sh 2 "empty payload"                      ''

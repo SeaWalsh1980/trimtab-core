@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import REPO_NAME, env_for, make_instance
 from trimtab import config as project_config
 from trimtab import instance as instance_file
@@ -85,7 +86,7 @@ class CommandLine(unittest.TestCase):
     def test_without_an_instance_the_cli_exits_2_and_names_both_ways(self):
         env = {k: v for k, v in os.environ.items() if k != roots.ENV}
 
-        done = subprocess.run([str(TRIMTAB), "registry", "--check"], capture_output=True, text=True, env=env)
+        done = cli_fixture.run([str(TRIMTAB), "registry", "--check"], capture_output=True, text=True, env=env)
 
         self.assertEqual(done.returncode, 2)
         self.assertIn("--instance", done.stderr)
@@ -93,7 +94,7 @@ class CommandLine(unittest.TestCase):
 
     def test_instance_root_without_an_instance_exits_2_and_prints_no_root(self):
         # The agents' snippet stops on the exit status and must never read a root from stdout here.
-        done = subprocess.run([str(TRIMTAB), "instance", "--root"], capture_output=True, text=True,
+        done = cli_fixture.run([str(TRIMTAB), "instance", "--root"], capture_output=True, text=True,
                               env=env_for(None))
 
         self.assertEqual((done.returncode, done.stdout), (2, ""))
@@ -101,7 +102,7 @@ class CommandLine(unittest.TestCase):
 
     def test_instance_root_of_a_directory_without_rules_exits_2_and_prints_no_root(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = subprocess.run([str(TRIMTAB), "instance", "--root"],
+            done = cli_fixture.run([str(TRIMTAB), "instance", "--root"],
                                   capture_output=True, text=True, env=env_for(Path(tmp)))
 
         self.assertEqual((done.returncode, done.stdout), (2, ""))
@@ -112,7 +113,7 @@ class CommandLine(unittest.TestCase):
             inst = make_instance(Path(tmp))
             env = {k: v for k, v in os.environ.items() if k != roots.ENV}
 
-            done = subprocess.run([str(TRIMTAB), "instance", "--instance", str(inst)],
+            done = cli_fixture.run([str(TRIMTAB), "instance", "--instance", str(inst)],
                                   capture_output=True, text=True, env=env)
 
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -123,7 +124,7 @@ class CommandLine(unittest.TestCase):
             inst = make_instance(Path(tmp))
             env = {k: v for k, v in os.environ.items() if k != roots.ENV}
 
-            done = subprocess.run([str(TRIMTAB), "instance", "--repo", "--instance", str(inst)],
+            done = cli_fixture.run([str(TRIMTAB), "instance", "--repo", "--instance", str(inst)],
                                   capture_output=True, text=True, env=env)
 
         self.assertEqual((done.returncode, done.stdout), (0, f"{REPO_NAME}\n"))
@@ -132,7 +133,7 @@ class CommandLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             inst = make_instance(Path(tmp))
 
-            done = subprocess.run([str(TRIMTAB), "instance", "--root"],
+            done = cli_fixture.run([str(TRIMTAB), "instance", "--root"],
                                   capture_output=True, text=True, env=env_for(inst))
 
         self.assertEqual((done.returncode, done.stdout), (0, f"{inst}\n"), done.stderr)
@@ -143,7 +144,7 @@ class CommandLine(unittest.TestCase):
             inst = make_instance(Path(tmp))
             (inst / project_config.PATH).write_text("{not json", encoding="utf-8")
 
-            done = subprocess.run([str(TRIMTAB), "instance", "--root"],
+            done = cli_fixture.run([str(TRIMTAB), "instance", "--root"],
                                   capture_output=True, text=True, env=env_for(inst))
 
         self.assertEqual((done.returncode, done.stdout), (0, f"{inst}\n"), done.stderr)
@@ -155,7 +156,7 @@ class CommandLine(unittest.TestCase):
             inst = make_instance(Path(tmp))
             env = {**os.environ, roots.ENV: str(inst)}
 
-            done = subprocess.run([str(TRIMTAB), "registry"], capture_output=True, text=True, env=env)
+            done = cli_fixture.run([str(TRIMTAB), "registry"], capture_output=True, text=True, env=env)
 
             self.assertEqual(done.returncode, 2)
             self.assertIn("--instance", done.stderr)
@@ -165,7 +166,7 @@ class CommandLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             inst = make_instance(Path(tmp))
 
-            done = subprocess.run([str(TRIMTAB), "registry", "--instance", str(inst)],
+            done = cli_fixture.run([str(TRIMTAB), "registry", "--instance", str(inst)],
                                   capture_output=True, text=True)
 
             self.assertEqual(done.returncode, 0, done.stderr)

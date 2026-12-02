@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import REPO_NAME, env_for, make_instance
 from trimtab import config as project_config
 from trimtab import instance, roots, upstream
@@ -307,7 +308,7 @@ class CliInstanceJson(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_json(self):
-        return subprocess.run([str(TRIMTAB), "instance", "--json", "--instance", str(self.inst)],
+        return cli_fixture.run([str(TRIMTAB), "instance", "--json", "--instance", str(self.inst)],
                               capture_output=True, text=True, env=env_for(None))
 
     def test_prints_the_validated_values_and_the_env_bootstrap_writes(self):
@@ -370,7 +371,7 @@ class CliInstanceCheck(unittest.TestCase):
         (self.inst / upstream.CONSUMERS).write_text(json.dumps(data))
 
     def run_check(self):
-        return subprocess.run([str(TRIMTAB), "instance", "--check", "--instance", str(self.inst)],
+        return cli_fixture.run([str(TRIMTAB), "instance", "--check", "--instance", str(self.inst)],
                               capture_output=True, text=True, env=env_for(None))
 
     def test_a_valid_instance_passes_counting_its_consumers(self):

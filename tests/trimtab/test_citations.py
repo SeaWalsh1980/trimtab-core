@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import env_for, make_instance
 from trimtab.capture.citations import check
 from trimtab.capture.prblock import parse_applied
@@ -104,7 +105,7 @@ class Check(unittest.TestCase):
     def test_the_cli_reports_uncited_items_for_a_file_list(self):
         (self.project / "plan.md").write_text(plan("SCR-TF-2"))
 
-        done = subprocess.run([str(TRIMTAB), "citations", "--project", str(self.project), "--plan-file",
+        done = cli_fixture.run([str(TRIMTAB), "citations", "--project", str(self.project), "--plan-file",
                                str(self.project / "plan.md"), "--files", "terraform/main.tf"],
                               capture_output=True, text=True, env=env_for(self.instance))
 

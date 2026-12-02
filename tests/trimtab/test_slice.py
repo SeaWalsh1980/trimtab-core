@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import REPO_NAME, env_for, make_instance
 
 REPO = Path(__file__).resolve().parents[2]
@@ -56,7 +57,7 @@ class Slice(unittest.TestCase):
         self._tmp.cleanup()
 
     def trimtab(self, *args, ok=True):
-        done = subprocess.run([str(TRIMTAB), *args], capture_output=True, text=True, cwd=self.project,
+        done = cli_fixture.run([str(TRIMTAB), *args], capture_output=True, text=True, cwd=self.project,
                               env=self.env)
         if ok:
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -140,7 +141,7 @@ class Slice(unittest.TestCase):
         body = (FIXTURES / "pr-tst2-ambiguous.md").read_text(encoding="utf-8")
         body += "\nhttps://claude.ai/code/" + "session_" + RUN_ID_TAIL + "\n"
 
-        done = subprocess.run([str(TRIMTAB), "check-pr", "--body-file", "-"], input=body,
+        done = cli_fixture.run([str(TRIMTAB), "check-pr", "--body-file", "-"], input=body,
                               capture_output=True, text=True, cwd=self.project, env=self.env)
 
         self.assertEqual(done.returncode, 1)
@@ -150,7 +151,7 @@ class Slice(unittest.TestCase):
     def test_check_pr_passes_a_valid_block_from_stdin(self):
         body = (FIXTURES / "pr-tst2-ambiguous.md").read_text(encoding="utf-8")
 
-        done = subprocess.run([str(TRIMTAB), "check-pr", "--body-file", "-"], input=body,
+        done = cli_fixture.run([str(TRIMTAB), "check-pr", "--body-file", "-"], input=body,
                               capture_output=True, text=True, cwd=self.project, env=self.env)
 
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -215,7 +216,7 @@ class SchemaOnlyCli(unittest.TestCase):
 
     def check_pr(self, body, *extra, env=None):
         self.body.write_text(body, encoding="utf-8")
-        return subprocess.run([str(TRIMTAB), "check-pr", "--schema-only", "--project", str(self.project),
+        return cli_fixture.run([str(TRIMTAB), "check-pr", "--schema-only", "--project", str(self.project),
                                "--body-file", str(self.body), *extra],
                               capture_output=True, text=True, cwd=self.project, env=env or env_for(None))
 
@@ -302,7 +303,7 @@ class IdsCli(unittest.TestCase):
         return name
 
     def ids(self, *args, cwd=None):
-        return subprocess.run([str(TRIMTAB), "ids", *args], capture_output=True, text=True,
+        return cli_fixture.run([str(TRIMTAB), "ids", *args], capture_output=True, text=True,
                               cwd=cwd or self.dir, env=hermetic_git_env(env_for(None)))
 
     def git(self, *args):
@@ -535,7 +536,7 @@ class IdsCli(unittest.TestCase):
         self.assertNotIn("Traceback", done.stderr)
 
     def test_check_pr_refuses_a_missing_body_file_without_a_traceback(self):
-        done = subprocess.run([str(TRIMTAB), "check-pr", "--schema-only", "--project", str(self.dir),
+        done = cli_fixture.run([str(TRIMTAB), "check-pr", "--schema-only", "--project", str(self.dir),
                                "--body-file", str(self.dir / "gone.md")],
                               capture_output=True, text=True, cwd=self.dir, env=env_for(None))
 
