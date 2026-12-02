@@ -2366,11 +2366,12 @@ else
   printf 'PASS  %-14s %-4s  %s\n' guard-mcp.sh deny "a deny never repeats the call's arguments"
 fi
 
-# Read-only tools whose verb comes last pass by exact <tool> part, on any
-# server (ADR 0013, amendment 2026-10-16).
+# Read-only tools that no read verb starts pass by exact <tool> part, on any
+# server (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02).
 TOOL_READ_PASS=(
   pull_request_read issue_read actions_get actions_list
   graphql_query graphql_schema
+  run-analytics-query
 )
 for t in "${TOOL_READ_PASS[@]}"; do
   tm pass "verb-last read: github__$t"        "$(j "mcp__github__$t" '{}')"
@@ -2396,6 +2397,14 @@ tm ask  "verb-last list is exact: a case change" "$(j mcp__github__Issue_Read '{
 tm ask  "verb-last name as the server part"   "$(j mcp__issue_read__create_item '{}')"
 tm ask  "graphql_mutation still asks"         "$(j mcp__shopify__graphql_mutation '{}')"
 tm ask  "graphql_query is exact: a suffix"    "$(j mcp__shopify__graphql_query_x '{}')"
+# The Shopify connector's analytics read, under both names it has been seen
+# with (ADR 0013, amendment 2026-12-02).
+tm pass "run-analytics-query: claude.ai Shopify" "$(j mcp__claude_ai_Shopify__run-analytics-query '{"query":"FROM sales SHOW total_sales"}')"
+tm pass "run-analytics-query: Shopify by id"   "$(j mcp__f6bba17b-9f62-44f4-81d0-480c7c379b5d__run-analytics-query '{"query":"FROM sales SHOW total_sales"}')"
+tm ask  "run-analytics-query is exact: a suffix" "$(j mcp__claude_ai_Shopify__run-analytics-query-x '{}')"
+tm ask  "run-analytics-query is exact: underscores" "$(j mcp__claude_ai_Shopify__run_analytics_query '{}')"
+tm ask  "run-analytics-query is exact: a case change" "$(j mcp__claude_ai_Shopify__Run-Analytics-Query '{}')"
+tm ask  "another run- tool still asks"         "$(j mcp__claude_ai_Shopify__run-analytics-mutation '{}')"
 
 tm ask  "FAIL-CLOSED: garbage payload"        'NOT JSON AT ALL'
 tm ask  "FAIL-CLOSED: empty payload"          ''
