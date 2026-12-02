@@ -316,6 +316,20 @@ class GitReaders(unittest.TestCase):
         self.assertIsNone(f.line_text(self.base, "src/a.py", 99))
         self.assertIsNone(f.line_text(self.base, "src/missing.py", 1))
 
+    def test_the_line_after_a_final_newline_reads_as_absent(self):
+        # Issue 212: "one\ntwo\nthree\n" has three lines, not a fourth empty one.
+        self.assertIsNone(self.facts().line_text(self.base, "src/a.py", 4))
+
+    def test_line_one_of_an_empty_file_reads_as_absent(self):
+        empty = commit(self.repo, "src/empty.py", "")
+
+        self.assertIsNone(self.facts().line_text(empty, "src/empty.py", 1))
+
+    def test_the_last_line_without_a_final_newline_is_read(self):
+        unterminated = commit(self.repo, "src/d.py", "one\ntwo")
+
+        self.assertEqual(self.facts().line_text(unterminated, "src/d.py", 2), "two")
+
     def test_on_default_tells_a_default_branch_commit_from_a_branch_one(self):
         f = self.facts()
 

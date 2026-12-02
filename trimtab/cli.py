@@ -17,7 +17,8 @@ from trimtab import config as project_config
 from trimtab import dependabot
 from trimtab import guardstate, instance, mergeauthority, planacts, planauth, planchecks, planguard, policymerge
 from trimtab import planinflight, planlabels, planledger, planrecord, planrecordauth
-from trimtab import planscope, propose, review_triage, reviewfindings, review_triage_config, roots, routines, scrub, upstream
+from trimtab import planscope, propose, review_triage, review_triage_config, reviewfindings_reader, roots, routines
+from trimtab import scrub, upstream
 from trimtab.capture import citations, ingest
 from trimtab.capture.prblock import check_pr_body, parse_applied, run_references
 from trimtab.ids import ID_SHAPE
@@ -1741,7 +1742,7 @@ def main(argv=None) -> int:
         # (a report, exit 0), where this parser would exit 2 with usage.
         return review_triage.main(argv[1:])
     if argv[:1] == ["review-findings"]:
-        return reviewfindings.main(argv[1:])
+        return reviewfindings_reader.main(argv[1:])
     args = build_parser().parse_args(argv)
     if getattr(args, "apply", False) and not args.confirm:
         print("--apply needs --confirm <token>; run --dry-run first to get it", file=sys.stderr)

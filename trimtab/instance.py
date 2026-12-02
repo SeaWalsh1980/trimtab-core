@@ -13,6 +13,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import Literal, get_args
 
 SCHEMA_VERSION = 1
 FILE = "instance.json"
@@ -30,7 +31,8 @@ NO_ID_FIELDS = {"cloud", "routines"}
 ENFORCEMENT = {"record", "projects"}
 JOB = {"workflow", "job"}
 REVIEW = {"run", "facts", "login", "rerequest_label", "tags", "review_minutes", "watch_hours", "comment_policy"}
-COMMENT_POLICIES = ("all", "blocking-only")  # ADR 0088 decision 5: "blocking-only" opts a repo in
+CommentPolicy = Literal["all", "blocking-only"]
+COMMENT_POLICIES: tuple[CommentPolicy, ...] = get_args(CommentPolicy)  # ADR 0088 decision 5: "blocking-only" opts a repo in
 RUN_JOB = {"workflow", "job", "event"}
 TAGS = {"fixed", "wrong", "intentional", "moot", "deferred"}
 TAG = re.compile(r"^\[[a-z-]{1,20}\]$")
@@ -62,7 +64,7 @@ class ReviewConfig:
     tags: MappingProxyType
     review_minutes: int = 60
     watch_hours: int = 24
-    comment_policy: str = "all"  # ADR 0088: "blocking-only" threads only CRITICAL/HIGH
+    comment_policy: CommentPolicy = "all"  # ADR 0088: "blocking-only" threads only CRITICAL/HIGH
 FIX_LIMITS = {"markers", "thresholds"}
 FIX_LIST_LIMIT = 200
 FIX_ITEM_LIMIT = 300
