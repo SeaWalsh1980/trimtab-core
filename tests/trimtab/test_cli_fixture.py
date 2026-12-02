@@ -9,12 +9,14 @@ process agree on the same arguments.
 """
 
 import argparse
+import contextlib
 import io
 import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cli_fixture
 from trimtab import cli
@@ -170,7 +172,11 @@ def subcommands():
 
 
 def real_env():
-    return {k: v for k, v in os.environ.items() if k != "TRIMTAB_INSTANCE"}
+    """The environment for both sides of a comparison. argparse wraps help to the terminal width,
+    which in process is the test runner's terminal and in a child is a pipe (80 columns): COLUMNS
+    pins it for both. PYTHON_COLORS reaches only the in-process side (the wrapper runs -I)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("TRIMTAB_INSTANCE", "PYTHON_COLORS")}
+    return {**env, "COLUMNS": "80"}
 
 
 class RealEntryPoint(unittest.TestCase):
@@ -186,6 +192,19 @@ class RealEntryPoint(unittest.TestCase):
                                       timeout=60)
 
                 self.assertEqual((done.returncode, "usage:" in done.stdout), (0, True), done.stderr)
+
+    def test_an_exit_code_main_returns_is_the_real_process_exit_code(self):
+        # Every other real-process case here exits through argparse's SystemExit. This one is a
+        # plain `return 2` from main (an instance error), so it fails if __main__ or run_module
+        # stops handing main's value to sys.exit: the in-process stand-in cannot show that.
+        with mock.patch.dict(os.environ, real_env(), clear=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            returned = cli.main(["instance", "--root"])
+
+        done = subprocess.run([ARGV0, "instance", "--root"], capture_output=True, text=True, env=real_env(),
+                              timeout=60)
+
+        self.assertEqual((returned, done.returncode, done.stdout), (2, 2, ""), done.stderr)
 
     def test_the_stand_in_answers_as_the_real_process_does(self):
         for args in (["--help"], ["no-such-command"], ["instance", "--help"], ["ids", "--bogus"]):

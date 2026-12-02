@@ -11,6 +11,13 @@ would alone, so a module sees the same imports and fixtures either way. At most
 times out, or prints no result line, and also if no module is found. Every
 failed module's full output is printed.
 
+The tests that ran must also add up to what unittest's own loader finds under
+tests/trimtab (its default pattern, as the serial command and CI use), the
+cross-check CI's unit step makes (ADR 0054). A module that stops early, or one
+this runner never started, leaves the sum short and fails the run; so does a
+loader count that cannot be read. The count runs beside the modules, bounded on
+its own, since it imports every module again.
+
 Exit codes: 0 every module passed; 1 a module failed; 2 no modules, or bad
 arguments. Standard library only.
 """
@@ -30,6 +37,8 @@ from pathlib import Path
 SUITE = Path(__file__).resolve().parent
 REPO = SUITE.parents[1]
 DEFAULT_TIMEOUT = 900  # seconds per module; the slowest takes under 60 at 8 jobs
+COUNT_TIMEOUT = 300  # seconds for the loader's count, as CI bounds it (ADR 0054)
+COUNT_SCRIPT = "import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())"
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
 VERDICT = re.compile(r"^(OK|FAILED)\b(.*)$", re.MULTILINE)
 SKIPPED = re.compile(r"skipped=(\d+)")
@@ -50,6 +59,7 @@ class Summary:
     skipped: int
     ok: bool
     failed: list[str] = field(default_factory=list)
+    expected: int | None = None
 
 
 def select(names) -> list[str]:
@@ -68,12 +78,31 @@ def parse(name: str, output: str, returncode: int) -> ModuleResult:
     return ModuleResult(name=name, ran=ran, skipped=int(skip.group(1)) if skip else 0, ok=ok, output=output)
 
 
-def summarise(results) -> Summary:
-    """The run's verdict. A run with no modules fails: it tested nothing."""
+def parse_count(output: str, returncode: int) -> int | None:
+    """The loader's test count from its output, or None when it failed or printed anything but one number."""
+    text = output.strip()
+    return int(text) if returncode == 0 and text.isdigit() else None
+
+
+def summarise(results, expected: int | None) -> Summary:
+    """The run's verdict. It fails on a failed module, on no modules (it tested nothing), and
+    unless the tests that ran add up to the loader's count `expected` (None: it could not be read)."""
     results = list(results)
     failed = [r.name for r in results if not r.ok]
-    return Summary(ran=sum(r.ran for r in results), skipped=sum(r.skipped for r in results),
-                   ok=bool(results) and not failed, failed=failed)
+    ran = sum(r.ran for r in results)
+    return Summary(ran=ran, skipped=sum(r.skipped for r in results),
+                   ok=bool(results) and not failed and expected is not None and ran == expected,
+                   failed=failed, expected=expected)
+
+
+def loader_count(env: dict[str, str]) -> tuple[int | None, str]:
+    """How many tests unittest's loader finds under the suite, and its output for a failure report."""
+    try:
+        done = subprocess.run([sys.executable, "-c", COUNT_SCRIPT, str(SUITE)], cwd=REPO, env=env,
+                              capture_output=True, text=True, timeout=COUNT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, f"the loader's count did not finish in {COUNT_TIMEOUT}s"
+    return parse_count(done.stdout, done.returncode), done.stdout + done.stderr
 
 
 def run_module(name: str, timeout: float, env: dict[str, str]) -> tuple[ModuleResult, float]:
@@ -104,21 +133,33 @@ def main(argv=None) -> int:
     env = {k: v for k, v in os.environ.items() if k != "TRIMTAB_INSTANCE"}
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        counting = pool.submit(loader_count, env)
         timed = list(pool.map(lambda m: run_module(m, args.timeout, env), modules))
+        expected, count_output = counting.result()
     wall = time.monotonic() - started
 
     results = [r for r, _ in timed]
-    summary = summarise(results)
+    summary = summarise(results, expected)
     for r in results:
         if not r.ok:
             print(f"\n===== FAILED: {r.name} =====\n{r.output}", file=sys.stderr)
+    if expected is None:
+        print(f"\n===== FAILED: the loader's count =====\n{count_output}", file=sys.stderr)
     slowest = sorted(timed, key=lambda t: t[1], reverse=True)[:5]
     print("slowest: " + ", ".join(f"{r.name} {s:.1f}s" for r, s in slowest))
-    print(f"Ran {summary.ran} tests in {len(results)} modules, {args.jobs} at a time, in {wall:.1f}s")
+    print(f"Ran {summary.ran} tests in {len(results)} modules, {args.jobs} at a time, in {wall:.1f}s"
+          f" (the loader counts {'?' if expected is None else expected})")
     if summary.ok:
         print(f"OK (skipped={summary.skipped})" if summary.skipped else "OK")
         return 0
-    print(f"FAILED ({len(summary.failed)} of {len(results)} modules: {', '.join(summary.failed)})")
+    reasons = []
+    if summary.failed:
+        reasons.append(f"{len(summary.failed)} of {len(results)} modules: {', '.join(summary.failed)}")
+    if expected is None:
+        reasons.append("the loader's count could not be read")
+    elif summary.ran != expected:
+        reasons.append(f"ran {summary.ran} of the loader's {expected} tests")
+    print(f"FAILED ({'; '.join(reasons) or 'no modules ran'})")
     return 1
 
 

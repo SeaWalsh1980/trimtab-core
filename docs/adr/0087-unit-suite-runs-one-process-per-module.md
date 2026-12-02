@@ -20,8 +20,18 @@ machine. Measured on an 8-core Debian workstation, 2026-12-01 and 2026-12-02:
 No single test dominates. Under `--durations`, the slowest unit tests take
 0.4–3 s, and the cost is spread across thousands of them. Many start a
 process (`bin/trimtab`, a hook, `git`) or build a git repository in a
-temporary directory. `unittest` has no parallel mode, so that work ran on one
-core while seven sat idle.
+temporary directory. `unittest` has no parallel mode, so the documented local
+command ran that work on one core while seven sat idle.
+
+CI already does better. ADR 0054
+(`docs/adr/0054-ci-runs-each-matrix-pass-once.md`) runs CI's unit step module by
+module, four at a time, with a bound per module and on the loader. Its
+cross-check requires the sum of `Ran N` to equal the loader's
+`countTestCases()`, so a module that stops early or is never started cannot
+pass. It rejected pytest-xdist and GNU parallel on ENG-3. This record brings the
+same approach to the local command. It was first written without citing 0054,
+and without 0054's count check, which a review of PR 210 found. Both are
+corrected here.
 
 A trial ran every module as its own process, 8 at a time: all 79 passed, with
 79.1 s wall time while other work shared the machine, and 69.1 s in the
@@ -35,9 +45,15 @@ Add `tests/trimtab/parallel_suite.py`, standard library only. It runs each
 `python3 -m unittest discover -s tests/trimtab -p <module>`, at most `--jobs`
 at once (default: the core count), each killed after `--timeout` seconds
 (default 900). The run fails when any module fails, errors, times out, prints
-no result line or runs no tests, and when no module is found. It prints every
-failed module's full output, the five slowest modules, and one total line in
-unittest's own form (`OK (skipped=4)`).
+no result line or runs no tests, and when no module is found. It also fails
+unless the tests that ran add up to the loader's own count under
+`tests/trimtab`, ADR 0054's cross-check: the count runs beside the modules,
+bounded at 300 s as CI bounds it, and a count that cannot be read fails the run.
+The loader uses unittest's default pattern (`test*.py`, as the serial command
+and CI do), so a module it finds that the runner's `test_*.py` would skip also
+fails the run. It prints every failed module's full output, the five slowest
+modules, a total line naming both counts, and unittest's own verdict line
+(`OK (skipped=4)`).
 
 The README names it as the way to run the unit suite. The serial
 `unittest discover` command stays beside it, giving the same result, for a
@@ -50,6 +66,13 @@ and moving CI onto the runner needs its own authorisation and its own PR.
 
 ## Options considered
 
+- **Reuse CI's unit step for the local command** (move ADR 0054's
+  `xargs -P4` pipeline into a script that both call). Rejected. CI's step is in
+  `.github/workflows/ci.yml`, a security control (SEC-7). Sharing a script
+  would make a file under `tests/` part of how CI runs, so a PR could change
+  CI's step by editing that file, outside the control's review. The local
+  runner takes 0054's guarantees instead: a bound per module, a bound on the
+  loader, and the count check. CI keeps its own step.
 - **pytest with pytest-xdist.** Rejected. It adds two third-party packages
   and their dependency trees to a repository that is standard library only
   (doctrine ENG-3). pytest's collection and fixture rules also differ enough

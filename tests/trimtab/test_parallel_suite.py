@@ -6,7 +6,7 @@ by running the suite itself.
 
 import unittest
 
-from parallel_suite import ModuleResult, parse, select, summarise
+from parallel_suite import ModuleResult, parse, parse_count, select, summarise
 
 RULE = "----------------------------------------------------------------------\n"
 OK_OUTPUT = "......\n" + RULE + "Ran 6 tests in 0.010s\n\nOK\n"
@@ -58,20 +58,44 @@ class Parse(unittest.TestCase):
         self.assertFalse(parse("test_a.py", ZERO_TESTS_OK_OUTPUT, returncode=0).ok)
 
 
+class ParseCount(unittest.TestCase):
+
+    def test_the_loaders_count_is_read_from_its_output(self):
+        self.assertEqual(parse_count("4934\n", returncode=0), 4934)
+
+    def test_a_failed_count_is_none(self):
+        self.assertIsNone(parse_count("4934\n", returncode=1))
+
+    def test_output_that_is_not_one_number_is_none(self):
+        for output in ("", "Traceback (most recent call last):\n", "12 34\n", "-1\n"):
+            with self.subTest(output=output):
+                self.assertIsNone(parse_count(output, returncode=0))
+
+
 class Summarise(unittest.TestCase):
 
     def test_totals_tests_and_skips_across_modules(self):
-        got = summarise([result("test_a.py", ran=3, skipped=1), result("test_b.py", ran=5, skipped=2)])
+        got = summarise([result("test_a.py", ran=3, skipped=1), result("test_b.py", ran=5, skipped=2)], expected=8)
 
         self.assertEqual((got.ran, got.skipped, got.ok), (8, 3, True))
 
     def test_one_failed_module_fails_the_run_and_is_named(self):
-        got = summarise([result("test_a.py"), result("test_b.py", ok=False)])
+        got = summarise([result("test_a.py"), result("test_b.py", ok=False)], expected=2)
 
         self.assertEqual((got.ok, got.failed), (False, ["test_b.py"]))
 
     def test_a_run_of_no_modules_fails(self):
-        self.assertFalse(summarise([]).ok)
+        self.assertFalse(summarise([], expected=0).ok)
+
+    def test_fewer_tests_than_the_loader_counts_fails_the_run(self):
+        # ADR 0054's cross-check: a module that stops early, or one the runner never started,
+        # leaves the sum of "Ran N" short of what the loader finds.
+        got = summarise([result("test_a.py", ran=3), result("test_b.py", ran=5)], expected=9)
+
+        self.assertEqual((got.ok, got.failed), (False, []))
+
+    def test_an_unreadable_loader_count_fails_the_run(self):
+        self.assertFalse(summarise([result("test_a.py", ran=3)], expected=None).ok)
 
 
 if __name__ == "__main__":
