@@ -98,14 +98,17 @@ def findings(run: str, body: str, read_line: Callable[[str, int], str | None]) -
     """The block's findings, keyed at the head; a row whose anchor is not at the head fails the read.
 
     A repeat is the same key on the same line. The key holds no line number, so the same text on two lines
-    is two findings (ADR 0088, Amendment 1)."""
+    is two findings (ADR 0088, Amendment 1). A repeat at another severity fails the read: keeping either one
+    would drop the other without a word."""
     out: dict[tuple[str, int], Finding] = {}
     for severity, path, line, category in parse_block(body):
         text = read_line(path, line)
         if text is None:
             raise FactsError(f"a finding names {path}:{line}, which is not at the reviewed head")
         key = thread_key(path, category, text)
-        out.setdefault((key, line), Finding(run, severity, path, line, category, key))
+        seen = out.setdefault((key, line), Finding(run, severity, path, line, category, key))
+        if seen.severity != severity:
+            raise FactsError(f"{path}:{line} is listed at two severities")
     return list(out.values())
 
 

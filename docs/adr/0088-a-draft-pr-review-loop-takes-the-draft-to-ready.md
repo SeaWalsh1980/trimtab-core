@@ -323,6 +323,56 @@ run and can refuse a summary whose per-pass finding counts disagree with the blo
 | A count row in the block, checked against its rows | The model writes both the count and the rows, so a cut-down block can carry a matching count. |
 | Refuse an empty block | A clean review would then always fail closed. |
 
+## Amendment 3: the reader as built (after the PR 213 review)
+
+Status: proposed with the PR that adds it (PR 213). It adds to this record without rewriting it (ENG-7.3).
+PR 213 fixed items 2–6 and 8 of the PR 206 review's MEDIUM/LOW list, and issue 212. Task 2's spec below
+predates it; where they differ, this amendment wins.
+
+### What changed in the contract
+
+- **`TRIMTAB-FINDING v1` is read as strictly as it is written.** A line fails the read unless `run` is
+  digits only, `line` is 1 to 9999999 with no leading zero, and `path` is in GitHub's form: no empty, `.`
+  or `..` segment, so no leading, trailing or doubled slash. Every line in one log must name the same run.
+  `finding_line` already wrote only that form, so no line it could print becomes unreadable, and nothing
+  reads these lines yet; the version stays v1.
+- **The block's paths follow the same rule.** A row whose path is not in GitHub's form fails the read
+  rather than being rewritten, because a rewritten path would key differently from the same file's thread.
+- **An uppercase severity is refused as a case error,** with its own message.
+- **One anchor listed at two severities fails the read.** The dedupe of Amendment 1 kept the first row,
+  which dropped the other severity without a word.
+
+  | Option | Why it lost |
+  |---|---|
+  | **Fail the read (chosen)** | — |
+  | Keep the first row | A MEDIUM listed after a LOW for the same line is lost silently (ENG-2). |
+  | Keep the higher severity | It picks between two model claims that disagree; the read cannot know which is right, and the block is read strictly everywhere else. |
+- **Errors name the run:** `error: run <id>: …`.
+
+### Where the code lives
+
+The command and the checkout reading moved to `trimtab/reviewfindings_reader.py`, so
+`trimtab/reviewfindings.py` does no I/O, as `planfacts` does for `planreview` (Task 2 places both in one
+module). The two share `planreview.fact_lines`, the log-line scanner, and `planreview.PATH_CLASS`, so the
+facts readers cannot drift apart.
+
+### E8 now agrees on the last line
+
+Issue 212 is fixed: `planfacts.line_text` treats a final newline as ending the last line, as
+`review-findings` does. Amendment 2's note that the two disagree on the line past the end no longer holds.
+
+### Known limits, deferred to piece 2
+
+- **The reader reads the checkout, E8 reads the commit.** `review-findings` follows a symlink to its target
+  and sees files the commit does not hold; E8 reads the blob with `git show`. Their keys can differ for a
+  symlink, and an untracked file reads as present. Piece 2 builds the facts job that runs the command (G1),
+  so the fix — reading `<head>:<path>` through git, with a `--head` argument — belongs there.
+- **A finding's run is not checked against the review line's run,** and a log with no finding lines reads
+  as no findings. `ci-round` is the only reader; it gets the expected run when it is built.
+- **A path with a space or a non-ASCII letter fails the whole read.** `PATH_CLASS` is
+  `[A-Za-z0-9._/@+-]+`, shared with E3's thread line. A repo that holds such paths cannot opt into
+  `blocking-only` until the class is widened, which would change E3 as well.
+
 ## Build plan, piece 1: the review job's new output
 
 > For agentic workers: use superpowers:subagent-driven-development or superpowers:executing-plans,

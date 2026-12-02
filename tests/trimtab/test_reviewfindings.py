@@ -90,6 +90,10 @@ class Block(unittest.TestCase):
 
         self.assertEqual(len(found), 1)
 
+    def test_one_anchor_listed_at_two_severities_fails(self):
+        with self.assertRaisesRegex(FactsError, "severit"):
+            reviewfindings.findings(RUN, summary(LOW_ROW, row(severity="medium")), read_line)
+
     def test_the_same_text_on_two_lines_is_listed_twice(self):
         files = {"a.py": ["pass", "pass"]}
         rows = (row(path="a.py", line="1", category="dead-code"), row(path="a.py", line="2", category="dead-code"))
@@ -143,6 +147,18 @@ class Rows(unittest.TestCase):
     def test_a_carriage_return_inside_a_cell_fails(self):
         refuses(self, block(row(text="a\rTRIMTAB-FINDING v1")))
 
+    def test_a_delete_character_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\x7fb")))
+
+    def test_a_next_line_character_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\x85b")))
+
+    def test_a_line_separator_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\u2028b")))
+
+    def test_a_paragraph_separator_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\u2029b")))
+
     def test_a_category_that_is_not_a_slug_fails(self):
         refuses(self, block(row(category="Not A Slug")))
 
@@ -157,6 +173,9 @@ class Rows(unittest.TestCase):
 
     def test_a_line_of_eight_digits_fails(self):
         refuses(self, block(row(line="12345678")))
+
+    def test_a_line_of_seven_digits_is_read(self):
+        self.assertEqual(reviewfindings.parse_block(block(row(line="9999999")))[0][2], 9999999)
 
 
 class Paths(unittest.TestCase):
@@ -217,6 +236,43 @@ class Lines(unittest.TestCase):
     def test_a_non_canonical_path_fails(self):
         with self.assertRaises(FactsError):
             reviewfindings.parse_finding_lines(finding_line(path="./a.py"))
+
+    def test_a_doubled_slash_path_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(path="a//b.py"))
+
+    def test_a_parent_segment_path_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(path="../a.py"))
+
+    def test_a_line_of_eight_digits_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(line="12345678"))
+
+    def test_a_short_key_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line().replace(KEY, KEY[:63]))
+
+    def test_a_key_that_is_not_hex_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line().replace(KEY, "g" * 64))
+
+    def test_an_uppercase_category_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line().replace("category=naming", "category=Naming"))
+
+    def test_a_category_with_a_space_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line().replace("category=naming", "category=nam ing"))
+
+    def test_a_line_separator_does_not_start_a_finding_line(self):
+        self.assertEqual(reviewfindings.parse_finding_lines("path=x\u2028" + finding_line()), [])
+
+    def test_a_next_line_character_does_not_start_a_finding_line(self):
+        self.assertEqual(reviewfindings.parse_finding_lines("path=x\x85" + finding_line()), [])
+
+    def test_a_bare_carriage_return_does_not_start_a_finding_line(self):
+        self.assertEqual(reviewfindings.parse_finding_lines("path=x\r" + finding_line()), [])
 
     def test_lines_from_two_runs_fail(self):
         with self.assertRaises(FactsError):

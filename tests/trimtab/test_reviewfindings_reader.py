@@ -85,7 +85,7 @@ class Reading(Head):
 
         result = self.run_main(summary("| low | a.py | 1 | naming | Latin-1. |"))
 
-        self.assertEqual(result, (0, expected("a.py", 1, "caf� = 1"), ""))
+        self.assertEqual(result, (0, expected("a.py", 1, "caf\ufffd = 1"), ""))
 
     def test_a_directory_named_as_the_path_reads_as_absent(self):
         (self.root / "pkg").mkdir()
@@ -114,12 +114,34 @@ class Reading(Head):
         self.assertIn("outside the reviewed checkout", err)
 
 
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "needs POSIX symlinks")
+    def test_a_symlink_loop_fails_as_an_error(self):
+        (self.root / "a.py").symlink_to(self.root / "b.py")
+        (self.root / "b.py").symlink_to(self.root / "a.py")
+
+        code, out, err = self.run_main(summary("| low | a.py | 1 | naming | A loop. |"))
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("error:"))
+
+
 class Refusals(Head):
     def test_a_run_that_is_not_a_number_fails(self):
         code, out, err = self.run_main(summary(), run="abc")
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--run", err)
+
+    def test_an_empty_run_fails(self):
+        code, out, err = self.run_main(summary(), run="")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("--run", err)
+
+    def test_an_error_names_the_run(self):
+        _, _, err = self.run_main("## Review\n\nno block\n")
+
+        self.assertTrue(err.startswith(f"error: run {RUN}: "))
 
     def test_a_body_that_is_not_utf8_fails(self):
         code, out, err = self.run_main(b"\xff" + summary().encode())

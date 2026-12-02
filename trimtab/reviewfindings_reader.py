@@ -20,13 +20,16 @@ def checkout_reader(root: pathlib.Path) -> Callable[[str, int], str | None]:
     """Lines of the checkout under `root`, each file read once per run and decoded as E8 reads the commit
     (`planfacts.line_text`: UTF-8 with replacement, a final newline ending the last line), so the keys match.
 
-    A path that resolves outside `root`, through a symlink for one, fails the read."""
+    A path that resolves outside `root`, through a symlink for one, or that is a symlink loop, fails the read."""
     base = root.resolve()
     files: dict[str, list[str] | None] = {}
 
     def lines_of(path: str) -> list[str] | None:
         if path not in files:
-            target = (base / path).resolve()
+            try:
+                target = (base / path).resolve()
+            except RuntimeError:  # a symlink loop, before Python 3.13
+                raise FactsError(f"{path} is a symlink loop") from None
             if not target.is_relative_to(base):
                 raise FactsError(f"{path} resolves outside the reviewed checkout")
             if not target.is_file():
@@ -57,7 +60,7 @@ def main(argv: list[str]) -> int:
         body = args.body.read_text(encoding="utf-8", errors="strict")
         found = reviewfindings.findings(args.run, body, checkout_reader(args.root))
     except (FactsError, OSError, UnicodeDecodeError) as err:
-        print(f"error: {err}", file=sys.stderr)
+        print(f"error: run {args.run}: {err}", file=sys.stderr)
         return 2
     for f in found:
         print(reviewfindings.finding_line(f))
