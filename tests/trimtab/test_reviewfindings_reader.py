@@ -150,7 +150,6 @@ class Reading(Head):
 
         self.assertEqual([first, read_line("a.py", 3)], ["one", "three"])
 
-
     def test_line_one_of_a_file_holding_only_a_newline_is_an_empty_line(self):
         head = self.commit_bytes("a.py", b"\n")
 
@@ -240,7 +239,6 @@ class Refusals(Head):
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("findings block", err)
-
 
     def test_a_block_over_the_row_limit_fails_naming_the_run(self):
         head = self.commit_bytes("a.py", b"one\n")
