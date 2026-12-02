@@ -3148,17 +3148,34 @@ tg() { # tg <expected-exit> <command> [label]  — one guard-github case, run in
   tg_running=$((tg_running+1))
 }
 tg_flush() { # print the tg results since the last flush, in call order, and count their FAILs
-  local i f line
+  # A job's result is exactly one complete line, ending in a newline, from t: "PASS  ..." or
+  # "FAIL  ...". Anything else fails the case: no line, a line cut off before its newline (a job
+  # killed mid-write), a line t never prints, or more than one line. Only a whole PASS line passes.
+  local i f line lines whole
   wait; tg_running=0
   for (( i = tg_flushed + 1; i <= tg_n; i++ )); do
     f="$TG_OUT/$(printf '%05d' "$i")"
-    if [[ -s "$f" ]]; then
-      while IFS= read -r line; do
+    lines=0
+    [[ -f "$f" ]] || : > "$f"  # never written: read as empty, which fails below as 0 lines
+    while true; do
+      if IFS= read -r line; then whole=1
+      elif [[ -n "$line" ]]; then whole=0
+      else break
+      fi
+      lines=$((lines+1))
+      if (( whole )) && [[ "$line" == "PASS  "* ]]; then
         printf '%s\n' "$line"
-        [[ "$line" == FAIL* ]] && fails=$((fails+1))
-      done < "$f"
-    else
-      printf 'FAIL  %-14s tg case %s printed no result\n' "guard-github.sh" "$i"
+      elif (( whole )) && [[ "$line" == "FAIL  "* ]]; then
+        printf '%s\n' "$line"
+        fails=$((fails+1))
+      else
+        printf 'FAIL  %-14s tg case %s printed a line that is not a whole result\n' "guard-github.sh" "$i"
+        fails=$((fails+1))
+      fi
+      (( whole )) || break
+    done < "$f"
+    if (( lines != 1 )); then
+      printf 'FAIL  %-14s tg case %s printed %s lines, not one result\n' "guard-github.sh" "$i" "$lines"
       fails=$((fails+1))
     fi
   done
@@ -4156,6 +4173,13 @@ if bad:
 print(f"{len(payloads)} payloads are valid tool calls")
 ' "$J_LOG"; then
   printf 'FAIL  %-14s %s\n' "payloads" "a case ran on a payload j() could not build"
+  fails=$((fails+1))
+fi
+
+# Every tg case must have been printed and counted by tg_flush (see tg). A tg case added after
+# the last tg_flush would run as a job nobody reads: no PASS line, no FAIL, never counted.
+if (( tg_flushed != tg_n )); then
+  printf 'FAIL  %-14s %s\n' "tg" "$((tg_n - tg_flushed)) tg case(s) after the last tg_flush were never counted"
   fails=$((fails+1))
 fi
 

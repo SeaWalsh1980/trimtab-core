@@ -8,8 +8,8 @@ Each tests/trimtab/test_*.py module runs as its own
 would alone, so a module sees the same imports and fixtures either way. At most
 --jobs run at once (default: the core count), and each is killed after
 --timeout seconds. The run fails if any module fails, errors, runs no tests,
-times out, or prints no result line, and also if no module is found. Every
-failed module's full output is printed.
+skips every test it runs, times out, or prints no result line, and also if no
+module is found. Every failed module's output is printed, with the reason.
 
 The tests that ran must also add up to what unittest's own loader finds under
 tests/trimtab (its default pattern, as the serial command and CI use), the
@@ -51,6 +51,7 @@ class ModuleResult:
     skipped: int
     ok: bool
     output: str
+    reason: str = ""  # why it failed, when its own output does not say (it may say OK)
 
 
 @dataclass(frozen=True)
@@ -68,14 +69,25 @@ def select(names) -> list[str]:
 
 
 def parse(name: str, output: str, returncode: int) -> ModuleResult:
-    """Read one module's unittest output. Passing needs exit 0, an OK verdict and at least one test."""
+    """Read one module's unittest output. Passing needs exit 0, an OK verdict and at least one
+    test that ran and was not skipped: a module whose every test skipped tested nothing."""
     ran_match = RAN.findall(output)
     verdicts = VERDICT.findall(output)
     ran = int(ran_match[-1]) if ran_match else 0
     verdict, detail = verdicts[-1] if verdicts else ("", "")
     skip = SKIPPED.search(detail)
-    ok = returncode == 0 and verdict == "OK" and ran > 0
-    return ModuleResult(name=name, ran=ran, skipped=int(skip.group(1)) if skip else 0, ok=ok, output=output)
+    skipped = int(skip.group(1)) if skip else 0
+    if returncode != 0:
+        reason = f"exit code {returncode}"
+    elif verdict != "OK":
+        reason = "no OK verdict line"
+    elif ran == 0:
+        reason = "ran no tests"
+    elif skipped >= ran:
+        reason = f"every test skipped ({skipped} of {ran})"
+    else:
+        reason = ""
+    return ModuleResult(name=name, ran=ran, skipped=skipped, ok=not reason, output=output, reason=reason)
 
 
 def parse_count(output: str, returncode: int) -> int | None:
@@ -142,7 +154,7 @@ def main(argv=None) -> int:
     summary = summarise(results, expected)
     for r in results:
         if not r.ok:
-            print(f"\n===== FAILED: {r.name} =====\n{r.output}", file=sys.stderr)
+            print(f"\n===== FAILED: {r.name} ({r.reason}) =====\n{r.output}", file=sys.stderr)
     if expected is None:
         print(f"\n===== FAILED: the loader's count =====\n{count_output}", file=sys.stderr)
     slowest = sorted(timed, key=lambda t: t[1], reverse=True)[:5]

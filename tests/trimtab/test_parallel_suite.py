@@ -14,6 +14,7 @@ SKIPPED_OUTPUT = "..s.\n" + RULE + "Ran 4 tests in 0.010s\n\nOK (skipped=1)\n"
 FAILED_OUTPUT = ".F\n" + RULE + "Ran 2 tests in 0.010s\n\nFAILED (failures=1)\n"
 NO_TESTS_OUTPUT = "\n" + RULE + "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n"
 ZERO_TESTS_OK_OUTPUT = "\n" + RULE + "Ran 0 tests in 0.000s\n\nOK\n"
+ALL_SKIPPED_OUTPUT = "ss\n" + RULE + "Ran 2 tests in 0.000s\n\nOK (skipped=2)\n"
 IMPORT_ERROR_OUTPUT = "Traceback (most recent call last):\nImportError: cannot import name 'x'\n"
 
 
@@ -52,6 +53,13 @@ class Parse(unittest.TestCase):
 
     def test_a_module_that_ran_no_tests_fails(self):
         self.assertFalse(parse("test_a.py", NO_TESTS_OUTPUT, returncode=0).ok)
+
+    def test_a_module_whose_every_test_skipped_fails(self):
+        # It tested nothing, though unittest says OK: say a minimal image without jq or a CA bundle.
+        self.assertFalse(parse("test_a.py", ALL_SKIPPED_OUTPUT, returncode=0).ok)
+
+    def test_a_failure_says_why_when_the_output_says_ok(self):
+        self.assertIn("every test skipped", parse("test_a.py", ALL_SKIPPED_OUTPUT, returncode=0).reason)
 
     def test_a_module_that_ran_no_tests_fails_even_when_the_output_says_ok(self):
         # Python before 3.12 prints OK and exits 0 when a module holds no tests.
