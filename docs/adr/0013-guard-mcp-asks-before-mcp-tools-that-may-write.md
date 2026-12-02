@@ -359,3 +359,54 @@ off the list and asks.
   `graphql_schema` pass cases. The copy also failed unrelated cases that need
   the stub-PATH and hooks-directory copies, which a copy outside `hooks/`
   cannot make; they are not evidence about this change.
+
+## Amendment (2026-12-02): Shopify analytics read
+
+### Status
+
+Accepted, by the operator in an interactive session (2026-12-02). Adds one
+name to `TOOL_READ_ALLOW`; the rest of the Decision and the earlier
+amendments stand. Not in force until the operator merges it.
+
+### Context
+
+The Shopify connector's `run-analytics-query` runs an analytics (ShopifyQL)
+report. Its name starts with `run`, not a read verb, so guard-mcp asks on
+every call, and a guard ask beats any settings allow rule. The connector
+appears under more than one server name (`mcp__claude_ai_Shopify` and
+`mcp__f6bba17b-9f62-44f4-81d0-480c7c379b5d` were both seen), so a full-name
+list would miss one of them.
+
+The operator treats the tool as read-only on Shopify's description. That is
+the vendor's claim, untested here.
+
+### Decision
+
+Add `run-analytics-query` to `TOOL_READ_ALLOW`, compared by exact string
+equality on the `<tool>` part, on any server, as for `graphql_query`. The
+list's comment now says "no read verb starts" rather than "verb last".
+
+### Options considered
+
+- **A full-name list (as ADR 0034).** Rejected: the connector's server name
+  differs between sessions, so one name would keep asking.
+- **A settings-only allow rule.** Rejected: the guard's ask still wins.
+- **Add `run` to the read verbs.** Rejected: `run` usually executes
+  something; it would pass every `run_*` tool on every server.
+- **Export `HOOK_ALLOW_MCP=1`.** Rejected: it lifts the whole MCP guard,
+  denies included, to remove one prompt.
+- **Leave it.** Rejected: every analytics question prompts.
+
+### Consequences
+
+- No guard-mcp prompt for `run-analytics-query`, on either server name.
+- Accepted residual: a same-named tool on any server passes the guard. If a
+  vendor ships a `run-analytics-query` that writes, it would not be asked.
+- Other Shopify tools, `graphql_mutation` and `run-analytics-mutation`
+  included, still ask. A renamed tool asks.
+- The tests pin the list and check that a suffix, an underscore spelling and
+  a case change still ask.
+
+### Measurements
+
+None. The behaviour is by name and is covered by `tests/guard-tests.sh`.

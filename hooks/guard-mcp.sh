@@ -71,7 +71,7 @@
 #                                                      ask otherwise
 #   a full name on the PR-workflow exact-name list
 #   (PR_WORKFLOW_ALLOW below, ADR 0034)             -> pass
-#   a <tool> part on the verb-last read list, on any
+#   a <tool> part on the exact-name read list, on any
 #   server (TOOL_READ_ALLOW below, ADR 0013)        -> pass
 #   <tool> starting gtm_                           -> ask: its verb is in an
 #                                                      argument, not its name
@@ -482,15 +482,17 @@ if [[ "$rest" != *__* || -z "$server" || -z "$tool" || "$tool" == *__* ]]; then
   ask "$name does not split into one server and one tool, so it cannot be classified. Approve it only if you intended it."
 fi
 
-# Read-only tools whose verb comes last pass by exact <tool> part, on any
-# server, since a server's name is set per deployment (ADR 0013, amendments
-# 2026-10-16 and 2026-11-30). Never a suffix match: mark_all_notifications_read
-# writes. graphql_mutation stays off this list and asks.
+# Read-only tools that no read verb starts (mostly verb last) pass by exact
+# <tool> part, on any server, since a server's name is set per deployment
+# (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02). Never a suffix
+# match: mark_all_notifications_read writes. graphql_mutation stays off this
+# list and asks.
 # This pass skips the secret-word check below, so a name carrying key, token,
 # secret, password or credential must not be listed; the tests refuse one.
 TOOL_READ_ALLOW=(
   pull_request_read issue_read actions_get actions_list
   graphql_query graphql_schema
+  run-analytics-query
 )
 for allowed in "${TOOL_READ_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
