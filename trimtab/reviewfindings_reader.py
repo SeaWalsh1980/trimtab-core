@@ -19,6 +19,8 @@ from trimtab.planrows import FactsError
 
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_FILE_BYTES = 4 * 1024 * 1024  # a source file a review anchors to; anything larger fails rather than loads whole
+MAX_READ_BYTES = 16 * 1024 * 1024  # all the files one run reads together (ENG-6.2): MAX_ROWS rows can name many files
+MAX_BODY_BYTES = 1024 * 1024  # the summary comment; GitHub holds a comment to 65,536 characters
 
 
 def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int], str | None]:
@@ -28,10 +30,17 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
 
     Only a path the commit holds as a blob reads: an untracked file, `.git/`, or a directory reads as absent,
     and a symlink reads as its link text, as E8 and GitHub see it. A blob over `MAX_FILE_BYTES` fails the
-    read. A git failure fails the read as a `ToolError`; `git` refuses a shallow clone."""
+    read, and so do files over `MAX_READ_BYTES` together. A git failure fails the read as a `ToolError`.
+
+    The clone and the commit are checked here, before any row is read, so a shallow clone, a wrong root or
+    an unknown head fails even a run whose block has no rows (ENG-2)."""
+    if git(repo, "cat-file", "-t", head).strip() != "commit":  # Git.check runs first: it refuses a shallow clone
+        raise FactsError(f"{head} is not a commit")
     files: dict[str, list[str] | None] = {}
+    read = 0
 
     def lines_of(path: str) -> list[str] | None:
+        nonlocal read
         if path not in files:
             entries = [e for e in git(repo, "ls-tree", "-l", "-z", "--full-tree", head, "--", path).split("\0") if e]
             if len(entries) > 1:
@@ -41,8 +50,12 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
             if not entries or name != path or len(fields) != 4 or fields[1] != "blob":
                 files[path] = None
             else:
-                if int(fields[3]) > MAX_FILE_BYTES:
+                size = int(fields[3])
+                if size > MAX_FILE_BYTES:
                     raise FactsError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+                read += size
+                if read > MAX_READ_BYTES:
+                    raise FactsError(f"the anchored files are larger than {MAX_READ_BYTES} bytes together")
                 text = git.bytes(repo, "cat-file", "blob", fields[2]).decode("utf-8", "replace")
                 files[path] = text.removesuffix("\n").split("\n") if text else []
         return files[path]
@@ -70,8 +83,12 @@ def main(argv: list[str]) -> int:
         print("error: --head must be a full commit SHA", file=sys.stderr)
         return 2
     try:
-        body = args.body.read_text(encoding="utf-8", errors="strict")
-        found = reviewfindings.findings(args.run, body, commit_reader(Git(), args.root, args.head))
+        read_line = commit_reader(Git(), args.root, args.head)
+        with args.body.open("rb") as fh:
+            raw = fh.read(MAX_BODY_BYTES + 1)
+        if len(raw) > MAX_BODY_BYTES:
+            raise FactsError(f"the summary is larger than {MAX_BODY_BYTES} bytes")
+        found = reviewfindings.findings(args.run, raw.decode("utf-8", errors="strict"), read_line)
     except (FactsError, ToolError, OSError, UnicodeDecodeError) as err:
         print(f"error: run {args.run}: {err}", file=sys.stderr)
         return 2

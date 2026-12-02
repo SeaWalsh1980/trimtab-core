@@ -198,6 +198,17 @@ class Rows(unittest.TestCase):
     def test_a_right_to_left_mark_in_a_cell_fails(self):
         refuses(self, block(row(text="a\u200fb")))
 
+    def test_every_edge_of_every_control_range_fails(self):
+        for char in ("\x00", "\x1f", "\x7f", "\x9f", "\u061c", "\u200b", "\u200f", "\u2028", "\u202e",
+                     "\u2060", "\u2064", "\u2066", "\u2069", "\ufeff"):
+            with self.subTest(code=hex(ord(char))):
+                refuses(self, block(row(text=f"a{char}b")))
+
+    def test_characters_just_outside_the_control_ranges_are_read(self):
+        for char in ("\xa0", "\u061b", "\u200a", "\u2027", "\u202f", "\u205f", "\u2065", "\u206a", "\ufefe"):
+            with self.subTest(code=hex(ord(char))):
+                self.assertEqual(len(reviewfindings.parse_block(block(row(text=f"a{char}b")))), 1)
+
     def test_a_category_that_is_not_a_slug_fails(self):
         refuses(self, block(row(category="Not A Slug")))
 

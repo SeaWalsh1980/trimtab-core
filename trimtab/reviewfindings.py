@@ -35,8 +35,9 @@ CATEGORY = re.compile(r"[a-z0-9-]+")
 LINE = re.compile(LINE_CLASS)
 RUN_CLASS = r"[1-9][0-9]*"  # a GitHub run id: a positive integer, written without a leading zero
 RUN = re.compile(RUN_CLASS)
-# C0, DEL, C1, and the marks, separators and overrides that reorder text
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+# C0, DEL, C1, the marks, separators and overrides that reorder text, and the invisible formatting characters
+# (Arabic letter mark, zero-width space, non-joiner and joiner, word joiner, invisible operators, BOM)
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 _FINDING_LINE = re.compile(r"TRIMTAB-FINDING v1 run=(?P<run>" + RUN_CLASS + r") severity=(?P<severity>medium|low) "
                            r"path=(?P<path>" + PATH_CLASS + r") line=(?P<line>" + LINE_CLASS + r") "
                            r"category=(?P<category>[a-z0-9-]+) key=(?P<key>[0-9a-f]{64})")
