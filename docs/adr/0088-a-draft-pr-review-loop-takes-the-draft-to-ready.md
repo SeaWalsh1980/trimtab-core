@@ -2,6 +2,9 @@
 
 ## Status
 
+Accepted: PR 206 merged it on 2026-12-01, and PR 207 added Amendment 1. Amendment 2 corrects the
+parts of this record that the build showed to be out of date; where they differ, the amendments win.
+
 Proposed. Designed with the operator in an interactive session on 2026-12-01; accepted when the
 operator approves it and the PR that adds it merges. It changes no code, workflow, ruleset or rule.
 The changes it describes land later, each in its own PR. Two of them are security controls (SEC-7)
@@ -256,6 +259,69 @@ shape, or a control character anywhere in the block, fails the whole read.
 - **Control characters are checked only inside the block.** The rest of the summary is prose
   nobody parses, so a tab or escape there no longer fails the read. A block line may end in CRLF,
   but a carriage return anywhere else in a block line fails the read, since it could hide a row.
+
+## Amendment 2: what the build showed (after the PR 206 and PR 207 reviews)
+
+Status: proposed with the PR that adds it. It corrects this record without rewriting it (ENG-7.3).
+It changes no code, and no decision the operator took.
+
+### What has landed
+
+- **Code.** The Status says this record "changes no code". PR 206 also carried piece 1's Tasks 1
+  and 2: `review.comment_policy` in `trimtab/instance.py`, and `trimtab/reviewfindings.py` with the
+  `trimtab review-findings` command. PR 207 fixed six findings in them (Amendment 1). Nothing calls
+  either yet. No workflow, ruleset or rule has changed.
+- **The opt-in key's name.** Decision 5 and "Left to the builder" leave the key's name to the
+  builder. It is `review.comment_policy`, with the values `"all"` (the default) and
+  `"blocking-only"`.
+
+### trimtab-core has no facts job
+
+Context, decision 4 and part 1 read as if trimtab-core's review already has a facts job that emits
+`TRIMTAB-REVIEW v1` and `TRIMTAB-THREAD v1` lines. It does not: the workflow has one job,
+`claude-review` (Task 3 below). ADR 0063's E3 facts exist only in consuming projects that configure
+them. So for trimtab-core, part 1's "the facts job adds one `TRIMTAB-FINDING v1` line" means
+building that job first. That is prerequisite G1 under Task 3.
+
+### More prerequisites before any repo can opt in
+
+- **G3, the bootstrap shim.** `shim/bootstrap.sh` allows only `schema_version`, `repo`, `base`,
+  `guards` and `accounts` at the top of an instance file. `trimtab/instance.py` also accepts
+  `enforcement`, `secret_scan`, `review` and `fix_limits`. Until the shim allows `review`, and the
+  instance's own copy of `bootstrap.sh` does too, no instance can set `review.comment_policy`.
+- **E8 reads one line past a final newline.** `planfacts.line_text` splits a file ending in `\n`
+  into a last, empty element, so it accepts the line after the end. `trimtab review-findings` now
+  refuses that line (Amendment 1), so the two disagree on that one line until E8 is fixed. The bug
+  is older than this record and is fixed separately.
+
+### Task 3 needs a new ADR number
+
+Task 3 names `docs/adr/0089-claude-review-runs-on-drafts.md`. Number 0089 has since been taken by
+the pre-PR review loop's record, so the record that supersedes ADR 0053 for `claude-review` takes
+the next free number when Task 3 is built.
+
+### "Option A"
+
+Task 3 says "Option A reverses that". The options are no longer lettered. It means the chosen row of
+"Running a CI review on a trimtab-core draft": run `claude-review` on drafts.
+
+### The build plan's checkboxes
+
+The `- [ ]` boxes under "Build plan, piece 1" are left as they were planned. They are not a record of
+progress. Tasks 1 and 2 are done (PR 206, fixed in PR 207). Task 3 is blocked on G1, G2 and G3.
+
+### An empty findings block
+
+An empty block reads as "no MEDIUM or LOW findings", so a block cut down to its header rows passes as
+a clean review. `trimtab review-findings` cannot tell the two apart: the summary holds nothing to
+compare against. This is deferred to piece 2, where `trimtab ci-round` reads the facts of the whole
+run and can refuse a summary whose per-pass finding counts disagree with the block.
+
+| Option | Why it lost |
+|---|---|
+| **Defer to piece 2 (chosen)** | — |
+| A count row in the block, checked against its rows | The model writes both the count and the rows, so a cut-down block can carry a matching count. |
+| Refuse an empty block | A clean review would then always fail closed. |
 
 ## Build plan, piece 1: the review job's new output
 
