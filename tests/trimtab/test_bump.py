@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import env_for, make_instance
 from trimtab import bump, roots
 from trimtab import config as project_config
@@ -258,7 +259,7 @@ class Bump(unittest.TestCase):
         (self.base / instance_file.FILE).write_text(json.dumps(
             {"schema_version": 1, "repo": "owner/inst", "base": {"repo": "owner/base", "sha": "0" * 40}}))
         body = Path(self._tmp.name) / "body.md"
-        done = subprocess.run([str(TRIMTAB), "bump", "--to", self.v2, "--project", str(self.project),
+        done = cli_fixture.run([str(TRIMTAB), "bump", "--to", self.v2, "--project", str(self.project),
                                "--instance", str(self.base), "--body-file", str(body)],
                               capture_output=True, text=True, env=env_for(None))
         return done, body

@@ -96,7 +96,9 @@ class Agents(unittest.TestCase):
                 self.assertFalse(tools & WRITING_TOOLS, "planning and review agents never edit")
 
     def test_every_command_has_a_description(self):
-        for path in sorted((REPO / "commands").glob("*.md")):
+        commands = sorted((REPO / "commands").glob("*.md"))
+        self.assertGreaterEqual(len(commands), 6)  # an empty or moved directory must not pass
+        for path in commands:
             with self.subTest(command=path.name):
                 self.assertTrue((frontmatter(path.read_text(encoding="utf-8")) or {}).get("description"))
 
@@ -119,7 +121,9 @@ class DoctrineRoot(unittest.TestCase):
                 self.assertIn("never read `rules/`", text.lower())
 
     def test_no_agent_derives_the_doctrine_root_from_the_code_checkout(self):
-        for path in sorted((REPO / "agents").glob("*.md")):
+        agents = sorted((REPO / "agents").glob("*.md"))
+        self.assertGreaterEqual(len(agents), 4)  # an empty or moved directory must not pass
+        for path in agents:
             with self.subTest(agent=path.name):
                 text = path.read_text(encoding="utf-8")
 
@@ -139,7 +143,9 @@ class InstalledCli(unittest.TestCase):
                 self.assertEqual(hits, [])
 
     def test_each_routine_prompt_checks_the_cli_is_on_path(self):
-        for path in sorted((REPO / "routines" / "templates").glob("*.prompt.md.tmpl")):
+        templates = sorted((REPO / "routines" / "templates").glob("*.prompt.md.tmpl"))
+        self.assertGreaterEqual(len(templates), 3)  # an empty or moved directory must not pass
+        for path in templates:
             with self.subTest(template=path.name):
                 text = path.read_text(encoding="utf-8")
 
@@ -149,7 +155,9 @@ class InstalledCli(unittest.TestCase):
     def test_each_routine_prompt_proves_the_guards_block_before_it_trusts_them(self):
         # Files being present is not enforcement: the prompt has the session try a
         # call guard-paths must refuse, and stop if it is not refused.
-        for path in sorted((REPO / "routines" / "templates").glob("*.prompt.md.tmpl")):
+        templates = sorted((REPO / "routines" / "templates").glob("*.prompt.md.tmpl"))
+        self.assertGreaterEqual(len(templates), 3)  # an empty or moved directory must not pass
+        for path in templates:
             with self.subTest(template=path.name):
                 text = " ".join(path.read_text(encoding="utf-8").split())
 

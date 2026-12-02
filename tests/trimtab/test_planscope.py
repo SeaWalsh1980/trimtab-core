@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import cli_fixture
 from test_scrub import isolated_git_env
 from trimtab import planscope
 from trimtab.planscope import Branch, Change, Listed, Ref
@@ -491,14 +492,14 @@ class Repository(unittest.TestCase):
         self.assertEqual(self.cli(PLAN_REF, base="0" * 40).returncode, 2)
 
     def test_the_cli_refuses_to_run_without_a_head(self):
-        done = subprocess.run([str(TRIMTAB), "check-plan-scope", "--repo", str(self.repo), "--base", self.base,
+        done = cli_fixture.run([str(TRIMTAB), "check-plan-scope", "--repo", str(self.repo), "--base", self.base,
                                "--head-ref", PLAN_REF, "--base-ref", DEFAULT, "--default-branch", DEFAULT],
                               capture_output=True, text=True, env=self.env)
 
         self.assertEqual(done.returncode, 2)
 
     def cli(self, head_ref, base=None, repo=None):
-        return subprocess.run([str(TRIMTAB), "check-plan-scope", "--repo", str(repo or self.repo),
+        return cli_fixture.run([str(TRIMTAB), "check-plan-scope", "--repo", str(repo or self.repo),
                                "--base", base or self.base, "--head", "HEAD", "--head-ref", head_ref,
                                "--base-ref", DEFAULT, "--default-branch", DEFAULT],
                               capture_output=True, text=True, env=self.env)

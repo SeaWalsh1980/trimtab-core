@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import REPO_NAME, env_for, make_instance, real_instance
 from trimtab import config as project_config
 from trimtab.capture.sources import FixtureContents
@@ -119,7 +120,7 @@ class Cli(unittest.TestCase):
             (root / "issues.json").write_text("[]")
             env = env_for(make_instance(root))
 
-            done = subprocess.run([str(TRIMTAB), "upstream", "--consumers", str(root / "consumers.json"),
+            done = cli_fixture.run([str(TRIMTAB), "upstream", "--consumers", str(root / "consumers.json"),
                                    "--files-fixture", str(root / "files"), "--issues-fixture",
                                    str(root / "issues.json")], capture_output=True, text=True, env=env)
 

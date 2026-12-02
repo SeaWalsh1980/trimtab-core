@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import env_for, make_instance
 from trimtab.registry.rules_for import (
     NEW_PARENT, NO_RULE, RuleFile, corpus, glob_to_regex, governing, normalise, render, rule_globs,
@@ -225,7 +226,7 @@ class Cli(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_cli(self, *args):
-        return subprocess.run([str(TRIMTAB), "rules-for", "--project", str(self.project), *args],
+        return cli_fixture.run([str(TRIMTAB), "rules-for", "--project", str(self.project), *args],
                               capture_output=True, text=True, env=self.env)
 
     def test_answers_for_another_checkout(self):

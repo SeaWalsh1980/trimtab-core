@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import cli_fixture
 from instance_fixture import env_for, make_instance
 from trimtab.capture.ingest import LABEL, PullRequest, rebuild
 from trimtab.capture.sources import FixtureIssues, FixtureSource, SourceError
@@ -480,7 +481,7 @@ class RunsTheCli(unittest.TestCase):
         self.pulls.write_text(json.dumps(rows))
 
     def run_cli(self, *args, as_of, code=0):
-        done = subprocess.run([str(TRIMTAB), *args, "--fixture", str(self.pulls), "--ledger-from-labels",
+        done = cli_fixture.run([str(TRIMTAB), *args, "--fixture", str(self.pulls), "--ledger-from-labels",
                                "--as-of", as_of], capture_output=True, text=True, cwd=self.project, env=self.env)
         self.assertEqual(done.returncode, code, done.stderr)
         return done.stdout
@@ -730,7 +731,7 @@ class NoWindow(RunsTheCli):
 
     def run_ledger(self, *args, window):
         ledger = self.pulls.parent / "ledger.json"
-        done = subprocess.run([str(TRIMTAB), *args, "--fixture", str(self.pulls), "--ledger", str(ledger),
+        done = cli_fixture.run([str(TRIMTAB), *args, "--fixture", str(self.pulls), "--ledger", str(ledger),
                                "--window-weeks", str(window), "--as-of", "2026-09-20"],
                               capture_output=True, text=True, cwd=self.project, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -786,7 +787,7 @@ class TheIngestFloor(unittest.TestCase):
         self._tmp.cleanup()
 
     def dry_run(self, *args):
-        done = subprocess.run([str(TRIMTAB), "ingest", "--dry-run", "--fixture", str(self.pulls),
+        done = cli_fixture.run([str(TRIMTAB), "ingest", "--dry-run", "--fixture", str(self.pulls),
                                "--ledger-from-labels", "--as-of", self.AS_OF, *args],
                               capture_output=True, text=True, cwd=self.project, env=self.env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -813,7 +814,7 @@ class TheIngestFloor(unittest.TestCase):
         self.assertIn("--ingest-weeks 4", out.split("to apply:")[1])
 
     def test_propose_names_the_floor_too(self):
-        done = subprocess.run([str(TRIMTAB), "propose", "--dry-run", "--fixture", str(self.pulls),
+        done = cli_fixture.run([str(TRIMTAB), "propose", "--dry-run", "--fixture", str(self.pulls),
                                "--ledger-from-labels", "--as-of", self.AS_OF,
                                "--issues-fixture", str(self.pulls.parent / "issues.json")],
                               capture_output=True, text=True, cwd=self.project, env=self.env)

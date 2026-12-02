@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
+import cli_fixture
 from gh_fake import FakeGh, path_of, query_of
 from instance_fixture import env_for, make_instance
 from test_scrub import isolated_git_env
@@ -1922,7 +1923,7 @@ class ApproverAction(GitRepository):
 
     def cli(self, *extra, reviewer=TRACKER):
         named = ["--reviewer", reviewer] if reviewer else []
-        return subprocess.run([str(TRIMTAB), "check-approver-route", "--repo", str(self.repo), "--action", "merge",
+        return cli_fixture.run([str(TRIMTAB), "check-approver-route", "--repo", str(self.repo), "--action", "merge",
                                "--repository", REPOSITORY, "--pr", str(NUMBER), "--base", self.base,
                                "--head", self.head,
                                "--admin", ADMIN, "--approver", APPROVER, "--agent", AGENT, *named,
@@ -1964,7 +1965,7 @@ class ApproverAction(GitRepository):
         self.assertEqual((done.returncode, done.stdout), (1, "verdict=refuse\n"), done.stderr)
 
     def test_the_cli_needs_the_action_named(self):
-        done = subprocess.run([str(TRIMTAB), "check-approver-route", "--repo", str(self.repo)], capture_output=True,
+        done = cli_fixture.run([str(TRIMTAB), "check-approver-route", "--repo", str(self.repo)], capture_output=True,
                               text=True, env=self.env)
 
         self.assertEqual((done.returncode, done.stdout), (2, ""), done.stderr)
@@ -2072,7 +2073,7 @@ class Repository(GitRepository):
     def cli(self, *extra, reviewer=None):
         head = self.commit_change()
         env = {**self.env, **self.fake_gh(head, reviewer)} if reviewer else self.env
-        return subprocess.run([str(TRIMTAB), "check-merge-authority", "--repo", str(self.repo),
+        return cli_fixture.run([str(TRIMTAB), "check-merge-authority", "--repo", str(self.repo),
                                "--repository", REPOSITORY, "--pr", str(NUMBER), "--base", self.base, "--head", head,
                                "--head-ref", PLAN_REF, "--head-repo", REPOSITORY, "--base-ref", DEFAULT,
                                "--default-branch", DEFAULT, *extra],
@@ -2230,7 +2231,7 @@ class PlanAdminCli(unittest.TestCase):
                       "print(answer)\n", encoding="utf-8")
         gh.chmod(0o755)
         env = {**env_for(self.inst), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_ANSWER": self.answer}
-        return subprocess.run([str(TRIMTAB), "check-plan-admin", "--repository", REPOSITORY], capture_output=True,
+        return cli_fixture.run([str(TRIMTAB), "check-plan-admin", "--repository", REPOSITORY], capture_output=True,
                               text=True, env=env)
 
     def test_a_match_prints_the_login_alone_and_exits_0(self):
@@ -2272,7 +2273,7 @@ class PlanAdminCli(unittest.TestCase):
     def test_the_cli_needs_the_repository_named(self):
         self.name_admin()
 
-        done = subprocess.run([str(TRIMTAB), "check-plan-admin"], capture_output=True, text=True,
+        done = cli_fixture.run([str(TRIMTAB), "check-plan-admin"], capture_output=True, text=True,
                               env=env_for(self.inst))
 
         self.assertEqual((done.returncode, done.stdout, "--repository" in done.stderr), (2, "", True), done.stderr)
@@ -2681,7 +2682,7 @@ class PlanScopeJobCli(unittest.TestCase):
         gh.chmod(0o755)
         env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                "FAKE_ANSWERS": json.dumps(self.answers)}
-        return subprocess.run([str(TRIMTAB), "check-plan-scope-job", *(args or ("--repository", REPOSITORY,
+        return cli_fixture.run([str(TRIMTAB), "check-plan-scope-job", *(args or ("--repository", REPOSITORY,
                                                                                "--head", HEAD))],
                               capture_output=True, text=True, env=env)
 

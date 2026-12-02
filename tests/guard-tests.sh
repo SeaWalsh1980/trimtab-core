@@ -3166,9 +3166,114 @@ python3 -c 'import json,sys; json.dump({"draft": True, "pad": "x" * 1100000}, op
 gg_payload() { # gg_payload <command> [cwd]  — a Bash payload with a cwd
   python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$1" "${2:-$GG}"
 }
+# tg cases run GUARD_TESTS_JOBS at a time (default: the core count; 1 runs them
+# one by one). Each costs about 0.3 s, two python3 starts, and the 368 of them
+# were over half of a pass run serially (ADR 0087, amendment 2026-12-02). They are
+# independent: guard-github writes nothing, the fixture under $GG is only read
+# while jobs run, and tg's arguments are expanded here, in this shell (the
+# payload is built inside the job, from those values). Each job writes its
+# PASS/FAIL line to its own numbered file; tg_flush waits for all of them, prints
+# the lines in call order and counts the FAILs, so the output and the verdict
+# match a serial run. A job without exactly one whole result line is a failure,
+# never a silent skip (see tg_flush). Every case that is not a tg case runs after
+# a tg_flush, above all the timed gg_long cases, which must not share the machine
+# with tg jobs; tg_all_counted fails the run if a tg case is never flushed. tg
+# must be called from this shell, not a subshell or pipeline, or its count is lost.
+GUARD_TESTS_JOBS="${GUARD_TESTS_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+TG_OUT="$CPTMP/tg-results"
+mkdir -p "$TG_OUT"
+tg_n=0 tg_running=0 tg_flushed=0
 tg() { # tg <expected-exit> <command> [label]  — one guard-github case, run in the fixture
-  t guard-github.sh "$1" "${3:-$2}" "$(gg_payload "$2")" "$GG"
+  local want="$1" label="${3:-$2}" command="$2"
+  tg_n=$((tg_n+1))
+  if (( tg_running >= GUARD_TESTS_JOBS )); then wait -n; tg_running=$((tg_running-1)); fi
+  ( t guard-github.sh "$want" "$label" "$(gg_payload "$command")" "$GG" ) > "$TG_OUT/$(printf '%05d' "$tg_n")" &
+  tg_running=$((tg_running+1))
 }
+tg_flush() { # print the tg results since the last flush, in call order, and count their FAILs
+  # A job's result is exactly one complete line, ending in a newline, in t's shape: "PASS  ..." or
+  # "FAIL  ...". Anything else fails the case: no line, a line cut off before its newline (a job
+  # killed mid-write), a line in neither shape, or more than one line. A case passes only on one
+  # whole line that starts "PASS  ". A failing case adds one to fails, however many ways it failed.
+  local i f line lines whole bad
+  wait; tg_running=0
+  for (( i = tg_flushed + 1; i <= tg_n; i++ )); do
+    f="$TG_OUT/$(printf '%05d' "$i")"
+    lines=0 bad=0
+    [[ -f "$f" ]] || : > "$f"  # never written: read as empty, which fails below as 0 lines
+    while true; do
+      if IFS= read -r line; then whole=1
+      elif [[ -n "$line" ]]; then whole=0
+      else break
+      fi
+      lines=$((lines+1))
+      if (( whole )) && [[ "$line" == "PASS  "* ]]; then
+        printf '%s\n' "$line"
+      elif (( whole )) && [[ "$line" == "FAIL  "* ]]; then
+        printf '%s\n' "$line"
+        bad=1
+      else
+        printf 'FAIL  %-14s tg case %s printed a line that is not a whole result\n' "guard-github.sh" "$i"
+        bad=1
+      fi
+      (( whole )) || break
+    done < "$f"
+    if (( lines != 1 )); then
+      printf 'FAIL  %-14s tg case %s printed %s lines, not one result\n' "guard-github.sh" "$i" "$lines"
+      bad=1
+    fi
+    (( bad )) && fails=$((fails+1))
+  done
+  tg_flushed=$tg_n
+}
+tg_all_counted() { (( tg_flushed == tg_n )); }  # every tg case started has been printed and counted
+
+# tg_flush and tg_all_counted judge whether 368 guard cases count, so they are checked here, on
+# synthetic result files, before any case runs: one file of each shape, against the exact output
+# and failure count expected, written out literally. The real counters are saved and put back. It
+# lives in this file, not a sourced helper: CI runs the base branch's copy of this script against a
+# PR's tree, and a sourced file would come from the PR.
+tg_selftest() {
+  local saved_out=$TG_OUT saved_n=$tg_n saved_flushed=$tg_flushed saved_fails=$fails got want problems=""
+  TG_OUT="$CPTMP/tg-selftest"; mkdir -p "$TG_OUT"
+  printf 'PASS  self-test good\n' > "$TG_OUT/00001"                  # passes
+  printf 'FAIL  self-test fail\n' > "$TG_OUT/00002"                  # fails
+  : > "$TG_OUT/00003"                                                # empty: fails
+  #                                                                    00004 never written: fails
+  printf 'PASS  self-test cut' > "$TG_OUT/00005"                     # no newline: fails
+  printf 'garbage\n' > "$TG_OUT/00006"                               # neither shape: fails
+  printf 'PASS  self-test a\nPASS  self-test b\n' > "$TG_OUT/00007"  # two lines: fails
+  printf 'FAIL  self-test x\nFAIL  self-test y\n' > "$TG_OUT/00008"  # two FAILs: fails once, not three times
+  want='PASS  self-test good
+FAIL  self-test fail
+FAIL  guard-github.sh tg case 3 printed 0 lines, not one result
+FAIL  guard-github.sh tg case 4 printed 0 lines, not one result
+FAIL  guard-github.sh tg case 5 printed a line that is not a whole result
+FAIL  guard-github.sh tg case 6 printed a line that is not a whole result
+PASS  self-test a
+PASS  self-test b
+FAIL  guard-github.sh tg case 7 printed 2 lines, not one result
+FAIL  self-test x
+FAIL  self-test y
+FAIL  guard-github.sh tg case 8 printed 2 lines, not one result
+fails=7'
+  tg_n=8 tg_flushed=0 fails=0
+  got=$(tg_flush; printf 'fails=%s\n' "$fails")
+  [[ "$got" == "$want" ]] || problems+=" tg_flush output or count differs from the expected text;"
+  tg_n=3 tg_flushed=2
+  tg_all_counted && problems+=" tg_all_counted passed an uncounted case;"
+  tg_flushed=3
+  tg_all_counted || problems+=" tg_all_counted failed when all were counted;"
+  TG_OUT=$saved_out tg_n=$saved_n tg_flushed=$saved_flushed fails=$saved_fails
+  if [[ -n "$problems" ]]; then
+    printf 'FAIL  %-14s tg_flush self-test:%s\n' "guard-tests" "$problems"
+    diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | sed 's/^/        /'
+    fails=$((fails+1))
+  else
+    printf 'PASS  %-14s tg_flush self-test: 8 result shapes and the counted check\n' "guard-tests"
+  fi
+}
+tg_selftest
 
 # --- gh pr create: a draft, and nothing that opens a form -------------------
 tg 2 'gh pr create --title t --body b'
@@ -3486,6 +3591,7 @@ tg 0 '${G}h run --json x delete 1'                       'residual: --json x rea
 # Only a repository option marks a built word as gh; another tool's -R does not.
 tg 0 'gh pr view 1 && $TOOL -Rfoo run $X'                'another tool with a -R option'
 tg 2 '$GH -Ro/r run $X'                                  'a repository option in its short form'
+tg_flush  # the gg_long cases below are timed: no tg job may share the machine with them
 # A hook that outlives its timeout fails open, so a long command must not cost the
 # prefilter time: this shape took over 20 s through the regex. $SECONDS counts whole
 # seconds, so a run reads up to 1 s long: the adapter's stop stays 2 s under the limit.
@@ -3593,6 +3699,7 @@ tg 2 "gh pr merge $PB --delete-branch"                   'E16: merge with --dele
 tg 0 'gh pr close feature/x'                             'closing another branch'"'"'s PR'
 tg 2 'gh api graphql -f query='"'"'mutation { closePullRequest(input:{pullRequestId:"PR_x"}) { clientMutationId } }'"'"'' 'E16: closePullRequest'
 tg 2 "gh api graphql -f query='mutation { createRef(input:{name:\"refs/heads/$PB\"}) { ref { id } } }'" 'E14: createRef on plan/*'
+tg_flush  # the last tg case: every result is printed and counted before the next section
 
 # --- the payload, the parser and the override ------------------------------
 t guard-github.sh 2 "empty payload"                      ''
@@ -4159,6 +4266,13 @@ if bad:
 print(f"{len(payloads)} payloads are valid tool calls")
 ' "$J_LOG"; then
   printf 'FAIL  %-14s %s\n' "payloads" "a case ran on a payload j() could not build"
+  fails=$((fails+1))
+fi
+
+# Every tg case must have been printed and counted by tg_flush (see tg). A tg case added after
+# the last tg_flush would run as a job nobody reads: no PASS line, no FAIL, never counted.
+if ! tg_all_counted; then
+  printf 'FAIL  %-14s %s\n' "tg" "$((tg_n - tg_flushed)) tg case(s) after the last tg_flush were never counted"
   fails=$((fails+1))
 fi
 
