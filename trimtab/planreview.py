@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 from trimtab.planrows import Change, FactsError, Refusal
@@ -87,12 +87,22 @@ class LedgerPush:
 
 
 _STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
+PATH_CLASS = r"[A-Za-z0-9._/@+-]+"  # a path in a facts line; trimtab.reviewfindings shares it
 _REVIEW_LINE = re.compile(r"TRIMTAB-REVIEW v1 run=(?P<run>\S+) head=(?P<head>[0-9a-f]{40}) tree=(?P<tree>[0-9a-f]{40}) "
                           r"verdict=(?P<verdict>pass|fail|fail-closed)")
 _THREAD_LINE = re.compile(r"TRIMTAB-THREAD v1 run=(?P<run>\S+) id=(?P<id>[0-9]+) "
                           r"severity=(?P<severity>critical|high|medium|low) state=(?P<state>open|resolved) "
-                          r"resolved_by=(?P<by>\S+) path=(?P<path>[A-Za-z0-9._/@+-]+) line=(?P<line>[0-9]+) "
+                          r"resolved_by=(?P<by>\S+) path=(?P<path>" + PATH_CLASS + r") line=(?P<line>[0-9]+) "
                           r"category=(?P<category>[a-z0-9-]+) key=(?P<key>[0-9a-f]{64})")
+
+
+def fact_lines(log: str) -> Iterator[str]:
+    """Each line of an Actions log with its timestamp and a final carriage return removed, for a facts reader.
+
+    Split on "\n" only, as Actions logs do: str.splitlines() also splits on U+2028, \x0b, \x0c, \x85 and a
+    bare \r, so a path holding one could start a forged facts line of its own."""
+    for raw in log.split("\n"):
+        yield _STAMP.sub("", raw.removesuffix("\r"), count=1)
 
 
 def parse_facts(log: str) -> tuple[Review, list[Thread]]:
@@ -103,10 +113,7 @@ def parse_facts(log: str) -> tuple[Review, list[Thread]]:
     model's output echoed in the log for one, is not at a line's start and is not read (SEC-2.1)."""
     reviews: list[Review] = []
     threads: list[Thread] = []
-    # Split on "\n" only, as Actions logs do: str.splitlines() also splits on U+2028, \x0b, \x0c, \x85 and a
-    # bare \r, so a path holding one could start a forged facts line of its own.
-    for raw in log.split("\n"):
-        line = _STAMP.sub("", raw.removesuffix("\r"), count=1)
+    for line in fact_lines(log):
         if line.startswith("TRIMTAB-REVIEW"):
             m = _REVIEW_LINE.fullmatch(line)
             if m is None:

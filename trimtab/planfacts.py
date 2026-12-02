@@ -562,7 +562,9 @@ class GitHubFacts(Facts):
             blob = self._git.bytes(self._checkout, "show", "--end-of-options", f"{commit}:{path}")
         except ToolError:
             return None  # a path the reviewed commit does not hold: the key then matches nothing
-        lines = blob.decode("utf-8", "replace").split("\n")
+        text = blob.decode("utf-8", "replace")
+        # A final newline ends the last line; it does not start one more (issue 212).
+        lines = text.removesuffix("\n").split("\n") if text else []
         return lines[line - 1] if 1 <= line <= len(lines) else None
 
     def on_default(self, sha: str) -> bool:
