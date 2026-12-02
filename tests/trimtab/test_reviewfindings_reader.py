@@ -151,6 +151,14 @@ class Reading(Head):
         self.assertEqual([first, read_line("a.py", 3)], ["one", "three"])
 
 
+    def test_line_one_of_a_file_holding_only_a_newline_is_an_empty_line(self):
+        head = self.commit_bytes("a.py", b"\n")
+
+        result = self.run_main(summary("| low | a.py | 1 | naming | Blank. |"), head)
+
+        self.assertEqual(result, (0, expected("a.py", 1, ""), ""))
+
+
 class Refusals(Head):
     def test_a_file_over_the_size_limit_fails(self):
         head = self.commit_bytes("big.txt", b"x\n" * (reviewfindings_reader.MAX_FILE_BYTES // 2 + 1))
@@ -232,6 +240,17 @@ class Refusals(Head):
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("findings block", err)
+
+
+    def test_a_block_over_the_row_limit_fails_naming_the_run(self):
+        head = self.commit_bytes("a.py", b"one\n")
+        rows = ["| low | a.py | 1 | naming | One. |"] * (reviewfindings.MAX_ROWS + 1)
+
+        code, out, err = self.run_main(summary(*rows), head)
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith(f"error: run {RUN}: "))
+        self.assertIn(str(reviewfindings.MAX_ROWS), err)
 
 
 class Dispatch(Head):

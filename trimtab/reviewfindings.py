@@ -28,6 +28,7 @@ OPEN = "<!-- trimtab-findings v1 -->"
 CLOSE = "<!-- /trimtab-findings -->"
 HEADER = ("| severity | path | line | category | finding |", "|---|---|---|---|---|")
 SEVERITIES = ("medium", "low")
+MAX_ROWS = 200  # ENG-6.2: the block is model output, so its size is bounded like any other input
 LINE_CLASS = r"[1-9][0-9]{0,6}"
 PATH = re.compile(PATH_CLASS)
 CATEGORY = re.compile(r"[a-z0-9-]+")
@@ -79,7 +80,8 @@ def parse_block(body: str) -> list[tuple[str, str, int, str]]:
     """The rows of the summary's one findings block, as (severity, path, line, category).
 
     Only the block is held to the control-character rule: the rest of the summary is prose nobody parses.
-    A line may end in CRLF; a carriage return anywhere else in a block line fails the read."""
+    A line may end in CRLF; a carriage return anywhere else in a block line fails the read. A block of more
+    than `MAX_ROWS` rows fails before any row is read."""
     lines = [line.removesuffix("\r") for line in body.split("\n")]
     opens = [i for i, line in enumerate(lines) if line == OPEN]
     if len(opens) != 1 or sum(line == CLOSE for line in lines) != 1:
@@ -94,6 +96,8 @@ def parse_block(body: str) -> list[tuple[str, str, int, str]]:
         raise FactsError("the findings block holds a control character")
     if tuple(inner[:2]) != HEADER:
         raise FactsError("the findings block does not open with its header rows")
+    if len(inner) - 2 > MAX_ROWS:
+        raise FactsError(f"the findings block holds more than {MAX_ROWS} rows")
     return [_row(raw) for raw in inner[2:]]
 
 

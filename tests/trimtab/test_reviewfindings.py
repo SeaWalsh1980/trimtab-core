@@ -121,6 +121,20 @@ class Block(unittest.TestCase):
         self.assertEqual(len(reviewfindings.parse_block(body)), 1)
 
 
+class Size(unittest.TestCase):
+    def test_a_block_of_the_maximum_rows_is_read(self):
+        rows = reviewfindings.parse_block(block(*[LOW_ROW] * reviewfindings.MAX_ROWS))
+
+        self.assertEqual(len(rows), reviewfindings.MAX_ROWS)
+
+    def test_a_block_over_the_maximum_rows_fails(self):
+        with self.assertRaisesRegex(FactsError, str(reviewfindings.MAX_ROWS)):
+            reviewfindings.parse_block(block(*[LOW_ROW] * (reviewfindings.MAX_ROWS + 1)))
+
+    def test_the_maximum_is_two_hundred(self):
+        self.assertEqual(reviewfindings.MAX_ROWS, 200)
+
+
 class Anchors(unittest.TestCase):
     def test_a_path_absent_at_the_head_fails(self):
         with self.assertRaises(FactsError):

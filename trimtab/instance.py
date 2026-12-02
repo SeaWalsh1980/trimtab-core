@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
 SCHEMA_VERSION = 1
 FILE = "instance.json"
@@ -32,7 +32,8 @@ ENFORCEMENT = {"record", "projects"}
 JOB = {"workflow", "job"}
 REVIEW = {"run", "facts", "login", "rerequest_label", "tags", "review_minutes", "watch_hours", "comment_policy"}
 CommentPolicy = Literal["all", "blocking-only"]
-COMMENT_POLICIES: tuple[CommentPolicy, ...] = get_args(CommentPolicy)  # ADR 0088 decision 5: "blocking-only" opts a repo in
+# ADR 0088 decision 5: "blocking-only" opts a repo in
+COMMENT_POLICIES: tuple[CommentPolicy, ...] = get_args(CommentPolicy)
 RUN_JOB = {"workflow", "job", "event"}
 TAGS = {"fixed", "wrong", "intentional", "moot", "deferred"}
 TAG = re.compile(r"^\[[a-z-]{1,20}\]$")
@@ -218,6 +219,7 @@ def _review(obj: object) -> ReviewConfig:
     policy = obj.get("comment_policy", "all")
     if not isinstance(policy, str) or policy not in COMMENT_POLICIES:
         raise InstanceFileError('review.comment_policy must be "all" or "blocking-only"')
+    policy = cast(CommentPolicy, policy)  # the check above admits only CommentPolicy's values
     return ReviewConfig(run_ref, event, facts, login, label, MappingProxyType(dict(tags)),
                         _bound(obj.get("review_minutes"), "review.review_minutes", 60, 24 * 60),
                         _bound(obj.get("watch_hours"), "review.watch_hours", 24, 24 * 14), policy)

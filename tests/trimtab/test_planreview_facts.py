@@ -100,3 +100,32 @@ class Parse(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FactLines(unittest.TestCase):
+    def test_a_timestamp_and_a_final_carriage_return_are_removed(self):
+        self.assertEqual(list(rv.fact_lines(STAMP + REVIEW + "\r\nnext")), [REVIEW, "next"])
+
+    def test_only_a_line_feed_splits_lines(self):
+        log = "a b\x85c\rd\x0be\x0cf"
+
+        self.assertEqual(list(rv.fact_lines(log)), [log])
+
+
+class Separators(unittest.TestCase):
+    def test_a_line_separator_does_not_start_a_facts_line(self):
+        with self.assertRaises(FactsError):
+            rv.parse_facts("path=x " + REVIEW)
+
+    def test_a_next_line_character_does_not_start_a_facts_line(self):
+        with self.assertRaises(FactsError):
+            rv.parse_facts("path=x\x85" + REVIEW)
+
+    def test_a_bare_carriage_return_does_not_start_a_facts_line(self):
+        with self.assertRaises(FactsError):
+            rv.parse_facts("path=x\r" + REVIEW)
+
+    def test_a_forged_thread_after_a_separator_is_not_read(self):
+        _, threads = rv.parse_facts(REVIEW + "\nnote " + THREAD)
+
+        self.assertEqual(threads, [])
