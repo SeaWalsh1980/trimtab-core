@@ -29,9 +29,7 @@ module, four at a time, with a bound per module and on the loader. Its
 cross-check requires the sum of `Ran N` to equal the loader's
 `countTestCases()`, so a module that stops early or is never started cannot
 pass. It rejected pytest-xdist and GNU parallel on ENG-3. This record brings the
-same approach to the local command. It was first written without citing 0054,
-and without 0054's count check, which a review of PR 210 found. Both are
-corrected here.
+same approach, and the same count check, to the local command.
 
 A trial ran every module as its own process, 8 at a time: all 79 passed, with
 79.1 s wall time while other work shared the machine, and 69.1 s in the
@@ -44,35 +42,44 @@ Add `tests/trimtab/parallel_suite.py`, standard library only. It runs each
 `tests/trimtab/test_*.py` as
 `python3 -m unittest discover -s tests/trimtab -p <module>`, at most `--jobs`
 at once (default: the core count), each killed after `--timeout` seconds
-(default 900). The run fails when any module fails, errors, times out, prints
-no result line or runs no tests, and when no module is found. It also fails
-unless the tests that ran add up to the loader's own count under
-`tests/trimtab`, ADR 0054's cross-check: the count runs beside the modules,
-bounded at 300 s as CI bounds it, and a count that cannot be read fails the run.
-The loader uses unittest's default pattern (`test*.py`, as the serial command
-and CI do), so a module it finds that the runner's `test_*.py` would skip also
-fails the run. It prints every failed module's full output, the five slowest
-modules, a total line naming both counts, and unittest's own verdict line
-(`OK (skipped=4)`).
+(default 900). The run fails when any module fails, errors, times out, cannot
+start, prints no result line, runs no tests, or has no test seen to pass (every
+test it ran was skipped), and when no module is found. It also fails unless the
+tests that ran add up exactly to the loader's own count under `tests/trimtab`,
+ADR 0054's cross-check: the count runs in the same pool as the modules, as one
+of the `--jobs`, bounded at 300 s as CI bounds it, and a count that cannot be
+read fails the run. The loader uses unittest's default pattern (`test*.py`, as
+the serial command and CI do), so a module it finds that the runner's
+`test_*.py` would skip also fails the run. It prints every failed module's
+output with the reason, the five slowest modules, and a total line naming both
+counts. On success the last line is unittest's own (`OK (skipped=4)`); on
+failure it is the runner's (`FAILED (...)`, naming the modules and the count).
 
 The README names it as the way to run the unit suite. The serial
-`unittest discover` command stays beside it, giving the same result, for a
-single traceback stream or a debugger. The runner's verdict logic is pure and
-covered by `tests/trimtab/test_parallel_suite.py`. The pool around it is
-covered by running the suite itself.
+`unittest discover` command stays beside it, running the same tests, for a
+single traceback stream or a debugger. Its verdict is the same except in one
+case: a module with no test seen to pass fails here, and passes there and in
+CI's step. The runner's verdict logic, the count and the module runner are
+covered by `tests/trimtab/test_parallel_suite.py` with in-memory fakes. The
+real pool around them is covered by running the suite itself.
 
-CI is unchanged. Its workflow is a security control (doctrine Security §7),
-and moving CI onto the runner needs its own authorisation and its own PR.
+CI is unchanged, and stays on its own step (see the first rejected option): its
+workflow is a security control (doctrine Security §7), and the unit gate belongs
+in it.
 
 ## Options considered
 
-- **Reuse CI's unit step for the local command** (move ADR 0054's
-  `xargs -P4` pipeline into a script that both call). Rejected. CI's step is in
-  `.github/workflows/ci.yml`, a security control (SEC-7). Sharing a script
-  would make a file under `tests/` part of how CI runs, so a PR could change
-  CI's step by editing that file, outside the control's review. The local
-  runner takes 0054's guarantees instead: a bound per module, a bound on the
-  loader, and the count check. CI keeps its own step.
+- **Reuse CI's unit step for the local command, or move CI onto this runner**
+  (one script under `tests/` that both call). Rejected, for the reason ADR 0054
+  already gave when it rejected "Move the unit-test driver into a script under
+  `tests/`": it moves the count check out of the guarded workflow file. The
+  bounds and the count check are the unit gate. In `ci.yml` they are a security
+  control (SEC-7), so changing them takes that control's authorisation and a PR
+  of its own; in a file under `tests/`, any PR could change them alongside the
+  tests they judge. The local runner takes 0054's guarantees instead (a bound
+  per module, a bound on the loader, the count check), and CI keeps its own
+  step. The cost accepted is two implementations of one gate, which can drift;
+  the all-skipped rule above is the one difference today.
 - **pytest with pytest-xdist.** Rejected. It adds two third-party packages
   and their dependency trees to a repository that is standard library only
   (doctrine ENG-3). pytest's collection and fixture rules also differ enough
@@ -104,6 +111,15 @@ and moving CI onto the runner needs its own authorisation and its own PR.
   fixed path, a port, a file under `$HOME`) could pass serially and fail or
   flake under the runner. The serial command is kept to tell the two apart.
   The fix belongs in that module.
+- **Accepted difference.** A module with no test seen to pass fails under the
+  runner but passes the serial command and CI's step. The runner's verdict is
+  the stricter: such a module tested nothing.
+- The count check, trialled after the PR 210 review (2026-12-02, reverted): a
+  temporary `tests/trimtab/testx_probe.py`, which the loader's `test*.py` finds
+  and the runner's `test_*.py` skips, failed the run with
+  `FAILED (ran 4956 of the loader's 4957 tests)`. Removed, the run passed with
+  the counts equal. The count alone took 0.26–0.28 s over three runs, so as one
+  of the `--jobs` it costs well under a second of one worker.
 - The shell suites are unchanged: `guard-tests.sh` (207.5 s) is now the
   largest single item in a full pass.
 
@@ -133,15 +149,29 @@ guard runs its Python adapter. The 368 cases sit together in lines
 (default: the core count; `1` runs them one by one). Each job writes its one
 PASS/FAIL line to its own numbered file. `tg_flush` waits for every job,
 prints the lines in call order and counts the FAILs, so the output and the
-verdict are those of a serial run. A job that printed nothing counts as a
-failure. It is flushed before the timed `gg_long` cases, which must not share
-the machine with `tg` jobs, and after the last `tg`.
+verdict are those of a serial run. It is flushed before the timed `gg_long`
+cases, which must not share the machine with `tg` jobs, and after the last
+`tg`.
+
+A case passes only on exactly one whole line, ending in a newline, that starts
+`PASS  `. Everything else fails it, and adds one to the failure count however
+many ways it failed: no line (a job that printed nothing, or never wrote its
+file), a line cut off before its newline (a job killed mid-write), a line in
+neither of `t`'s shapes, or more than one line. Before the verdict,
+`tg_all_counted` fails the run if any `tg` case was started but never flushed
+(one placed after the last `tg_flush` would otherwise run unread). Both are
+checked by a self-test that runs before any case: one synthetic result file of
+each shape, against the exact output and failure count expected (amended after
+the PR 210 review, 2026-12-02). The self-test lives in `guard-tests.sh` itself,
+not in a sourced helper: CI runs the base branch's copy of this script against a
+PR's tree, and a sourced file would come from the PR.
 
 This is sound because the cases are independent. guard-github writes no file
 (the hook and `trimtab/adapters/guard_github.py` only read). The fixture under
-`$GG` is only read. Each argument is expanded in the parent shell before its
-job starts. A subshell does not run the parent's `EXIT` trap (checked on bash
-5.2.37), so no job removes `$CPTMP`.
+`$GG` is only read while `tg` jobs run (`gg_long` writes `long.json` after a
+flush). `tg`'s own arguments are expanded in the parent shell; its payload is
+built inside the job, from those values. A subshell does not run the parent's
+`EXIT` trap (checked on bash 5.2.37), so no job removes `$CPTMP`.
 
 ### Options considered
 
@@ -170,7 +200,15 @@ job starts. A subshell does not run the parent's `EXIT` trap (checked on bash
   temporary directory names are normalised.
 - Trials on copies of the script, reverted: changing one `tg` expectation
   from 2 to 0 fails the run and names the case. Sending one job's output to
-  `/dev/null` fails the run with `tg case 5 printed no result`.
+  `/dev/null` fails the run with `tg case 5 printed no result`. (Note,
+  2026-12-02: that message is now `tg case 5 printed 0 lines, not one result`.)
+- Trials of the whole-line rule and the counted check, on copies, reverted
+  (2026-12-02): a case cut off as `PASS  gua` with no newline, and a case
+  printing `garbage`, each fail by name (before the rule, the cut-off case
+  printed and counted nothing). One `tg` added after the last flush fails the run
+  as `1 tg case(s) after the last tg_flush were never counted`. The self-test
+  fails when `tg_flush` accepts a cut-off line, when `tg_all_counted` always
+  passes, and when a bad case counts once per line instead of once.
 - A trial under `bash -x` failed one pr-monitor case that checks no output
   names a URL: the trace lines themselves name it. Profile with xtrace only
   for timing, never for a verdict.
@@ -307,6 +345,14 @@ same exit code, stdout and stderr in process and as a process.
   the working directory, the return code, the checkout check, `sys.argv`,
   `SystemExit`) fails `test_cli_fixture.py`. Making `main` return 0 instead of
   2 on an instance error fails three tests in `test_roots` through the helper.
+- Added after the PR 210 review (2026-12-02): every real-process check had
+  exited through argparse's `SystemExit`, so dropping `sys.exit` from
+  `trimtab/__main__.py` passed every test. A real-process test now takes a
+  plain `return 2` from `main` (`instance --root` with no instance); with that
+  break planted it fails `(2, 0) != (2, 2)`, and nothing else does (reverted).
+  The comparison pins `COLUMNS=80` on both sides, since argparse wraps help to
+  the terminal in process and to 80 in a child; it failed at 160 columns
+  before, and a test now checks the pin takes effect at 40 and 120.
 - **Accepted risk.** In-process calls share module state. No `trimtab`
   module reads the environment, home directory or working directory at import,
   and none installs a signal handler on a CLI path (only hook adapters do). A

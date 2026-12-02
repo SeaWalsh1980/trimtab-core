@@ -157,11 +157,14 @@ env -u TRIMTAB_INSTANCE python3 tests/trimtab/parallel_suite.py
 ```
 
 This runs each `tests/trimtab/test_*.py` module in its own process, one per
-core (`--jobs N` to change that), and prints every failed module's output
+core (`--jobs N` to change that), checks that the tests that ran add up to
+unittest's own count, and prints every failed module's output with the reason
 (ADR 0087, `docs/adr/0087-unit-suite-runs-one-process-per-module.md`).
-The serial command below runs the same tests in one process. It is slower but
-gives the same result, and is the one to use when you need a single
-traceback stream or a debugger:
+The serial command below runs the same tests in one process. It is slower, and
+is the one to use when you need a single traceback stream or a debugger. Its
+verdict is the same except that the runner also fails a module in which no test
+was seen to pass (every test it ran was skipped), which the serial command
+passes:
 
 ```bash
 env -u TRIMTAB_INSTANCE python3 -m unittest discover -s tests/trimtab -q

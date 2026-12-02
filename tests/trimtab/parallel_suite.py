@@ -14,12 +14,18 @@ module is found. Every failed module's output is printed, with the reason.
 The tests that ran must also add up to what unittest's own loader finds under
 tests/trimtab (its default pattern, as the serial command and CI use), the
 cross-check CI's unit step makes (ADR 0054). A module that stops early, or one
-this runner never started, leaves the sum short and fails the run; so does a
-loader count that cannot be read. The count runs beside the modules, bounded on
-its own, since it imports every module again.
+this runner never started, leaves the sum short and fails the run; so does any
+other mismatch, and a loader count that cannot be read. The count runs in the
+same pool as the modules, as one of the --jobs, bounded on its own, since it
+imports every module again.
 
-Exit codes: 0 every module passed; 1 a module failed; 2 no modules, or bad
-arguments. Standard library only.
+A module or count that cannot even start (an OSError, undecodable output) is
+reported as that module's or the count's failure, so every other result still
+prints.
+
+Exit codes: 0 every module passed and the count matched; 1 a module failed, or
+the count did not match or could not be read; 2 no modules, or bad arguments.
+Standard library only.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 SUITE = Path(__file__).resolve().parent
@@ -51,7 +57,7 @@ class ModuleResult:
     skipped: int
     ok: bool
     output: str
-    reason: str = ""  # why it failed, when its own output does not say (it may say OK)
+    reason: str = ""  # why it failed, set on every failure; empty when it passed. Its output may still say OK.
 
 
 @dataclass(frozen=True)
@@ -84,7 +90,9 @@ def parse(name: str, output: str, returncode: int) -> ModuleResult:
     elif ran == 0:
         reason = "ran no tests"
     elif skipped >= ran:
-        reason = f"every test skipped ({skipped} of {ran})"
+        # Not "every test skipped": a SkipTest in setUpClass or setUpModule counts as one skip but
+        # not as a test run, so skips can reach "Ran N" while a test passed. Say what was seen.
+        reason = f"no test was seen to pass ({skipped} skipped, {ran} ran)"
     else:
         reason = ""
     return ModuleResult(name=name, ran=ran, skipped=skipped, ok=not reason, output=output, reason=reason)
@@ -107,29 +115,42 @@ def summarise(results, expected: int | None) -> Summary:
                    failed=failed, expected=expected)
 
 
-def loader_count(env: dict[str, str]) -> tuple[int | None, str]:
-    """How many tests unittest's loader finds under the suite, and its output for a failure report."""
+def loader_count(env: dict[str, str], run=subprocess.run) -> tuple[int | None, str]:
+    """How many tests unittest's loader finds under the suite, and its output for a failure report.
+    None when it times out, exits non-zero, prints anything but one number, or cannot start."""
     try:
-        done = subprocess.run([sys.executable, "-c", COUNT_SCRIPT, str(SUITE)], cwd=REPO, env=env,
-                              capture_output=True, text=True, timeout=COUNT_TIMEOUT)
+        done = run([sys.executable, "-c", COUNT_SCRIPT, str(SUITE)], cwd=REPO, env=env,
+                   capture_output=True, text=True, timeout=COUNT_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None, f"the loader's count did not finish in {COUNT_TIMEOUT}s"
+    except (OSError, UnicodeDecodeError) as exc:  # handled: reported as an unreadable count, which fails the run
+        return None, f"the loader's count could not run: {exc!r}"
     return parse_count(done.stdout, done.returncode), done.stdout + done.stderr
 
 
-def run_module(name: str, timeout: float, env: dict[str, str]) -> tuple[ModuleResult, float]:
+def _text(stream) -> str:
+    return stream.decode(errors="replace") if isinstance(stream, bytes) else (stream or "")
+
+
+def run_module(name: str, timeout: float, env: dict[str, str], run=subprocess.run) -> tuple[ModuleResult, float]:
+    """Run one module in its own process. A timeout, or a module that cannot start, is that module's failure."""
     started = time.monotonic()
     try:
-        done = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", str(SUITE), "-p", name],
-                              cwd=REPO, env=env, capture_output=True, text=True, timeout=timeout)
-        output, code = done.stdout + done.stderr, done.returncode
+        done = run([sys.executable, "-m", "unittest", "discover", "-s", str(SUITE), "-p", name],
+                   cwd=REPO, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        partial = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        output, code = f"{partial}\nTIMED OUT after {timeout:.0f}s\n", -1
-    return parse(name, output, code), time.monotonic() - started
+        output = f"{_text(exc.stdout)}{_text(exc.stderr)}\nTIMED OUT after {timeout:.0f}s\n"
+        failed = replace(parse(name, output, -1), reason=f"timed out after {timeout:.0f}s")
+        return failed, time.monotonic() - started
+    except (OSError, UnicodeDecodeError) as exc:  # handled: reported as this module's failure
+        failed = replace(parse(name, "", -1), reason=f"could not run: {exc!r}")
+        return failed, time.monotonic() - started
+    return parse(name, done.stdout + done.stderr, done.returncode), time.monotonic() - started
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, run=run_module, count=loader_count, listdir=os.listdir) -> int:
+    """The command. `run`, `count` and `listdir` are the module runner, the loader count and the
+    directory listing, passed in so a test can drive the verdict without starting a process."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="modules at once (default: cores)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds per module")
@@ -137,7 +158,7 @@ def main(argv=None) -> int:
     if args.jobs < 1 or args.timeout <= 0:
         parser.error("--jobs must be at least 1 and --timeout positive")
 
-    modules = select(os.listdir(SUITE))
+    modules = select(listdir(SUITE))
     if not modules:
         print(f"no test modules found in {SUITE}", file=sys.stderr)
         return 2
@@ -145,8 +166,8 @@ def main(argv=None) -> int:
     env = {k: v for k, v in os.environ.items() if k != "TRIMTAB_INSTANCE"}
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        counting = pool.submit(loader_count, env)
-        timed = list(pool.map(lambda m: run_module(m, args.timeout, env), modules))
+        counting = pool.submit(count, env)
+        timed = list(pool.map(lambda m: run(m, args.timeout, env), modules))
         expected, count_output = counting.result()
     wall = time.monotonic() - started
 

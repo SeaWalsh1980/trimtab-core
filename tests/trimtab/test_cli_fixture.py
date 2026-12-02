@@ -206,6 +206,20 @@ class RealEntryPoint(unittest.TestCase):
 
         self.assertEqual((returned, done.returncode, done.stdout), (2, 2, ""), done.stderr)
 
+    def test_the_width_pin_reaches_both_sides(self):
+        # real_env's COLUMNS only helps if both sides read it. CI has no terminal, so the parity test
+        # below passes there either way: here two widths must wrap differently, and alike on each side.
+        seen = {}
+        for columns in ("40", "120"):
+            env = {**real_env(), "COLUMNS": columns}
+            real = subprocess.run([ARGV0, "instance", "--help"], capture_output=True, text=True, env=env,
+                                  timeout=60)
+            stand_in = cli_fixture.run([ARGV0, "instance", "--help"], capture_output=True, text=True, env=env)
+            seen[columns] = (stand_in.stdout, real.stdout)
+
+        self.assertEqual((seen["40"][0] == seen["40"][1], seen["120"][0] == seen["120"][1],
+                          seen["40"][1] != seen["120"][1]), (True, True, True))
+
     def test_the_stand_in_answers_as_the_real_process_does(self):
         for args in (["--help"], ["no-such-command"], ["instance", "--help"], ["ids", "--bogus"]):
             with self.subTest(args=args):
