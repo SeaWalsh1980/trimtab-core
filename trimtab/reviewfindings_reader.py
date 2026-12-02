@@ -1,41 +1,49 @@
 """`trimtab review-findings`: the I/O around `trimtab.reviewfindings` (ADR 0088, piece 1).
 
-Reads the summary comment from a file and each anchored line from the checked-out reviewed head, and prints
-one `TRIMTAB-FINDING v1` line per finding. All parsing is in `reviewfindings`; this module only reads.
-Standard library only (ENG-3).
+Reads the summary comment from a file and each anchored line from the reviewed commit, through git, and
+prints one `TRIMTAB-FINDING v1` line per finding. All parsing is in `reviewfindings`; this module reads the
+inputs, checks the command line and prints. Standard library only (ENG-3).
 """
 
 from __future__ import annotations
 
 import argparse
 import pathlib
+import re
 import sys
 from collections.abc import Callable
 
 from trimtab import reviewfindings
+from trimtab.enforcement.tools import Git, ToolError
 from trimtab.planrows import FactsError
 
+SHA = re.compile(r"[0-9a-f]{40}")
+MAX_FILE_BYTES = 4 * 1024 * 1024  # a source file a review anchors to; anything larger fails rather than loads whole
 
-def checkout_reader(root: pathlib.Path) -> Callable[[str, int], str | None]:
-    """Lines of the checkout under `root`, each file read once per run and decoded as E8 reads the commit
-    (`planfacts.line_text`: UTF-8 with replacement, a final newline ending the last line), so the keys match.
 
-    A path that resolves outside `root`, through a symlink for one, or that is a symlink loop, fails the read."""
-    base = root.resolve()
+def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int], str | None]:
+    """Lines of the files at commit `head` in `repo`, read through git as E8 reads them (`planfacts.line_text`:
+    the blob at `<commit>:<path>`, UTF-8 with replacement, a final newline ending the last line), so the keys
+    match. Each file is read once per run.
+
+    Only a path the commit holds as a blob reads: an untracked file, `.git/`, or a directory reads as absent,
+    and a symlink reads as its link text, as E8 and GitHub see it. A blob over `MAX_FILE_BYTES` fails the
+    read. A git failure fails the read as a `ToolError`; `git` refuses a shallow clone."""
     files: dict[str, list[str] | None] = {}
 
     def lines_of(path: str) -> list[str] | None:
         if path not in files:
-            try:
-                target = (base / path).resolve()
-            except RuntimeError:  # a symlink loop, before Python 3.13
-                raise FactsError(f"{path} is a symlink loop") from None
-            if not target.is_relative_to(base):
-                raise FactsError(f"{path} resolves outside the reviewed checkout")
-            if not target.is_file():
+            entries = [e for e in git(repo, "ls-tree", "-l", "-z", "--full-tree", head, "--", path).split("\0") if e]
+            if len(entries) > 1:
+                raise FactsError(f"{path} names more than one entry at the reviewed commit")
+            meta, _, name = entries[0].partition("\t") if entries else ("", "", "")
+            fields = meta.split()
+            if not entries or name != path or len(fields) != 4 or fields[1] != "blob":
                 files[path] = None
             else:
-                text = target.read_bytes().decode("utf-8", "replace")
+                if int(fields[3]) > MAX_FILE_BYTES:
+                    raise FactsError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+                text = git.bytes(repo, "cat-file", "blob", fields[2]).decode("utf-8", "replace")
                 files[path] = text.removesuffix("\n").split("\n") if text else []
         return files[path]
 
@@ -51,15 +59,20 @@ def main(argv: list[str]) -> int:
                                      description="print a TRIMTAB-FINDING v1 line per MEDIUM/LOW finding (ADR 0088)")
     parser.add_argument("--run", required=True, help="the review run's id")
     parser.add_argument("--body", required=True, type=pathlib.Path, help="a file holding the summary comment")
-    parser.add_argument("--root", required=True, type=pathlib.Path, help="the checked-out reviewed head")
+    parser.add_argument("--root", required=True, type=pathlib.Path, help="a clone holding the reviewed commit")
+    parser.add_argument("--head", required=True, help="the reviewed commit's full SHA")
     args = parser.parse_args(argv)
+    # Neither error below can name the run: the first has no valid one, and the second may not.
     if not reviewfindings.RUN.fullmatch(args.run):
         print("error: --run must be a run id", file=sys.stderr)
         return 2
+    if not SHA.fullmatch(args.head):
+        print("error: --head must be a full commit SHA", file=sys.stderr)
+        return 2
     try:
         body = args.body.read_text(encoding="utf-8", errors="strict")
-        found = reviewfindings.findings(args.run, body, checkout_reader(args.root))
-    except (FactsError, OSError, UnicodeDecodeError) as err:
+        found = reviewfindings.findings(args.run, body, commit_reader(Git(), args.root, args.head))
+    except (FactsError, ToolError, OSError, UnicodeDecodeError) as err:
         print(f"error: run {args.run}: {err}", file=sys.stderr)
         return 2
     for f in found:

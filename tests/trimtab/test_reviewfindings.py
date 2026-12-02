@@ -90,6 +90,19 @@ class Block(unittest.TestCase):
 
         self.assertEqual(len(found), 1)
 
+    def test_two_categories_on_one_line_are_two_findings_at_their_own_severities(self):
+        found = reviewfindings.findings(RUN, summary(LOW_ROW, row(severity="medium", category="dead-code")), read_line)
+
+        self.assertEqual([(f.category, f.severity) for f in found], [("naming", "low"), ("dead-code", "medium")])
+
+    def test_a_run_that_is_not_a_number_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.findings("abc", summary(LOW_ROW), read_line)
+
+    def test_a_run_with_a_leading_zero_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.findings("0123", summary(LOW_ROW), read_line)
+
     def test_one_anchor_listed_at_two_severities_fails(self):
         with self.assertRaisesRegex(FactsError, "severit"):
             reviewfindings.findings(RUN, summary(LOW_ROW, row(severity="medium")), read_line)
@@ -158,6 +171,18 @@ class Rows(unittest.TestCase):
 
     def test_a_paragraph_separator_in_a_cell_fails(self):
         refuses(self, block(row(text="a\u2029b")))
+
+    def test_a_c1_control_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\x9b31mb")))
+
+    def test_a_right_to_left_override_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\u202eb")))
+
+    def test_a_directional_isolate_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\u2066b")))
+
+    def test_a_right_to_left_mark_in_a_cell_fails(self):
+        refuses(self, block(row(text="a\u200fb")))
 
     def test_a_category_that_is_not_a_slug_fails(self):
         refuses(self, block(row(category="Not A Slug")))
@@ -236,6 +261,22 @@ class Lines(unittest.TestCase):
     def test_a_non_canonical_path_fails(self):
         with self.assertRaises(FactsError):
             reviewfindings.parse_finding_lines(finding_line(path="./a.py"))
+
+    def test_an_absolute_path_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(path="/a.py"))
+
+    def test_a_trailing_slash_path_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(path="a/"))
+
+    def test_an_inner_dot_segment_path_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(path="a/./b.py"))
+
+    def test_a_run_with_a_leading_zero_on_a_line_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_finding_lines(finding_line(run="0123"))
 
     def test_a_doubled_slash_path_fails(self):
         with self.assertRaises(FactsError):

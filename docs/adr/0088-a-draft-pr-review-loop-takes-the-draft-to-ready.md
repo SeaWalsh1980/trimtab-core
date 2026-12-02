@@ -323,55 +323,75 @@ run and can refuse a summary whose per-pass finding counts disagree with the blo
 | A count row in the block, checked against its rows | The model writes both the count and the rows, so a cut-down block can carry a matching count. |
 | Refuse an empty block | A clean review would then always fail closed. |
 
-## Amendment 3: the reader as built (after the PR 213 review)
+## Amendment 3: the reader as built (after the PR 213 reviews)
 
 Status: proposed with the PR that adds it (PR 213). It adds to this record without rewriting it (ENG-7.3).
-PR 213 fixed items 2–6 and 8 of the PR 206 review's MEDIUM/LOW list, and issue 212. Task 2's spec below
-predates it; where they differ, this amendment wins.
+PR 213 fixed items 2–6 and 8 of the PR 206 review's MEDIUM/LOW list, issue 212, and the findings of its
+own two reviews. Task 2's spec below predates it; where they differ, this amendment wins.
 
 ### What changed in the contract
 
-- **`TRIMTAB-FINDING v1` is read as strictly as it is written.** A line fails the read unless `run` is
-  digits only, `line` is 1 to 9999999 with no leading zero, and `path` is in GitHub's form: no empty, `.`
-  or `..` segment, so no leading, trailing or doubled slash. Every line in one log must name the same run.
-  `finding_line` already wrote only that form, so no line it could print becomes unreadable, and nothing
-  reads these lines yet; the version stays v1.
+- **`TRIMTAB-FINDING v1` is read as strictly as it is written.** A line fails the read unless `run` is a
+  run id with no leading zero, `line` is 1 to 9999999 with no leading zero, and `path` is in GitHub's form:
+  no empty, `.` or `..` segment, so no leading, trailing or doubled slash. Every line in one log must name
+  the same run. `findings` refuses a run that is not a run id, so every line `finding_line` can write is a
+  line the reader accepts; nothing reads these lines yet, and the version stays v1.
 - **The block's paths follow the same rule.** A row whose path is not in GitHub's form fails the read
   rather than being rewritten, because a rewritten path would key differently from the same file's thread.
-- **An uppercase severity is refused as a case error,** with its own message.
-- **One anchor listed at two severities fails the read.** The dedupe of Amendment 1 kept the first row,
-  which dropped the other severity without a word.
+- **A wrong-case `medium` or `low` is refused as a case error,** with its own message. Any other severity,
+  in any case, gets the message that only medium and low belong in the block.
+- **The block refuses more control characters:** C0, DEL and C1, and the marks, separators and overrides
+  that reorder text (U+200E, U+200F, U+2028 to U+202E, U+2066 to U+2069). Piece 2 shows the finding text.
+- **The same finding listed at two severities fails the read.** The same finding is the same key on the
+  same line: same path, line and category. Two categories on one line stay two findings, each at its own
+  severity. The dedupe of Amendment 1 kept the first row, which dropped the other severity without a word.
 
   | Option | Why it lost |
   |---|---|
   | **Fail the read (chosen)** | — |
-  | Keep the first row | A MEDIUM listed after a LOW for the same line is lost silently (ENG-2). |
+  | Keep the first row | A MEDIUM listed after a LOW for the same finding is lost silently (ENG-2). |
   | Keep the higher severity | It picks between two model claims that disagree; the read cannot know which is right, and the block is read strictly everywhere else. |
-- **Errors name the run:** `error: run <id>: …`.
+- **Errors after the arguments are checked name the run:** `error: run <id>: …`. An invalid `--run` or
+  `--head`, and argparse's own usage errors, cannot.
+
+### The reader reads the commit, not the checkout
+
+The command takes `--head <sha>` and reads each anchored file as the blob at `<head>:<path>`, through the
+same hardened `Git` that E8 uses, as E8 reads it. Only a path the commit holds as a blob reads: an
+untracked file, anything under `.git/`, and a directory read as absent, and a symlink reads as its link
+text, as E8 and GitHub key it. A blob over 4 MiB fails the read (ENG-6.2).
+
+| Option | Why it lost |
+|---|---|
+| **Read the commit through git (chosen)** | — |
+| Read the checkout's working tree | Its keys differ from E8's for a symlink, and it reads untracked files, `.git/config` included, as present. |
+| Read the checkout, refusing `.git/` segments | Closes `.git/config` only; symlinks and untracked build output still differ from E8. |
+
+Consequence accepted: `Git` refuses a shallow clone, so the facts job (G1) must check out the reviewed
+commit with its history (`fetch-depth: 0`), not the default depth of one.
 
 ### Where the code lives
 
-The command and the checkout reading moved to `trimtab/reviewfindings_reader.py`, so
+The command and the commit reading are in `trimtab/reviewfindings_reader.py`, so
 `trimtab/reviewfindings.py` does no I/O, as `planfacts` does for `planreview` (Task 2 places both in one
-module). The two share `planreview.fact_lines`, the log-line scanner, and `planreview.PATH_CLASS`, so the
-facts readers cannot drift apart.
+module). The two readers share `planreview.fact_lines`, the log-line scanner, and the character class
+`planreview.PATH_CLASS`. Their other rules still differ: see the last known limit.
 
 ### E8 now agrees on the last line
 
 Issue 212 is fixed: `planfacts.line_text` treats a final newline as ending the last line, as
 `review-findings` does. Amendment 2's note that the two disagree on the line past the end no longer holds.
 
-### Known limits, deferred to piece 2
+### Known limits
 
-- **The reader reads the checkout, E8 reads the commit.** `review-findings` follows a symlink to its target
-  and sees files the commit does not hold; E8 reads the blob with `git show`. Their keys can differ for a
-  symlink, and an untracked file reads as present. Piece 2 builds the facts job that runs the command (G1),
-  so the fix — reading `<head>:<path>` through git, with a `--head` argument — belongs there.
 - **A finding's run is not checked against the review line's run,** and a log with no finding lines reads
-  as no findings. `ci-round` is the only reader; it gets the expected run when it is built.
+  as no findings. `trimtab ci-round` (piece 2) is the only reader; it passes the expected run when built.
 - **A path with a space or a non-ASCII letter fails the whole read.** `PATH_CLASS` is
   `[A-Za-z0-9._/@+-]+`, shared with E3's thread line. A repo that holds such paths cannot opt into
   `blocking-only` until the class is widened, which would change E3 as well.
+- **E3's thread line is looser than the finding line.** It accepts any run, a line with a leading zero and
+  a path with `.` or empty segments. Thread paths come from GitHub's API, which writes them in its own
+  form, so the two readers agree on every anchor GitHub can produce; tightening E3 is a change to ADR 0063.
 
 ## Build plan, piece 1: the review job's new output
 
