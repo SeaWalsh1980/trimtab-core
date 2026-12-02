@@ -86,6 +86,23 @@ class Block(unittest.TestCase):
 
         self.assertEqual(len(found), 1)
 
+    def test_the_same_text_on_two_lines_is_listed_twice(self):
+        files = {"a.py": ["pass", "pass"]}
+        rows = ("| low | a.py | 1 | dead-code | Dead. |", "| low | a.py | 2 | dead-code | Dead. |")
+
+        found = reviewfindings.findings(RUN, summary(*rows), lambda p, n: files[p][n - 1])
+
+        self.assertEqual([f.line for f in found], [1, 2])
+
+    def test_a_carriage_return_inside_a_cell_fails(self):
+        with self.assertRaises(FactsError):
+            reviewfindings.parse_block(block("| low | trimtab/x.py | 2 | naming | a\rTRIMTAB-FINDING v1 |"))
+
+    def test_control_characters_outside_the_block_are_allowed(self):
+        body = "## Review\n\tIndented\x1b[0m prose.\r\n\n" + block(LOW_ROW).replace("\n", "\r\n") + "\r\n"
+
+        self.assertEqual(len(reviewfindings.parse_block(body)), 1)
+
     def test_the_key_matches_thread_key(self):
         (found,) = reviewfindings.findings(RUN, summary(MEDIUM_ROW), read_line)
 
@@ -128,6 +145,49 @@ class Cli(unittest.TestCase):
             code, out, _ = self.run_cli(root, summary(MEDIUM_ROW))
 
         self.assertEqual((code, out.count("TRIMTAB-FINDING v1 ")), (0, 1))
+
+    def head_with(self, tmp: str, data: bytes) -> pathlib.Path:
+        root = pathlib.Path(tmp) / "head"
+        root.mkdir()
+        (root / "a.py").write_bytes(data)
+        return root
+
+    def test_the_line_after_a_final_newline_is_past_the_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.head_with(tmp, b"one\ntwo\n")
+
+            code, out, _ = self.run_cli(root, summary("| low | a.py | 3 | naming | Past the end. |"))
+
+        self.assertEqual((code, out), (2, ""))
+
+    def test_the_last_line_without_a_final_newline_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.head_with(tmp, b"one\ntwo")
+
+            code, out, _ = self.run_cli(root, summary("| low | a.py | 2 | naming | Last line. |"))
+
+        self.assertEqual((code, out), (0, reviewfindings.finding_line(
+            reviewfindings.Finding(RUN, "low", "a.py", 2, "naming", thread_key("a.py", "naming", "two"))) + "\n"))
+
+    def test_a_file_that_is_not_utf8_is_keyed_as_e8_reads_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.head_with(tmp, b"caf\xe9 = 1\n")
+
+            code, out, _ = self.run_cli(root, summary("| low | a.py | 1 | naming | Latin-1. |"))
+
+        self.assertEqual(code, 0)
+        self.assertIn(f"key={thread_key('a.py', 'naming', 'caf� = 1')}", out)
+
+    def test_each_file_is_read_once_per_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.head_with(tmp, b"one\ntwo\nthree\n")
+            read_line = reviewfindings._reader(root)
+
+            first = read_line("a.py", 1)
+            (root / "a.py").write_bytes(b"changed\n")
+            texts = [first, read_line("a.py", 3)]
+
+        self.assertEqual(texts, ["one", "three"])
 
     def test_the_cli_refuses_a_path_outside_the_root(self):
         with tempfile.TemporaryDirectory() as tmp:

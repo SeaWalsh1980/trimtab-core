@@ -69,9 +69,10 @@ def _row(raw: str) -> tuple[str, str, int, str]:
 
 
 def parse_block(body: str) -> list[tuple[str, str, int, str]]:
-    """The rows of the summary's one findings block, as (severity, path, line, category)."""
-    if CONTROL.search(body.replace("\n", "").replace("\r", "")):
-        raise FactsError("the summary holds a control character")
+    """The rows of the summary's one findings block, as (severity, path, line, category).
+
+    Only the block is held to the control-character rule: the rest of the summary is prose nobody parses.
+    A line may end in CRLF; a carriage return anywhere else in a block line fails the read."""
     lines = [line.removesuffix("\r") for line in body.split("\n")]
     opens = [i for i, line in enumerate(lines) if line == OPEN]
     if len(opens) != 1 or sum(line == CLOSE for line in lines) != 1:
@@ -82,20 +83,25 @@ def parse_block(body: str) -> list[tuple[str, str, int, str]]:
     except ValueError:
         raise FactsError("the findings block is not closed after it opens") from None
     inner = lines[start + 1:end]
+    if any(CONTROL.search(line) for line in inner):
+        raise FactsError("the findings block holds a control character")
     if tuple(inner[:2]) != HEADER:
         raise FactsError("the findings block does not open with its header rows")
     return [_row(raw) for raw in inner[2:]]
 
 
 def findings(run: str, body: str, read_line: Callable[[str, int], str | None]) -> list[Finding]:
-    """The block's findings, keyed at the head; a row whose anchor is not at the head fails the read."""
-    out: dict[str, Finding] = {}
+    """The block's findings, keyed at the head; a row whose anchor is not at the head fails the read.
+
+    A repeat is the same key on the same line. The key holds no line number, so the same text on two lines
+    is two findings (ADR 0088, Amendment 1)."""
+    out: dict[tuple[str, int], Finding] = {}
     for severity, path, line, category in parse_block(body):
         text = read_line(path, line)
         if text is None:
             raise FactsError(f"a finding names {path}:{line}, which is not at the reviewed head")
         key = thread_key(path, category, text)
-        out.setdefault(key, Finding(run, severity, path, line, category, key))
+        out.setdefault((key, line), Finding(run, severity, path, line, category, key))
     return list(out.values())
 
 
@@ -118,16 +124,27 @@ def parse_finding_lines(log: str) -> list[Finding]:
 
 
 def _reader(root: pathlib.Path) -> Callable[[str, int], str | None]:
+    """Lines of the checkout under `root`, each file read once per run and decoded as E8 reads the commit
+    (`planfacts.line_text`: UTF-8 with replacement), so the keys match E8's."""
     base = root.resolve()
+    files: dict[str, list[str] | None] = {}
+
+    def lines_of(path: str) -> list[str] | None:
+        if path not in files:
+            target = (base / path).resolve()
+            if not target.is_relative_to(base):
+                raise FactsError(f"{path} resolves outside the reviewed checkout")
+            if not target.is_file():
+                files[path] = None
+            else:
+                text = target.read_bytes().decode("utf-8", "replace")
+                # A final newline ends the last line; it does not start one more.
+                files[path] = text.removesuffix("\n").split("\n") if text else []
+        return files[path]
 
     def read_line(path: str, line: int) -> str | None:
-        target = (base / path).resolve()
-        if not target.is_relative_to(base):
-            raise FactsError(f"{path} resolves outside the reviewed checkout")
-        if not target.is_file():
-            return None
-        lines = target.read_text(encoding="utf-8", errors="strict").split("\n")
-        return lines[line - 1].removesuffix("\r") if line <= len(lines) else None
+        lines = lines_of(path)
+        return lines[line - 1] if lines is not None and 1 <= line <= len(lines) else None
 
     return read_line
 
