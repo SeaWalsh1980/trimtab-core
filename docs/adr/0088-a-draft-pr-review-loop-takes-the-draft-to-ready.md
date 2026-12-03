@@ -393,6 +393,58 @@ Issue 212 is fixed: `planfacts.line_text` treats a final newline as ending the l
   a path with `.` or empty segments. Thread paths come from GitHub's API, which writes them in its own
   form, so the two readers agree on every anchor GitHub can produce; tightening E3 is a change to ADR 0063.
 
+## Amendment 4: limits and one decision (after the PR 214 review)
+
+Status: proposed with the PR that adds it (PR 214). It adds to this record without rewriting it (ENG-7.3).
+Amendment 3 was accepted when PR 213 merged on 2026-12-02; its status line predates that merge.
+
+### Two categories on one line stay two findings
+
+Amendment 3 states the rule but records only the options for one finding listed twice. The operator
+decided on 2026-12-02, in an interactive session, that a line listed at two severities under two
+categories stays two findings.
+
+| Option | Why it lost |
+|---|---|
+| **Two findings, each at its own severity (chosen)** | — |
+| Fail the read when one line is listed at two severities, whatever the categories | It refuses a legitimate review that raises two different problems on one line. Each category has its own key and its own issue, so neither finding is lost; the case Amendment 3 refuses, one finding at two severities, still fails. |
+
+### The reader's limits
+
+All of these fail the read, and the command exits 2 with an error naming the run (ENG-6.2):
+
+| Limit | Value | Why this size |
+|---|---|---|
+| Rows in the findings block | 200 (`reviewfindings.MAX_ROWS`) | The block is model output. A review with more MEDIUM/LOW findings than this is not one to file as issues. |
+| The summary file | 1 MiB | GitHub holds a comment to 65,536 characters. |
+| One anchored file | 4 MiB | A source file a review anchors to. |
+| All anchored files in one run | 16 MiB | 200 rows could otherwise name 200 files of 4 MiB each. |
+
+The clone and the reviewed commit are checked before any row is read, so a shallow clone, a wrong
+`--root` or an unknown `--head` fails a run whose block has no rows too (ENG-2).
+
+| Option | Why it lost |
+|---|---|
+| **Fail the whole read at a limit (chosen)** | — |
+| No per-file limit, as E8's `planfacts.line_text` has none | The reader would load any blob whole; the bound is required (ENG-6.2). |
+| Treat a file over the limit as absent | An absent anchor fails the read anyway, with a message that hides the cause. |
+
+Consequence accepted: one MEDIUM or LOW row anchored on a file over 4 MiB, such as a large lockfile, fails
+the run, and the draft cannot go ready until the review stops anchoring there. E8 would have keyed it.
+
+### The block refuses more invisible characters
+
+Besides Amendment 3's list, the block refuses U+061C, U+200B to U+200D, U+2060 to U+2064 and U+FEFF: the
+Arabic letter mark, the zero-width characters, the word joiner, the invisible operators and the byte order
+mark. Each renders as nothing, so the shown text could differ from its bytes.
+
+### A correction to Amendment 3
+
+Amendment 3 says the reader reads "as E8 reads it" and that a directory reads as absent "as E8 and GitHub
+key it". E8 reads with `git show <commit>:<path>`, which prints a tree listing for a directory, so E8 reads
+a directory as present; the reader reads it as absent. GitHub cannot anchor a review comment on a
+directory, so the two never meet in practice. On every blob they agree, which a test now shows.
+
 ## Build plan, piece 1: the review job's new output
 
 > For agentic workers: use superpowers:subagent-driven-development or superpowers:executing-plans,
