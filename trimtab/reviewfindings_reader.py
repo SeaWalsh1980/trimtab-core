@@ -19,6 +19,8 @@ from trimtab.planrows import FactsError
 
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_FILE_BYTES = 4 * 1024 * 1024  # a source file a review anchors to; anything larger fails rather than loads whole
+MAX_READ_BYTES = 16 * 1024 * 1024  # all the files one run reads together (ENG-6.2): MAX_ROWS rows can name many files
+MAX_BODY_BYTES = 1024 * 1024  # the summary comment; GitHub holds a comment to 65,536 characters
 
 
 def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int], str | None]:
@@ -27,11 +29,27 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
     match. Each file is read once per run.
 
     Only a path the commit holds as a blob reads: an untracked file, `.git/`, or a directory reads as absent,
-    and a symlink reads as its link text, as E8 and GitHub see it. A blob over `MAX_FILE_BYTES` fails the
-    read. A git failure fails the read as a `ToolError`; `git` refuses a shallow clone."""
+    and a symlink reads as its link text. E8 differs in two ways: it reads a directory as present, which
+    GitHub cannot anchor a comment on, and it has no size limit (ADR 0088, Amendment 4). A blob over
+    `MAX_FILE_BYTES` fails the read, and so do files over `MAX_READ_BYTES` together. A git failure fails the
+    read as a `ToolError`, or as a `FactsError` naming the head when the head cannot be read.
+
+    The clone and the commit are checked here, before any row is read, so a shallow clone, a root outside
+    any git repository, or a head that is not a commit the clone holds fails even a run whose block has no rows
+    (ENG-2). Git searches upward from `repo`, so a root inside the clone, or another clone holding the same
+    commit, reads the same commit and passes."""
+    git.check(repo)  # a shallow clone, grafts or alternates, or a root outside any repository
+    try:
+        kind = git(repo, "cat-file", "-t", head).strip()
+    except ToolError as err:
+        raise FactsError(f"{head} is not a commit the clone holds ({err})") from err
+    if kind != "commit":
+        raise FactsError(f"{head} is not a commit the clone holds (it is a {kind})")
     files: dict[str, list[str] | None] = {}
+    read = 0
 
     def lines_of(path: str) -> list[str] | None:
+        nonlocal read
         if path not in files:
             entries = [e for e in git(repo, "ls-tree", "-l", "-z", "--full-tree", head, "--", path).split("\0") if e]
             if len(entries) > 1:
@@ -41,8 +59,12 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
             if not entries or name != path or len(fields) != 4 or fields[1] != "blob":
                 files[path] = None
             else:
-                if int(fields[3]) > MAX_FILE_BYTES:
+                size = int(fields[3])
+                if size > MAX_FILE_BYTES:
                     raise FactsError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+                read += size
+                if read > MAX_READ_BYTES:
+                    raise FactsError(f"the anchored files are larger than {MAX_READ_BYTES} bytes together")
                 text = git.bytes(repo, "cat-file", "blob", fields[2]).decode("utf-8", "replace")
                 files[path] = text.removesuffix("\n").split("\n") if text else []
         return files[path]
@@ -52,6 +74,21 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
         return lines[line - 1] if lines is not None and 1 <= line <= len(lines) else None
 
     return read_line
+
+
+def read_summary(path: pathlib.Path) -> str:
+    """The summary file as text: at most `MAX_BODY_BYTES`, strict UTF-8."""
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_BODY_BYTES + 1)
+    except OSError as err:
+        raise FactsError(f"the summary file cannot be read ({type(err).__name__})") from err
+    if len(raw) > MAX_BODY_BYTES:
+        raise FactsError(f"the summary is larger than {MAX_BODY_BYTES} bytes")
+    try:
+        return raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as err:
+        raise FactsError(f"the summary is not UTF-8 (byte {err.start})") from err
 
 
 def main(argv: list[str]) -> int:
@@ -70,9 +107,9 @@ def main(argv: list[str]) -> int:
         print("error: --head must be a full commit SHA", file=sys.stderr)
         return 2
     try:
-        body = args.body.read_text(encoding="utf-8", errors="strict")
-        found = reviewfindings.findings(args.run, body, commit_reader(Git(), args.root, args.head))
-    except (FactsError, ToolError, OSError, UnicodeDecodeError) as err:
+        read_line = commit_reader(Git(), args.root, args.head)
+        found = reviewfindings.findings(args.run, read_summary(args.body), read_line)
+    except (FactsError, ToolError, OSError) as err:
         print(f"error: run {args.run}: {err}", file=sys.stderr)
         return 2
     for f in found:

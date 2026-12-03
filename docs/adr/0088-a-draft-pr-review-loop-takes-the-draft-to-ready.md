@@ -393,6 +393,83 @@ Issue 212 is fixed: `planfacts.line_text` treats a final newline as ending the l
   a path with `.` or empty segments. Thread paths come from GitHub's API, which writes them in its own
   form, so the two readers agree on every anchor GitHub can produce; tightening E3 is a change to ADR 0063.
 
+## Amendment 4: limits and one decision (after the PR 214 review)
+
+Status: proposed with the PR that adds it (PR 214). It adds to this record without rewriting it (ENG-7.3).
+Amendment 3 was accepted when PR 213 merged on 2026-12-02; its status line predates that merge.
+
+### Two categories on one line stay two findings
+
+Amendment 3 states the rule but records only the options for one finding listed twice. The operator
+decided on 2026-12-02, in an interactive session, that a line listed at two severities under two
+categories stays two findings.
+
+| Option | Why it lost |
+|---|---|
+| **Two findings, each at its own severity (chosen)** | — |
+| Fail the read when one line is listed at two severities, whatever the categories | It refuses a legitimate review that raises two different problems on one line. Each category has its own key and its own issue, so neither finding is lost; the case Amendment 3 refuses, one finding at two severities, still fails. |
+
+Consequences accepted: one line can be filed as several issues, one per category. One problem that the
+model lists under a second category at another severity gets past Amendment 3's refusal, which compares
+severities within one category only, and is filed as two issues. Piece 2 cannot tell this apart from two
+real problems; whoever triages the issues closes the duplicate.
+
+### The reader's limits
+
+All of these fail the read, and the command exits 2 with an error naming the run (ENG-6.2):
+
+| Limit | Value | Why this size |
+|---|---|---|
+| Rows in the findings block | 200 (`reviewfindings.MAX_ROWS`) | The block is model output. A review with more MEDIUM/LOW findings than this is not one to file as issues. |
+| The summary file | 1 MiB | GitHub holds a comment to 65,536 characters, at most 256 KiB in UTF-8; 1 MiB leaves room for a file saved with other text around the comment, and still bounds the read. |
+| One anchored file | 4 MiB | A source file a review anchors to. |
+| All anchored files in one run | 16 MiB | 200 rows could otherwise name 200 files of 4 MiB each. Each file counts once, however many rows name it. |
+
+The clone and the reviewed commit are checked before any row is read, so a shallow clone, a `--root`
+outside any git repository, or a `--head` that is not a commit in it fails a run whose block has no rows
+too (ENG-2). Git searches upward from `--root`, so a directory inside the clone, or another clone that
+holds the same commit, passes: it reads the same commit, so the keys are the same.
+
+| Option | Why it lost |
+|---|---|
+| **Fail the whole read at a limit (chosen)** | — |
+| No per-file limit, as E8's `planfacts.line_text` has none | The reader would load any blob whole; the bound is required (ENG-6.2). |
+| Treat a file over the limit as absent | An absent anchor fails the read anyway, with a message that hides the cause. |
+
+Consequences accepted: one MEDIUM or LOW row anchored on a file over 4 MiB, such as a large lockfile, fails
+the run, and the draft cannot go ready until the review stops anchoring there. E8 would have keyed it.
+Rows anchored on more than four files near 4 MiB fail the same way.
+
+### The block holds printable ASCII only
+
+Amendment 3's list of control characters is replaced: every line of the block must be printable ASCII,
+U+0020 to U+007E, or the read fails and the error names the first other character by its code point. The
+severity, path, line and category cells were ASCII already, so only the finding's text is narrowed. Piece
+2 shows that text and files it as an issue, so nothing in it may differ from what a reader sees.
+
+The operator left this choice to the agent on 2026-12-03, after three reviews in a row found invisible
+characters the rule before it let through.
+
+| Option | Why it lost |
+|---|---|
+| **Printable ASCII only (chosen)** | — |
+| A hand-kept list of control and invisible ranges | Two reviews in a row found invisible characters it missed. |
+| Refuse by Unicode category (Cc, Cf, Zl, Zp) | Built in PR 214 and reverted in it. Variation selectors (Mn) can carry hidden bytes after an emoji, and other characters render as nothing outside those categories (U+034F, U+3164, U+2800). The categories come from the running Python's Unicode tables, so CI on 3.11 and a machine on 3.13 read some blocks differently (U+13439 is unassigned in one and a format character in the other). |
+| Those categories, plus the variation selectors and a fixed list of other invisible characters | More code, and it is a list that the next review can again find incomplete. |
+
+Consequences accepted: a finding's text cannot hold an accent, a non-English word, an emoji or a typographic
+quote or dash; any of them fails the run, and the draft cannot go ready until the review is rerun. When Task
+3 writes the review prompt, it must ask for finding text in plain ASCII.
+
+### A correction to Amendment 3
+
+Amendment 3 says the reader reads "as E8 reads it" and that a directory reads as absent "as E8 and GitHub
+key it". E8 reads with `git show <commit>:<path>`, which prints a tree listing for a directory, so E8 reads
+a directory as present; the reader reads it as absent. GitHub cannot anchor a review comment on a
+directory, so the two never meet in practice. The reader also fails a file over 4 MiB, which E8 keys. A
+test shows they agree on a plain file, a file without a final newline, a file holding only a newline, a
+file that is not UTF-8, and the line past the end.
+
 ## Build plan, piece 1: the review job's new output
 
 > For agentic workers: use superpowers:subagent-driven-development or superpowers:executing-plans,

@@ -121,6 +121,20 @@ class Block(unittest.TestCase):
         self.assertEqual(len(reviewfindings.parse_block(body)), 1)
 
 
+class Size(unittest.TestCase):
+    def test_a_block_of_the_maximum_rows_is_read(self):
+        rows = reviewfindings.parse_block(block(*[LOW_ROW] * reviewfindings.MAX_ROWS))
+
+        self.assertEqual(len(rows), reviewfindings.MAX_ROWS)
+
+    def test_a_block_over_the_maximum_rows_fails(self):
+        with self.assertRaisesRegex(FactsError, str(reviewfindings.MAX_ROWS)):
+            reviewfindings.parse_block(block(*[LOW_ROW] * (reviewfindings.MAX_ROWS + 1)))
+
+    def test_the_maximum_is_two_hundred(self):
+        self.assertEqual(reviewfindings.MAX_ROWS, 200)
+
+
 class Anchors(unittest.TestCase):
     def test_a_path_absent_at_the_head_fails(self):
         with self.assertRaises(FactsError):
@@ -183,6 +197,22 @@ class Rows(unittest.TestCase):
 
     def test_a_right_to_left_mark_in_a_cell_fails(self):
         refuses(self, block(row(text="a\u200fb")))
+
+    def test_every_character_outside_printable_ascii_fails(self):
+        for char in ("\x00", "\x09", "\x1f", "\x7f", "\x85", "\xa0", "\xad", "\xe9", "\u0600", "\u200b",
+                     "\u2028", "\u202e", "\u2800", "\u3164", "\ufe0f", "\ufeff", "\U00013439", "\U0001f469",
+                     "\U000e0020", "\U000e0100"):
+            with self.subTest(code=hex(ord(char))):
+                refuses(self, block(row(text=f"a{char}b")))
+
+    def test_the_ends_of_printable_ascii_are_read(self):
+        found = reviewfindings.parse_block(block(row(text="a b~c")))
+
+        self.assertEqual(len(found), 1)
+
+    def test_a_refused_character_is_named_by_its_code_point(self):
+        with self.assertRaisesRegex(FactsError, "U\\+2764"):
+            reviewfindings.parse_block(block(row(text="Keep \u2764\ufe0f here")))
 
     def test_a_category_that_is_not_a_slug_fails(self):
         refuses(self, block(row(category="Not A Slug")))
