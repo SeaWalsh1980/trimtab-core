@@ -18,6 +18,7 @@ Standard library only (ENG-3).
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -35,9 +36,9 @@ CATEGORY = re.compile(r"[a-z0-9-]+")
 LINE = re.compile(LINE_CLASS)
 RUN_CLASS = r"[1-9][0-9]*"  # a GitHub run id: a positive integer, written without a leading zero
 RUN = re.compile(RUN_CLASS)
-# C0, DEL, C1, the marks, separators and overrides that reorder text, and the invisible formatting characters
-# (Arabic letter mark, zero-width space, non-joiner and joiner, word joiner, invisible operators, BOM)
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+# Controls, format characters (the marks, overrides, zero-width and invisible ones), and the line and
+# paragraph separators: by Unicode category, so the list cannot fall behind the standard
+HIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
 _FINDING_LINE = re.compile(r"TRIMTAB-FINDING v1 run=(?P<run>" + RUN_CLASS + r") severity=(?P<severity>medium|low) "
                            r"path=(?P<path>" + PATH_CLASS + r") line=(?P<line>" + LINE_CLASS + r") "
                            r"category=(?P<category>[a-z0-9-]+) key=(?P<key>[0-9a-f]{64})")
@@ -53,6 +54,12 @@ class Finding:
     line: int
     category: str
     key: str
+
+
+def hidden(text: str) -> bool:
+    """Whether the text holds a character that controls the terminal or renders as something other than
+    its bytes. Unassigned code points are not refused: Python's Unicode tables differ between versions."""
+    return any(unicodedata.category(char) in HIDDEN for char in text)
 
 
 def path_ok(path: str) -> bool:
@@ -93,7 +100,7 @@ def parse_block(body: str) -> list[tuple[str, str, int, str]]:
     except ValueError:
         raise FactsError("the findings block is not closed after it opens") from None
     inner = lines[start + 1:end]
-    if any(CONTROL.search(line) for line in inner):
+    if any(hidden(line) for line in inner):
         raise FactsError("the findings block holds a control character")
     if tuple(inner[:2]) != HEADER:
         raise FactsError("the findings block does not open with its header rows")

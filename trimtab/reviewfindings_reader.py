@@ -29,11 +29,14 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
     match. Each file is read once per run.
 
     Only a path the commit holds as a blob reads: an untracked file, `.git/`, or a directory reads as absent,
-    and a symlink reads as its link text, as E8 and GitHub see it. A blob over `MAX_FILE_BYTES` fails the
+    and a symlink reads as its link text. On every blob this matches E8; E8 reads a directory as present, but
+    GitHub cannot anchor a comment there (ADR 0088, Amendment 4). A blob over `MAX_FILE_BYTES` fails the
     read, and so do files over `MAX_READ_BYTES` together. A git failure fails the read as a `ToolError`.
 
-    The clone and the commit are checked here, before any row is read, so a shallow clone, a wrong root or
-    an unknown head fails even a run whose block has no rows (ENG-2)."""
+    The clone and the commit are checked here, before any row is read, so a shallow clone, a root outside
+    any git repository, or a head that is not a commit in it fails even a run whose block has no rows
+    (ENG-2). Git searches upward from `repo`, so a root inside the clone, or another clone holding the same
+    commit, reads the same commit and passes."""
     if git(repo, "cat-file", "-t", head).strip() != "commit":  # Git.check runs first: it refuses a shallow clone
         raise FactsError(f"{head} is not a commit")
     files: dict[str, list[str] | None] = {}
@@ -67,6 +70,21 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
     return read_line
 
 
+def read_summary(path: pathlib.Path) -> str:
+    """The summary file as text: at most `MAX_BODY_BYTES`, strict UTF-8."""
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_BODY_BYTES + 1)
+    except OSError as err:
+        raise FactsError(f"the summary file cannot be read ({type(err).__name__})") from err
+    if len(raw) > MAX_BODY_BYTES:
+        raise FactsError(f"the summary is larger than {MAX_BODY_BYTES} bytes")
+    try:
+        return raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as err:
+        raise FactsError(f"the summary is not UTF-8 (byte {err.start})") from err
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="trimtab review-findings",
                                      description="print a TRIMTAB-FINDING v1 line per MEDIUM/LOW finding (ADR 0088)")
@@ -84,11 +102,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         read_line = commit_reader(Git(), args.root, args.head)
-        with args.body.open("rb") as fh:
-            raw = fh.read(MAX_BODY_BYTES + 1)
-        if len(raw) > MAX_BODY_BYTES:
-            raise FactsError(f"the summary is larger than {MAX_BODY_BYTES} bytes")
-        found = reviewfindings.findings(args.run, raw.decode("utf-8", errors="strict"), read_line)
+        found = reviewfindings.findings(args.run, read_summary(args.body), read_line)
     except (FactsError, ToolError, OSError, UnicodeDecodeError) as err:
         print(f"error: run {args.run}: {err}", file=sys.stderr)
         return 2

@@ -421,12 +421,14 @@ All of these fail the read, and the command exits 2 with an error naming the run
 | Limit | Value | Why this size |
 |---|---|---|
 | Rows in the findings block | 200 (`reviewfindings.MAX_ROWS`) | The block is model output. A review with more MEDIUM/LOW findings than this is not one to file as issues. |
-| The summary file | 1 MiB | GitHub holds a comment to 65,536 characters. |
+| The summary file | 1 MiB | GitHub holds a comment to 65,536 characters, at most 256 KiB in UTF-8; 1 MiB leaves room for a file saved with other text around the comment, and still bounds the read. |
 | One anchored file | 4 MiB | A source file a review anchors to. |
-| All anchored files in one run | 16 MiB | 200 rows could otherwise name 200 files of 4 MiB each. |
+| All anchored files in one run | 16 MiB | 200 rows could otherwise name 200 files of 4 MiB each. Each file counts once, however many rows name it. |
 
-The clone and the reviewed commit are checked before any row is read, so a shallow clone, a wrong
-`--root` or an unknown `--head` fails a run whose block has no rows too (ENG-2).
+The clone and the reviewed commit are checked before any row is read, so a shallow clone, a `--root`
+outside any git repository, or a `--head` that is not a commit in it fails a run whose block has no rows
+too (ENG-2). Git searches upward from `--root`, so a directory inside the clone, or another clone that
+holds the same commit, passes: it reads the same commit, so the keys are the same.
 
 | Option | Why it lost |
 |---|---|
@@ -434,21 +436,36 @@ The clone and the reviewed commit are checked before any row is read, so a shall
 | No per-file limit, as E8's `planfacts.line_text` has none | The reader would load any blob whole; the bound is required (ENG-6.2). |
 | Treat a file over the limit as absent | An absent anchor fails the read anyway, with a message that hides the cause. |
 
-Consequence accepted: one MEDIUM or LOW row anchored on a file over 4 MiB, such as a large lockfile, fails
+Consequences accepted: one MEDIUM or LOW row anchored on a file over 4 MiB, such as a large lockfile, fails
 the run, and the draft cannot go ready until the review stops anchoring there. E8 would have keyed it.
+Rows anchored on more than four files near 4 MiB fail the same way.
 
-### The block refuses more invisible characters
+### The block refuses hidden characters by category
 
-Besides Amendment 3's list, the block refuses U+061C, U+200B to U+200D, U+2060 to U+2064 and U+FEFF: the
-Arabic letter mark, the zero-width characters, the word joiner, the invisible operators and the byte order
-mark. Each renders as nothing, so the shown text could differ from its bytes.
+Amendment 3's list of control characters is replaced by Unicode categories: a block line fails the read if
+it holds any character in category Cc (controls), Cf (format characters: the marks, overrides, zero-width
+characters, invisible operators, the soft hyphen, the byte order mark and the tag characters), Zl or Zp
+(the line and paragraph separators). Each of these controls a terminal or renders as something other
+than its bytes, so the shown text could differ from what was read.
+
+| Option | Why it lost |
+|---|---|
+| **Refuse by category (chosen)** | — |
+| A hand-kept list of ranges | Two reviews in a row found invisible characters it missed. |
+| Also refuse unassigned code points (Cn) | Python's Unicode tables differ between versions, so CI on 3.11 and a machine on 3.13 could read one block differently. |
+| Also refuse variation selectors (Mn) | They render no glyph of their own; they choose how the character before them is drawn, so they cannot hide text, and refusing them refuses common emoji. |
+
+Consequence accepted: a finding whose text holds a joined emoji fails the run, because the zero-width
+joiner is a format character. When Task 3 writes the review prompt, it should ask for finding text
+without emoji.
 
 ### A correction to Amendment 3
 
 Amendment 3 says the reader reads "as E8 reads it" and that a directory reads as absent "as E8 and GitHub
 key it". E8 reads with `git show <commit>:<path>`, which prints a tree listing for a directory, so E8 reads
 a directory as present; the reader reads it as absent. GitHub cannot anchor a review comment on a
-directory, so the two never meet in practice. On every blob they agree, which a test now shows.
+directory, so the two never meet in practice. A test shows they agree on a plain file, a file without a
+final newline, a file holding only a newline, a file that is not UTF-8, and the line past the end.
 
 ## Build plan, piece 1: the review job's new output
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 import pathlib
@@ -28,17 +29,30 @@ def summary(*rows: str) -> str:
 
 
 class TreeGit:
-    """An in-memory stand-in for `Git` that answers the reads `commit_reader` makes, from a listing and blobs
-    the test sets, so it can show entries real git does not produce for one path."""
+    """An in-memory stand-in for `Git` that answers the reads `commit_reader` makes. Each path lists as one
+    blob of its own content's size, unless `sizes` names another; `listing` replaces every listing, to show
+    entries real git does not produce for one path; `kind` is what the head is."""
 
-    def __init__(self, listing: str, blobs: dict[str, bytes]):
-        self.listing, self.blobs = listing, blobs
+    def __init__(self, files: dict[str, bytes], *, sizes: dict[str, int] | None = None,
+                 listing: str | None = None, kind: str = "commit"):
+        self.files, self.sizes, self.listing, self.kind = files, sizes or {}, listing, kind
 
     def __call__(self, repo, *args: str) -> str:
-        return "commit\n" if args[:2] == ("cat-file", "-t") else self.listing
+        if args[:2] == ("cat-file", "-t"):
+            return self.kind + "\n"
+        if self.listing is not None:
+            return self.listing
+        path = args[-1]
+        if path not in self.files:
+            return ""
+        return entry(path, self.sizes.get(path, len(self.files[path])), oid=oid(path))
 
     def bytes(self, repo, *args: str) -> bytes:
-        return self.blobs[args[-1]]
+        return next(data for path, data in self.files.items() if oid(path) == args[-1])
+
+
+def oid(path: str) -> str:
+    return hashlib.sha1(path.encode()).hexdigest()
 
 
 def entry(path: str, size: int = 4, kind: str = "blob", oid: str = "b" * 40) -> str:
@@ -160,26 +174,26 @@ class Reading(Head):
         self.assertEqual(result, (0, expected("link.py", 1, "real.py"), ""))
 
     def test_each_file_is_read_once_per_run(self):
-        git_ = TreeGit(entry("a.py", 14), {"b" * 40: b"one\ntwo\nthree\n"})
+        git_ = TreeGit({"a.py": b"one\ntwo\nthree\n"})
         read_line = reviewfindings_reader.commit_reader(git_, self.repo, "a" * 40)
 
         first = read_line("a.py", 1)
-        git_.blobs["b" * 40] = b"changed\n"
+        git_.files["a.py"] = b"changed\n"
 
         self.assertEqual([first, read_line("a.py", 3)], ["one", "three"])
 
     def test_an_entry_named_other_than_the_path_reads_as_absent(self):
-        read_line = reviewfindings_reader.commit_reader(TreeGit(entry("b.py"), {}), self.repo, "a" * 40)
+        read_line = reviewfindings_reader.commit_reader(TreeGit({}, listing=entry("b.py")), self.repo, "a" * 40)
 
         self.assertIsNone(read_line("a.py", 1))
 
     def test_an_entry_out_of_shape_reads_as_absent(self):
-        read_line = reviewfindings_reader.commit_reader(TreeGit("100644 blob\ta.py\0", {}), self.repo, "a" * 40)
+        read_line = reviewfindings_reader.commit_reader(TreeGit({}, listing="100644 blob\ta.py\0"), self.repo, "a" * 40)
 
         self.assertIsNone(read_line("a.py", 1))
 
     def test_a_path_with_two_entries_fails(self):
-        read_line = reviewfindings_reader.commit_reader(TreeGit(entry("a.py") * 2, {}), self.repo, "a" * 40)
+        read_line = reviewfindings_reader.commit_reader(TreeGit({}, listing=entry("a.py") * 2), self.repo, "a" * 40)
 
         with self.assertRaises(reviewfindings_reader.FactsError):
             read_line("a.py", 1)
@@ -189,9 +203,10 @@ class Reading(Head):
         git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'c' * 40},sub")
         head = self.record("a.py")
 
-        code, out, _ = self.run_main(summary("| low | sub | 1 | naming | A submodule. |"), head)
+        code, out, err = self.run_main(summary("| low | sub | 1 | naming | A submodule. |"), head)
 
         self.assertEqual((code, out), (2, ""))
+        self.assertIn("sub:1, which is not at the reviewed head", err)
 
     def test_a_file_of_exactly_the_size_limit_is_read(self):
         head = self.commit_bytes("big.txt", b"x\n" * (reviewfindings_reader.MAX_FILE_BYTES // 2))
@@ -236,6 +251,7 @@ class Refusals(Head):
 
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith(f"error: run {RUN}: "))
+        self.assertIn("cat-file", err)
 
     def test_an_empty_block_in_a_shallow_clone_fails(self):
         self.commit_bytes("a.py", b"one\n")
@@ -249,26 +265,42 @@ class Refusals(Head):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("shallow", err)
 
-    def test_a_summary_over_the_size_limit_fails_naming_the_run(self):
+    def test_an_empty_block_at_a_root_outside_any_repository_fails(self):
         head = self.commit_bytes("a.py", b"one\n")
+        self.repo = self.tmp / "not-a-repo"
+        self.repo.mkdir()
 
-        code, out, err = self.run_main(summary() + "x" * reviewfindings_reader.MAX_BODY_BYTES, head)
+        code, out, err = self.run_main(summary(), head)
 
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith(f"error: run {RUN}: "))
 
-    def test_anchored_files_over_the_total_limit_fail(self):
-        size = reviewfindings_reader.MAX_FILE_BYTES
-        count = reviewfindings_reader.MAX_READ_BYTES // size + 1
-        for i in range(count):
-            (self.repo / f"f{i}.txt").write_bytes(b"x\n" * (size // 2))
-        head = self.record(*[f"f{i}.txt" for i in range(count)])
-        rows = [f"| low | f{i}.txt | 1 | naming | Big. |" for i in range(count)]
+    def test_a_head_that_names_a_tree_fails(self):
+        self.commit_bytes("a.py", b"one\n")
+        tree = git(self.repo, "rev-parse", "HEAD^{tree}")
 
-        code, out, err = self.run_main(summary(*rows), head)
+        code, out, err = self.run_main(summary(), tree)
 
         self.assertEqual((code, out), (2, ""))
-        self.assertIn("together", err)
+        self.assertIn(f"{tree} is not a commit", err)
+
+    def test_a_summary_of_exactly_the_size_limit_is_read(self):
+        head = self.commit_bytes("a.py", b"one\n")
+        body = summary()
+
+        result = self.run_main(body + "x" * (reviewfindings_reader.MAX_BODY_BYTES - len(body)), head)
+
+        self.assertEqual(result, (0, "", ""))
+
+    def test_a_summary_one_byte_over_the_size_limit_fails_naming_the_run(self):
+        head = self.commit_bytes("a.py", b"one\n")
+        body = summary()
+
+        code, out, err = self.run_main(body + "x" * (reviewfindings_reader.MAX_BODY_BYTES + 1 - len(body)), head)
+
+        self.assertEqual((code, out), (2, ""))
+        limit = reviewfindings_reader.MAX_BODY_BYTES
+        self.assertEqual(err, f"error: run {RUN}: the summary is larger than {limit} bytes\n")
 
     def test_an_unknown_head_fails(self):
         self.commit_bytes("a.py", b"one\n")
@@ -323,7 +355,7 @@ class Refusals(Head):
         code, out, err = self.run_main(b"\xff" + summary().encode(), head)
 
         self.assertEqual((code, out), (2, ""))
-        self.assertTrue(err.startswith(f"error: run {RUN}: "))
+        self.assertEqual(err, f"error: run {RUN}: the summary is not UTF-8 (byte 0)\n")
 
     def test_a_missing_body_file_fails_as_a_missing_file(self):
         head = self.commit_bytes("a.py", b"one\n")
@@ -333,7 +365,7 @@ class Refusals(Head):
                                                "--root", str(self.repo), "--head", head])
 
         self.assertEqual((code, out.getvalue()), (2, ""))
-        self.assertTrue(err.getvalue().startswith(f"error: run {RUN}: "))
+        self.assertEqual(err.getvalue(), f"error: run {RUN}: the summary file cannot be read (FileNotFoundError)\n")
 
     def test_a_malformed_block_fails(self):
         head = self.commit_bytes("a.py", b"one\n")
@@ -352,6 +384,38 @@ class Refusals(Head):
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith(f"error: run {RUN}: "))
         self.assertIn(str(reviewfindings.MAX_ROWS), err)
+
+
+class TotalLimit(unittest.TestCase):
+    """Four files at the per-file limit together make exactly the total limit."""
+
+    def reader(self, *sizes: int):
+        files = {f"f{i}.txt": b"x\n" for i in range(len(sizes))}
+        listed = {f"f{i}.txt": size for i, size in enumerate(sizes)}
+        return reviewfindings_reader.commit_reader(TreeGit(files, sizes=listed), pathlib.Path("."), "a" * 40)
+
+    def test_the_limits_fit_four_files_at_the_file_limit(self):
+        self.assertEqual(reviewfindings_reader.MAX_FILE_BYTES * 4, reviewfindings_reader.MAX_READ_BYTES)
+
+    def test_anchored_files_of_exactly_the_total_limit_are_read(self):
+        read_line = self.reader(*[reviewfindings_reader.MAX_FILE_BYTES] * 4)
+
+        self.assertEqual([read_line(f"f{i}.txt", 1) for i in range(4)], ["x"] * 4)
+
+    def test_anchored_files_one_byte_over_the_total_limit_fail(self):
+        read_line = self.reader(*[reviewfindings_reader.MAX_FILE_BYTES] * 4, 1)
+        for i in range(4):
+            read_line(f"f{i}.txt", 1)
+
+        with self.assertRaisesRegex(reviewfindings_reader.FactsError, "together"):
+            read_line("f4.txt", 1)
+
+    def test_a_file_read_again_is_not_counted_again(self):
+        read_line = self.reader(*[reviewfindings_reader.MAX_FILE_BYTES] * 4)
+        for i in range(4):
+            read_line(f"f{i}.txt", 1)
+
+        self.assertEqual(read_line("f0.txt", 1), "x")
 
 
 class Dispatch(Head):

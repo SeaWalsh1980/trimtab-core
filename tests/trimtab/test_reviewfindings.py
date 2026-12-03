@@ -198,16 +198,24 @@ class Rows(unittest.TestCase):
     def test_a_right_to_left_mark_in_a_cell_fails(self):
         refuses(self, block(row(text="a\u200fb")))
 
-    def test_every_edge_of_every_control_range_fails(self):
-        for char in ("\x00", "\x1f", "\x7f", "\x9f", "\u061c", "\u200b", "\u200f", "\u2028", "\u202e",
-                     "\u2060", "\u2064", "\u2066", "\u2069", "\ufeff"):
+    def test_every_hidden_category_fails(self):
+        for char in ("\x00", "\x1f", "\x7f", "\x9f", "\xad", "\u061c", "\u180e", "\u200b", "\u200f", "\u2028",
+                     "\u2029", "\u202e", "\u2060", "\u2064", "\u2066", "\u206f", "\ufeff", "\ufff9",
+                     "\U000e0001", "\U000e0020", "\U000e007f"):
             with self.subTest(code=hex(ord(char))):
                 refuses(self, block(row(text=f"a{char}b")))
 
-    def test_characters_just_outside_the_control_ranges_are_read(self):
-        for char in ("\xa0", "\u061b", "\u200a", "\u2027", "\u202f", "\u205f", "\u2065", "\u206a", "\ufefe"):
+    def test_visible_neighbours_of_hidden_characters_are_read(self):
+        for char in ("\xa0", "\xac", "\u061b", "\u061d", "\u200a", "\u2010", "\u2027", "\u202f", "\u205f",
+                     "\ufefe", "\uff00", "\ufffc", "\u00e9", "\u4e2d"):
             with self.subTest(code=hex(ord(char))):
                 self.assertEqual(len(reviewfindings.parse_block(block(row(text=f"a{char}b")))), 1)
+
+    def test_an_emoji_with_a_variation_selector_is_read(self):
+        self.assertEqual(len(reviewfindings.parse_block(block(row(text="Keep \u2764\ufe0f here")))), 1)
+
+    def test_a_joined_emoji_fails_because_the_joiner_is_hidden(self):
+        refuses(self, block(row(text="Rename the \U0001f469\u200d\U0001f4bb helper")))
 
     def test_a_category_that_is_not_a_slug_fails(self):
         refuses(self, block(row(category="Not A Slug")))

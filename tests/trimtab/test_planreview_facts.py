@@ -98,7 +98,6 @@ class Parse(unittest.TestCase):
         self.assertEqual(review.run, "77")
 
 
-
 class FactLines(unittest.TestCase):
     def test_a_timestamp_and_a_final_carriage_return_are_removed(self):
         self.assertEqual(list(rv.fact_lines(STAMP + REVIEW + "\r\nnext")), [REVIEW, "next"])
