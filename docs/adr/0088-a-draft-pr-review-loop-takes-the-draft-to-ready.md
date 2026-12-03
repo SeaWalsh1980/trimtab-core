@@ -409,6 +409,11 @@ categories stays two findings.
 | **Two findings, each at its own severity (chosen)** | — |
 | Fail the read when one line is listed at two severities, whatever the categories | It refuses a legitimate review that raises two different problems on one line. Each category has its own key and its own issue, so neither finding is lost; the case Amendment 3 refuses, one finding at two severities, still fails. |
 
+Consequences accepted: one line can be filed as several issues, one per category. One problem that the
+model lists under a second category at another severity gets past Amendment 3's refusal, which compares
+severities within one category only, and is filed as two issues. Piece 2 cannot tell this apart from two
+real problems; whoever triages the issues closes the duplicate.
+
 ### The reader's limits
 
 All of these fail the read, and the command exits 2 with an error naming the run (ENG-6.2):
