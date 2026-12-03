@@ -440,32 +440,35 @@ Consequences accepted: one MEDIUM or LOW row anchored on a file over 4 MiB, such
 the run, and the draft cannot go ready until the review stops anchoring there. E8 would have keyed it.
 Rows anchored on more than four files near 4 MiB fail the same way.
 
-### The block refuses hidden characters by category
+### The block holds printable ASCII only
 
-Amendment 3's list of control characters is replaced by Unicode categories: a block line fails the read if
-it holds any character in category Cc (controls), Cf (format characters: the marks, overrides, zero-width
-characters, invisible operators, the soft hyphen, the byte order mark and the tag characters), Zl or Zp
-(the line and paragraph separators). Each of these controls a terminal or renders as something other
-than its bytes, so the shown text could differ from what was read.
+Amendment 3's list of control characters is replaced: every line of the block must be printable ASCII,
+U+0020 to U+007E, or the read fails and the error names the first other character by its code point. The
+severity, path, line and category cells were ASCII already, so only the finding's text is narrowed. Piece
+2 shows that text and files it as an issue, so nothing in it may differ from what a reader sees.
+
+The operator left this choice to the agent on 2026-12-03, after three reviews in a row found invisible
+characters the rule before it let through.
 
 | Option | Why it lost |
 |---|---|
-| **Refuse by category (chosen)** | — |
-| A hand-kept list of ranges | Two reviews in a row found invisible characters it missed. |
-| Also refuse unassigned code points (Cn) | Python's Unicode tables differ between versions, so CI on 3.11 and a machine on 3.13 could read one block differently. |
-| Also refuse variation selectors (Mn) | They render no glyph of their own; they choose how the character before them is drawn, so they cannot hide text, and refusing them refuses common emoji. |
+| **Printable ASCII only (chosen)** | — |
+| A hand-kept list of control and invisible ranges | Two reviews in a row found invisible characters it missed. |
+| Refuse by Unicode category (Cc, Cf, Zl, Zp) | Built in PR 214 and reverted in it. Variation selectors (Mn) can carry hidden bytes after an emoji, and other characters render as nothing outside those categories (U+034F, U+3164, U+2800). The categories come from the running Python's Unicode tables, so CI on 3.11 and a machine on 3.13 read some blocks differently (U+13439 is unassigned in one and a format character in the other). |
+| Those categories, plus the variation selectors and a fixed list of other invisible characters | More code, and it is a list that the next review can again find incomplete. |
 
-Consequence accepted: a finding whose text holds a joined emoji fails the run, because the zero-width
-joiner is a format character. When Task 3 writes the review prompt, it should ask for finding text
-without emoji.
+Consequences accepted: a finding's text cannot hold an accent, a non-English word, an emoji or a typographic
+quote or dash; any of them fails the run, and the draft cannot go ready until the review is rerun. When Task
+3 writes the review prompt, it must ask for finding text in plain ASCII.
 
 ### A correction to Amendment 3
 
 Amendment 3 says the reader reads "as E8 reads it" and that a directory reads as absent "as E8 and GitHub
 key it". E8 reads with `git show <commit>:<path>`, which prints a tree listing for a directory, so E8 reads
 a directory as present; the reader reads it as absent. GitHub cannot anchor a review comment on a
-directory, so the two never meet in practice. A test shows they agree on a plain file, a file without a
-final newline, a file holding only a newline, a file that is not UTF-8, and the line past the end.
+directory, so the two never meet in practice. The reader also fails a file over 4 MiB, which E8 keys. A
+test shows they agree on a plain file, a file without a final newline, a file holding only a newline, a
+file that is not UTF-8, and the line past the end.
 
 ## Build plan, piece 1: the review job's new output
 

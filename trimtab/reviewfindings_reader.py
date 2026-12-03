@@ -29,16 +29,22 @@ def commit_reader(git: Git, repo: pathlib.Path, head: str) -> Callable[[str, int
     match. Each file is read once per run.
 
     Only a path the commit holds as a blob reads: an untracked file, `.git/`, or a directory reads as absent,
-    and a symlink reads as its link text. On every blob this matches E8; E8 reads a directory as present, but
-    GitHub cannot anchor a comment there (ADR 0088, Amendment 4). A blob over `MAX_FILE_BYTES` fails the
-    read, and so do files over `MAX_READ_BYTES` together. A git failure fails the read as a `ToolError`.
+    and a symlink reads as its link text. E8 differs in two ways: it reads a directory as present, which
+    GitHub cannot anchor a comment on, and it has no size limit (ADR 0088, Amendment 4). A blob over
+    `MAX_FILE_BYTES` fails the read, and so do files over `MAX_READ_BYTES` together. A git failure fails the
+    read as a `ToolError`, or as a `FactsError` naming the head when the head cannot be read.
 
     The clone and the commit are checked here, before any row is read, so a shallow clone, a root outside
-    any git repository, or a head that is not a commit in it fails even a run whose block has no rows
+    any git repository, or a head that is not a commit the clone holds fails even a run whose block has no rows
     (ENG-2). Git searches upward from `repo`, so a root inside the clone, or another clone holding the same
     commit, reads the same commit and passes."""
-    if git(repo, "cat-file", "-t", head).strip() != "commit":  # Git.check runs first: it refuses a shallow clone
-        raise FactsError(f"{head} is not a commit")
+    git.check(repo)  # a shallow clone, grafts or alternates, or a root outside any repository
+    try:
+        kind = git(repo, "cat-file", "-t", head).strip()
+    except ToolError as err:
+        raise FactsError(f"{head} is not a commit the clone holds ({err})") from err
+    if kind != "commit":
+        raise FactsError(f"{head} is not a commit the clone holds (it is a {kind})")
     files: dict[str, list[str] | None] = {}
     read = 0
 
@@ -103,7 +109,7 @@ def main(argv: list[str]) -> int:
     try:
         read_line = commit_reader(Git(), args.root, args.head)
         found = reviewfindings.findings(args.run, read_summary(args.body), read_line)
-    except (FactsError, ToolError, OSError, UnicodeDecodeError) as err:
+    except (FactsError, ToolError, OSError) as err:
         print(f"error: run {args.run}: {err}", file=sys.stderr)
         return 2
     for f in found:

@@ -18,7 +18,6 @@ Standard library only (ENG-3).
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -36,9 +35,7 @@ CATEGORY = re.compile(r"[a-z0-9-]+")
 LINE = re.compile(LINE_CLASS)
 RUN_CLASS = r"[1-9][0-9]*"  # a GitHub run id: a positive integer, written without a leading zero
 RUN = re.compile(RUN_CLASS)
-# Controls, format characters (the marks, overrides, zero-width and invisible ones), and the line and
-# paragraph separators: by Unicode category, so the list cannot fall behind the standard
-HIDDEN = frozenset({"Cc", "Cf", "Zl", "Zp"})
+PRINTABLE = re.compile(r"[\x20-\x7e]*")  # the only characters a block line may hold (ADR 0088, Amendment 4)
 _FINDING_LINE = re.compile(r"TRIMTAB-FINDING v1 run=(?P<run>" + RUN_CLASS + r") severity=(?P<severity>medium|low) "
                            r"path=(?P<path>" + PATH_CLASS + r") line=(?P<line>" + LINE_CLASS + r") "
                            r"category=(?P<category>[a-z0-9-]+) key=(?P<key>[0-9a-f]{64})")
@@ -54,12 +51,6 @@ class Finding:
     line: int
     category: str
     key: str
-
-
-def hidden(text: str) -> bool:
-    """Whether the text holds a character that controls the terminal or renders as something other than
-    its bytes. Unassigned code points are not refused: Python's Unicode tables differ between versions."""
-    return any(unicodedata.category(char) in HIDDEN for char in text)
 
 
 def path_ok(path: str) -> bool:
@@ -87,7 +78,7 @@ def _row(raw: str) -> tuple[str, str, int, str]:
 def parse_block(body: str) -> list[tuple[str, str, int, str]]:
     """The rows of the summary's one findings block, as (severity, path, line, category).
 
-    Only the block is held to the control-character rule: the rest of the summary is prose nobody parses.
+    Only the block is held to the printable-ASCII rule: the rest of the summary is prose nobody parses.
     A line may end in CRLF; a carriage return anywhere else in a block line fails the read. A block of more
     than `MAX_ROWS` rows fails before any row is read."""
     lines = [line.removesuffix("\r") for line in body.split("\n")]
@@ -100,8 +91,10 @@ def parse_block(body: str) -> list[tuple[str, str, int, str]]:
     except ValueError:
         raise FactsError("the findings block is not closed after it opens") from None
     inner = lines[start + 1:end]
-    if any(hidden(line) for line in inner):
-        raise FactsError("the findings block holds a control character")
+    for line in inner:
+        if not PRINTABLE.fullmatch(line):
+            bad = next(char for char in line if not PRINTABLE.fullmatch(char))
+            raise FactsError(f"the findings block holds U+{ord(bad):04X}; it may hold printable ASCII only")
     if tuple(inner[:2]) != HEADER:
         raise FactsError("the findings block does not open with its header rows")
     if len(inner) - 2 > MAX_ROWS:

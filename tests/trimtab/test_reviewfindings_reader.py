@@ -7,6 +7,7 @@ import hashlib
 import io
 import os
 import pathlib
+import subprocess
 import tempfile
 import unittest
 
@@ -37,6 +38,9 @@ class TreeGit:
                  listing: str | None = None, kind: str = "commit"):
         self.files, self.sizes, self.listing, self.kind = files, sizes or {}, listing, kind
 
+    def check(self, repo) -> None:
+        pass
+
     def __call__(self, repo, *args: str) -> str:
         if args[:2] == ("cat-file", "-t"):
             return self.kind + "\n"
@@ -57,6 +61,15 @@ def oid(path: str) -> str:
 
 def entry(path: str, size: int = 4, kind: str = "blob", oid: str = "b" * 40) -> str:
     return f"100644 {kind} {oid} {size:>7}\t{path}\0"
+
+
+def outside_any_repository(path: pathlib.Path) -> bool:
+    """Whether git, searching upward from `path` as `Git` does (it drops GIT_CEILING_DIRECTORIES), finds no
+    work tree."""
+    env = {k: v for k, v in os.environ.items() if k != "GIT_CEILING_DIRECTORIES"}
+    done = subprocess.run(["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"], env=env,
+                          capture_output=True, text=True)
+    return done.returncode != 0
 
 
 def expected(path: str, line: int, text: str) -> str:
@@ -251,7 +264,7 @@ class Refusals(Head):
 
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith(f"error: run {RUN}: "))
-        self.assertIn("cat-file", err)
+        self.assertIn(f"{UNKNOWN_HEAD} is not a commit the clone holds", err)
 
     def test_an_empty_block_in_a_shallow_clone_fails(self):
         self.commit_bytes("a.py", b"one\n")
@@ -269,11 +282,13 @@ class Refusals(Head):
         head = self.commit_bytes("a.py", b"one\n")
         self.repo = self.tmp / "not-a-repo"
         self.repo.mkdir()
+        if not outside_any_repository(self.repo):
+            self.skipTest("the temporary directory is inside a git work tree, which git finds by searching upward")
 
         code, out, err = self.run_main(summary(), head)
 
         self.assertEqual((code, out), (2, ""))
-        self.assertTrue(err.startswith(f"error: run {RUN}: "))
+        self.assertTrue(err.startswith(f"error: run {RUN}: git rev-parse in not-a-repo exited"))
 
     def test_a_head_that_names_a_tree_fails(self):
         self.commit_bytes("a.py", b"one\n")
@@ -282,7 +297,7 @@ class Refusals(Head):
         code, out, err = self.run_main(summary(), tree)
 
         self.assertEqual((code, out), (2, ""))
-        self.assertIn(f"{tree} is not a commit", err)
+        self.assertIn(f"{tree} is not a commit the clone holds (it is a tree)", err)
 
     def test_a_summary_of_exactly_the_size_limit_is_read(self):
         head = self.commit_bytes("a.py", b"one\n")
@@ -308,7 +323,7 @@ class Refusals(Head):
         code, out, err = self.run_main(summary("| low | a.py | 1 | naming | One. |"), UNKNOWN_HEAD)
 
         self.assertEqual((code, out), (2, ""))
-        self.assertTrue(err.startswith(f"error: run {RUN}: "))
+        self.assertIn(f"error: run {RUN}: {UNKNOWN_HEAD} is not a commit the clone holds", err)
 
     def test_a_head_that_is_not_a_sha_fails(self):
         self.commit_bytes("a.py", b"one\n")

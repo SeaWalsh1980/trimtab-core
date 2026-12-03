@@ -198,24 +198,21 @@ class Rows(unittest.TestCase):
     def test_a_right_to_left_mark_in_a_cell_fails(self):
         refuses(self, block(row(text="a\u200fb")))
 
-    def test_every_hidden_category_fails(self):
-        for char in ("\x00", "\x1f", "\x7f", "\x9f", "\xad", "\u061c", "\u180e", "\u200b", "\u200f", "\u2028",
-                     "\u2029", "\u202e", "\u2060", "\u2064", "\u2066", "\u206f", "\ufeff", "\ufff9",
-                     "\U000e0001", "\U000e0020", "\U000e007f"):
+    def test_every_character_outside_printable_ascii_fails(self):
+        for char in ("\x00", "\x09", "\x1f", "\x7f", "\x85", "\xa0", "\xad", "\xe9", "\u0600", "\u200b",
+                     "\u2028", "\u202e", "\u2800", "\u3164", "\ufe0f", "\ufeff", "\U00013439", "\U0001f469",
+                     "\U000e0020", "\U000e0100"):
             with self.subTest(code=hex(ord(char))):
                 refuses(self, block(row(text=f"a{char}b")))
 
-    def test_visible_neighbours_of_hidden_characters_are_read(self):
-        for char in ("\xa0", "\xac", "\u061b", "\u061d", "\u200a", "\u2010", "\u2027", "\u202f", "\u205f",
-                     "\ufefe", "\uff00", "\ufffc", "\u00e9", "\u4e2d"):
-            with self.subTest(code=hex(ord(char))):
-                self.assertEqual(len(reviewfindings.parse_block(block(row(text=f"a{char}b")))), 1)
+    def test_the_ends_of_printable_ascii_are_read(self):
+        found = reviewfindings.parse_block(block(row(text="a b~c")))
 
-    def test_an_emoji_with_a_variation_selector_is_read(self):
-        self.assertEqual(len(reviewfindings.parse_block(block(row(text="Keep \u2764\ufe0f here")))), 1)
+        self.assertEqual(len(found), 1)
 
-    def test_a_joined_emoji_fails_because_the_joiner_is_hidden(self):
-        refuses(self, block(row(text="Rename the \U0001f469\u200d\U0001f4bb helper")))
+    def test_a_refused_character_is_named_by_its_code_point(self):
+        with self.assertRaisesRegex(FactsError, "U\\+2764"):
+            reviewfindings.parse_block(block(row(text="Keep \u2764\ufe0f here")))
 
     def test_a_category_that_is_not_a_slug_fails(self):
         refuses(self, block(row(category="Not A Slug")))
