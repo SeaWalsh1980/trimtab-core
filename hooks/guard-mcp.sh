@@ -48,6 +48,10 @@
 #   full name (SESSION_ARCHIVE_ALLOW below, ADR 0087) -> pass
 #   mcp__ccd_session_mgmt__send_message, by exact
 #   full name (SESSION_MESSAGE_ALLOW below, ADR 0087) -> pass
+#   mcp__claude-artifacts__db_get and __guide, by exact
+#   full name (ARTIFACTS_READ_ALLOW below, ADR 0089) -> pass
+#   mcp__hearthbot__no_reply_needed and __post_message,
+#   by exact full name (HEARTHBOT_ALLOW below, ADR 0089) -> pass
 #   [args] mcp__github__update_pull_request
 #   (PR_EDIT below, ADR 0034, ADR 0052)             -> pass when it sets only
 #                                                      title, body, reviewers or
@@ -361,6 +365,29 @@ SESSION_MESSAGE_ALLOW=(
   mcp__ccd_session_mgmt__send_message
 )
 for allowed in "${SESSION_MESSAGE_ALLOW[@]}"; do
+  # Quoted right-hand side: a literal string comparison, never a pattern.
+  [[ "$name" == "$allowed" ]] && exit 0
+done
+
+# Two artifacts-server reads that no read verb starts pass by exact full name
+# (ADR 0089). Never a glob: the same server publishes, writes data and deletes.
+ARTIFACTS_READ_ALLOW=(
+  mcp__claude-artifacts__db_get
+  mcp__claude-artifacts__guide
+)
+for allowed in "${ARTIFACTS_READ_ALLOW[@]}"; do
+  # Quoted right-hand side: a literal string comparison, never a pattern.
+  [[ "$name" == "$allowed" ]] && exit 0
+done
+
+# Two hearthbot tools pass by exact full name, on their own list so they can be
+# reverted alone (ADR 0089). post_message sends without a prompt: an accepted
+# risk. Any other hearthbot tool falls through and asks unless its name reads.
+HEARTHBOT_ALLOW=(
+  mcp__hearthbot__no_reply_needed
+  mcp__hearthbot__post_message
+)
+for allowed in "${HEARTHBOT_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
   [[ "$name" == "$allowed" ]] && exit 0
 done
