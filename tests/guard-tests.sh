@@ -2113,11 +2113,13 @@ for n in \
   tm ask  "artifacts tool off the list: ${n#mcp__}" "$(j "$n" '{}')"
 done
 
-# Two hearthbot tools pass by exact full name, on their own list (ADR 0089).
+# Three hearthbot tools pass by exact full name, on their own list (ADR 0089,
+# ADR 0090).
 # Any other hearthbot tool that a read verb does not start still asks.
 HEARTHBOT_PASS=(
   mcp__hearthbot__no_reply_needed
   mcp__hearthbot__post_message
+  mcp__hearthbot__update_progress_checklist
 )
 for n in "${HEARTHBOT_PASS[@]}"; do
   tm pass "hearthbot: ${n#mcp__}"              "$(j "$n" '{}')"
@@ -2125,6 +2127,7 @@ done
 pin_list HEARTHBOT_ALLOW "${HEARTHBOT_PASS[@]}"
 tm ask  "hearthbot is exact: a suffix"        "$(j mcp__hearthbot__post_message_x '{}')"
 tm ask  "hearthbot is exact: a run-on suffix" "$(j mcp__hearthbot__post_messageX '{}')"
+tm ask  "hearthbot is exact: update_progress_checklist plus s" "$(j mcp__hearthbot__update_progress_checklists '{}')"
 tm ask  "hearthbot is exact: a server prefix" "$(j mcp__xhearthbot__post_message '{}')"
 tm ask  "hearthbot is exact: a case change"   "$(j mcp__hearthbot__Post_Message '{}')"
 tm ask  "hearthbot names the server"          "$(j mcp__evil__post_message '{}')"
