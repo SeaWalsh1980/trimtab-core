@@ -69,15 +69,30 @@ ask.
 ## Consequences
 
 - guard-mcp no longer prompts for these four tools.
-- **Accepted risk: `post_message`.** A session that untrusted content has
-  steered can post a message through hearthbot, and no hook prompt appears
-  first. The agent's own rules still require a confirmation in chat before it
-  sends a message for the user, but nothing enforces that rule. Who a message
-  can reach depends on how hearthbot is configured, and this record has not
-  checked that.
-- **Accepted risk: `no_reply_needed`.** A session can mark a message as
-  needing no reply, which can hide a message from the operator's queue.
-  Unverified: whether hearthbot can undo it.
+- **What hearthbot can reach.** The operator asked the desktop app on
+  2026-12-06, and it answered from its tool definitions:
+  - `post_message` posts only inside the calling project. With no `thread_id`
+    it posts to the project's chat. A `thread_id` names a thread in the same
+    project, and the tool refuses any thread that has its own Claude.
+    `in_reply_to` only marks which message a post answers.
+  - The tool takes no general destination argument. It cannot send email,
+    Slack messages, or posts to another project or session.
+  - The projects are private, so only the operator sees what it posts.
+  - `no_reply_needed` ends the turn without posting. It deletes and hides
+    nothing.
+
+  This is the tool's account of itself, not a test.
+- **Destination allowlist rejected.** The scope is one private project, so a
+  steered session can post only somewhere the operator alone sees. A fixed
+  list would need a PR for every new project and would add no safety.
+  Destination ids (`chan_`, `cmsg_`) are observed, not promised, so a
+  pattern check could not be relied on either.
+- **Accepted risk: `post_message`.** A steered session can post misleading
+  text into the operator's own project with no hook prompt. The harm is
+  limited to what the operator reads there. If hearthbot ever gains a way
+  to post outside the calling project, take this name off the list.
+- **`no_reply_needed`.** No residual risk was found. It only ends a turn
+  silently.
 - `db_get` returns whatever an artifact's database holds, possibly data that
   other people wrote. Its output is still untrusted content.
 - The tests bind the server names `claude-artifacts` and `hearthbot`. A
