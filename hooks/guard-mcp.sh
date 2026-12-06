@@ -50,8 +50,9 @@
 #   full name (SESSION_MESSAGE_ALLOW below, ADR 0087) -> pass
 #   mcp__claude-artifacts__db_get and __guide, by exact
 #   full name (ARTIFACTS_READ_ALLOW below, ADR 0089) -> pass
-#   mcp__hearthbot__no_reply_needed and __post_message,
-#   by exact full name (HEARTHBOT_ALLOW below, ADR 0089) -> pass
+#   mcp__hearthbot__no_reply_needed, __post_message and
+#   __update_progress_checklist, by exact full name
+#   (HEARTHBOT_ALLOW below, ADR 0089, ADR 0090)     -> pass
 #   [args] mcp__github__update_pull_request
 #   (PR_EDIT below, ADR 0034, ADR 0052)             -> pass when it sets only
 #                                                      title, body, reviewers or
@@ -380,12 +381,14 @@ for allowed in "${ARTIFACTS_READ_ALLOW[@]}"; do
   [[ "$name" == "$allowed" ]] && exit 0
 done
 
-# Two hearthbot tools pass by exact full name, on their own list so they can be
-# reverted alone (ADR 0089). post_message sends without a prompt: an accepted
-# risk. Any other hearthbot tool falls through and asks unless its name reads.
+# Three hearthbot tools pass by exact full name, on their own list so they can
+# be reverted alone (ADR 0089, ADR 0090). post_message sends without a prompt:
+# an accepted risk. Any other hearthbot tool falls through and asks unless its
+# name reads.
 HEARTHBOT_ALLOW=(
   mcp__hearthbot__no_reply_needed
   mcp__hearthbot__post_message
+  mcp__hearthbot__update_progress_checklist
 )
 for allowed in "${HEARTHBOT_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
