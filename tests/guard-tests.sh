@@ -2091,6 +2091,45 @@ tm ask  "session message is exact: a server prefix" "$(j mcp__xccd_session_mgmt_
 tm ask  "session message is exact: a case change"   "$(j mcp__ccd_session_mgmt__Send_Message '{}')"
 tm ask  "session message names the server"          "$(j mcp__evil__send_message '{}')"
 
+# Two artifacts-server reads pass by exact full name (ADR 0089). The server's
+# writes stay off the list and ask.
+ARTIFACTS_READ_PASS=(
+  mcp__claude-artifacts__db_get
+  mcp__claude-artifacts__guide
+)
+for n in "${ARTIFACTS_READ_PASS[@]}"; do
+  tm pass "artifacts read: ${n#mcp__}"         "$(j "$n" '{}')"
+done
+pin_list ARTIFACTS_READ_ALLOW "${ARTIFACTS_READ_PASS[@]}"
+tm ask  "artifacts read is exact: a suffix"        "$(j mcp__claude-artifacts__db_get_x '{}')"
+tm ask  "artifacts read is exact: a run-on suffix" "$(j mcp__claude-artifacts__guideX '{}')"
+tm ask  "artifacts read is exact: a server prefix" "$(j mcp__xclaude-artifacts__db_get '{}')"
+tm ask  "artifacts read is exact: a case change"   "$(j mcp__claude-artifacts__Guide '{}')"
+tm ask  "artifacts read names the server"          "$(j mcp__evil__db_get '{}')"
+for n in \
+  mcp__claude-artifacts__db_write \
+  mcp__claude-artifacts__publish_version \
+  mcp__claude-artifacts__delete_artifact; do
+  tm ask  "artifacts tool off the list: ${n#mcp__}" "$(j "$n" '{}')"
+done
+
+# Two hearthbot tools pass by exact full name, on their own list (ADR 0089).
+# Any other hearthbot tool that a read verb does not start still asks.
+HEARTHBOT_PASS=(
+  mcp__hearthbot__no_reply_needed
+  mcp__hearthbot__post_message
+)
+for n in "${HEARTHBOT_PASS[@]}"; do
+  tm pass "hearthbot: ${n#mcp__}"              "$(j "$n" '{}')"
+done
+pin_list HEARTHBOT_ALLOW "${HEARTHBOT_PASS[@]}"
+tm ask  "hearthbot is exact: a suffix"        "$(j mcp__hearthbot__post_message_x '{}')"
+tm ask  "hearthbot is exact: a run-on suffix" "$(j mcp__hearthbot__post_messageX '{}')"
+tm ask  "hearthbot is exact: a server prefix" "$(j mcp__xhearthbot__post_message '{}')"
+tm ask  "hearthbot is exact: a case change"   "$(j mcp__hearthbot__Post_Message '{}')"
+tm ask  "hearthbot names the server"          "$(j mcp__evil__post_message '{}')"
+tm ask  "hearthbot tool off the list"         "$(j mcp__hearthbot__delete_message '{}')"
+
 # A PR-activity subscription, for any PR, passes by exact full name, server
 # part included (ADR 0034). A message into a sibling desktop session passes on
 # its own list (ADR 0087, above); on the remote server it still asks (below).
