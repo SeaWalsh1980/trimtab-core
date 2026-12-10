@@ -27,6 +27,12 @@ list again, so it asks, as the Decision below decided.
 (`docs/adr/0084-guard-mcp-passes-start-session-by-exact-name.md`, proposed)
 passes `mcp__ccd_session__start_session` on its own list, not this one.
 
+2026-12-10: ADR 0091
+(`docs/adr/0091-guard-mcp-passes-bind-pr-trello-read-card-and-message-coordinator.md`)
+puts `mcp__ccd_pr__bind_pr` on this list, reversing the rejection under
+"Options considered" below. That record gives the reason; this one is not
+rewritten.
+
 ## Context
 
 The Claude desktop app injects its own MCP tools into a session, on servers

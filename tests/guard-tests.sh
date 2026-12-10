@@ -1989,7 +1989,7 @@ CCD_PASS=(
   mcp__ccd_window__get_window_layout mcp__ccd_window__open_session_in
   mcp__ccd_window__close_split mcp__ccd_window__set_sidebar_collapsed
   mcp__ccd_pr__get_status
-  mcp__ccd_pr__unbind_pr
+  mcp__ccd_pr__bind_pr mcp__ccd_pr__unbind_pr
   mcp__ccd_session_mgmt__get_session mcp__ccd_session_mgmt__list_sessions
   mcp__ccd_session_mgmt__list_events mcp__ccd_session_mgmt__get_usage
   mcp__ccd_session_mgmt__search_session_transcripts
@@ -2029,7 +2029,6 @@ pin_list CCD_ALLOW "${CCD_PASS[@]}"
 pin_list CCD_OWN_PR "${CCD_OWN[@]}"
 for n in \
   mcp__ccd_pr__set_auto_merge \
-  mcp__ccd_pr__bind_pr \
   mcp__ccd_session_mgmt__set_session_title \
   mcp__ccd_session_mgmt__set_session_permission_mode \
   mcp__ccd_host__sync_with_base_branch \
@@ -2113,13 +2112,14 @@ for n in \
   tm ask  "artifacts tool off the list: ${n#mcp__}" "$(j "$n" '{}')"
 done
 
-# Three hearthbot tools pass by exact full name, on their own list (ADR 0089,
-# ADR 0090).
+# Four hearthbot tools pass by exact full name, on their own list (ADR 0089,
+# ADR 0090, ADR 0091).
 # Any other hearthbot tool that a read verb does not start still asks.
 HEARTHBOT_PASS=(
   mcp__hearthbot__no_reply_needed
   mcp__hearthbot__post_message
   mcp__hearthbot__update_progress_checklist
+  mcp__hearthbot__message_coordinator
 )
 for n in "${HEARTHBOT_PASS[@]}"; do
   tm pass "hearthbot: ${n#mcp__}"              "$(j "$n" '{}')"
@@ -2128,6 +2128,8 @@ pin_list HEARTHBOT_ALLOW "${HEARTHBOT_PASS[@]}"
 tm ask  "hearthbot is exact: a suffix"        "$(j mcp__hearthbot__post_message_x '{}')"
 tm ask  "hearthbot is exact: a run-on suffix" "$(j mcp__hearthbot__post_messageX '{}')"
 tm ask  "hearthbot is exact: update_progress_checklist plus s" "$(j mcp__hearthbot__update_progress_checklists '{}')"
+tm ask  "hearthbot is exact: message_coordinator plus s" "$(j mcp__hearthbot__message_coordinators '{}')"
+tm ask  "message_coordinator on another server" "$(j mcp__other__message_coordinator '{}')"
 tm ask  "hearthbot is exact: a server prefix" "$(j mcp__xhearthbot__post_message '{}')"
 tm ask  "hearthbot is exact: a case change"   "$(j mcp__hearthbot__Post_Message '{}')"
 tm ask  "hearthbot names the server"          "$(j mcp__evil__post_message '{}')"
@@ -2409,11 +2411,12 @@ else
 fi
 
 # Read-only tools that no read verb starts pass by exact <tool> part, on any
-# server (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02).
+# server (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02; ADR 0091).
 TOOL_READ_PASS=(
   pull_request_read issue_read actions_get actions_list
   graphql_query graphql_schema
   run-analytics-query
+  trelloReadCard
 )
 for t in "${TOOL_READ_PASS[@]}"; do
   tm pass "verb-last read: github__$t"        "$(j "mcp__github__$t" '{}')"
@@ -2447,6 +2450,15 @@ tm ask  "run-analytics-query is exact: a suffix" "$(j mcp__claude_ai_Shopify__ru
 tm ask  "run-analytics-query is exact: underscores" "$(j mcp__claude_ai_Shopify__run_analytics_query '{}')"
 tm ask  "run-analytics-query is exact: a case change" "$(j mcp__claude_ai_Shopify__Run-Analytics-Query '{}')"
 tm ask  "another run- tool still asks"         "$(j mcp__claude_ai_Shopify__run-analytics-mutation '{}')"
+# The Trello connector's card read, under both names it has been seen with
+# (ADR 0091).
+tm pass "trelloReadCard: claude.ai Trello"     "$(j mcp__claude_ai_Trello__trelloReadCard '{"cardId":"abc"}')"
+tm pass "trelloReadCard: Trello by id"         "$(j mcp__4eaf5c02-035c-49d5-b3d2-1d0c559c5966__trelloReadCard '{"cardId":"abc"}')"
+tm ask  "trelloReadCard is exact: a suffix"    "$(j mcp__claude_ai_Trello__trelloReadCards '{}')"
+tm ask  "trelloReadCard is exact: a case change" "$(j mcp__claude_ai_Trello__TrelloReadCard '{}')"
+tm ask  "trelloReadCard is exact: a prefix"    "$(j mcp__claude_ai_Trello__xtrelloReadCard '{}')"
+tm ask  "a Trello write still asks"            "$(j mcp__claude_ai_Trello__trelloWriteCard '{}')"
+tm ask  "another Trello read is not listed"    "$(j mcp__claude_ai_Trello__trelloReadBoard '{}')"
 
 tm ask  "FAIL-CLOSED: garbage payload"        'NOT JSON AT ALL'
 tm ask  "FAIL-CLOSED: empty payload"          ''
