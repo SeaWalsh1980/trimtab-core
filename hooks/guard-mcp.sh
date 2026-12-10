@@ -50,9 +50,10 @@
 #   full name (SESSION_MESSAGE_ALLOW below, ADR 0087) -> pass
 #   mcp__claude-artifacts__db_get and __guide, by exact
 #   full name (ARTIFACTS_READ_ALLOW below, ADR 0089) -> pass
-#   mcp__hearthbot__no_reply_needed, __post_message and
-#   __update_progress_checklist, by exact full name
-#   (HEARTHBOT_ALLOW below, ADR 0089, ADR 0090)     -> pass
+#   mcp__hearthbot__no_reply_needed, __post_message,
+#   __update_progress_checklist and
+#   __message_coordinator, by exact full name
+#   (HEARTHBOT_ALLOW below, ADR 0089, 0090, 0091)   -> pass
 #   [args] mcp__github__update_pull_request
 #   (PR_EDIT below, ADR 0034, ADR 0052)             -> pass when it sets only
 #                                                      title, body, reviewers or
@@ -323,7 +324,7 @@ CCD_ALLOW=(
   mcp__ccd_window__get_window_layout mcp__ccd_window__open_session_in
   mcp__ccd_window__close_split mcp__ccd_window__set_sidebar_collapsed
   mcp__ccd_pr__get_status
-  mcp__ccd_pr__unbind_pr
+  mcp__ccd_pr__bind_pr mcp__ccd_pr__unbind_pr
   mcp__ccd_session_mgmt__get_session mcp__ccd_session_mgmt__list_sessions
   mcp__ccd_session_mgmt__list_events mcp__ccd_session_mgmt__get_usage
   mcp__ccd_session_mgmt__search_session_transcripts
@@ -381,14 +382,15 @@ for allowed in "${ARTIFACTS_READ_ALLOW[@]}"; do
   [[ "$name" == "$allowed" ]] && exit 0
 done
 
-# Three hearthbot tools pass by exact full name, on their own list so they can
-# be reverted alone (ADR 0089, ADR 0090). post_message sends without a prompt:
+# Four hearthbot tools pass by exact full name, on their own list so they can
+# be reverted alone (ADR 0089, ADR 0090, ADR 0091). post_message sends without a prompt:
 # an accepted risk. Any other hearthbot tool falls through and asks unless its
 # name reads.
 HEARTHBOT_ALLOW=(
   mcp__hearthbot__no_reply_needed
   mcp__hearthbot__post_message
   mcp__hearthbot__update_progress_checklist
+  mcp__hearthbot__message_coordinator
 )
 for allowed in "${HEARTHBOT_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
@@ -514,7 +516,7 @@ fi
 
 # Read-only tools that no read verb starts (mostly verb last) pass by exact
 # <tool> part, on any server, since a server's name is set per deployment
-# (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02). Never a suffix
+# (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02; ADR 0091). Never a suffix
 # match: mark_all_notifications_read writes. graphql_mutation stays off this
 # list and asks.
 # This pass skips the secret-word check below, so a name carrying key, token,
@@ -523,6 +525,7 @@ TOOL_READ_ALLOW=(
   pull_request_read issue_read actions_get actions_list
   graphql_query graphql_schema
   run-analytics-query
+  trelloReadCard
 )
 for allowed in "${TOOL_READ_ALLOW[@]}"; do
   # Quoted right-hand side: a literal string comparison, never a pattern.
