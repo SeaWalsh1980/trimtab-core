@@ -11,6 +11,11 @@ unknown or future tool name is checked by default only once the guard's
 matcher sends it the tool; NotebookEdit was not sent, and its path was not
 read, until then.
 
+Superseded in part by
+[ADR 0092](0092-guard-paths-passes-a-bash-command-it-can-prove-only-reads.md)
+(2026-12-15): a Bash command that names the control plane passes when it
+is a read the classifier can prove. Writes are unchanged.
+
 ## Context
 
 `bootstrap.sh` installs Trimtab by linking directories and files into the

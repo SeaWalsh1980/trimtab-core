@@ -661,16 +661,16 @@ HOME="$CP_REAL_HOME"
 t guard-paths.sh 2 "literal \$CLAUDE_CONFIG_DIR in the path"  "$(j Edit '{"file_path":"$CLAUDE_CONFIG_DIR/hooks/guard-paths.sh"}')"
 t guard-paths.sh 2 "dotdot back into the live tree"           "$(j Edit "{\"file_path\":\"$CP_REPO/hooks/../rules/Example.md\"}")"
 
-# -- bash references: ANY reference, read-only commands included ---------
-# Classifying a command as "mutating" is semantic detection, which is never the
-# sole defence. The verb set is open-ended; the path set is
-# not, so the hard check goes on the noun.
+# -- bash references: any reference, except a proved read (ADR 0092) -----
+# A command that writes, runs a program or cannot be parsed is refused on the
+# noun, as before. A read the classifier (trimtab.bashread) can prove from an
+# allowlist of commands and flags is judged like the Read tool.
 t guard-paths.sh 2 "bash sed -i against a live hook"          "$(j Bash "{\"command\":\"sed -i s/x/y/ $CP_HOME/hooks/guard-paths.sh\"}")"
-t guard-paths.sh 2 "bash cat of a live rule (reads blocked too)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
-t guard-paths.sh 2 "bash ls of the live config dir itself"    "$(j Bash "{\"command\":\"ls -la $CP_HOME\"}")"
+t guard-paths.sh 0 "bash cat of a live rule (a proved read, ADR 0092)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
+t guard-paths.sh 0 "bash ls of the live config dir (a proved read)" "$(j Bash "{\"command\":\"ls -la $CP_HOME\"}")"
 t guard-paths.sh 2 "bash tee into the live settings.json"     "$(j Bash "{\"command\":\"echo x | tee $CP_HOME/settings.json\"}")"
 t guard-paths.sh 2 "bash cp over bootstrap.sh"                "$(j Bash "{\"command\":\"cp /tmp/x $CP_REPO/bootstrap.sh\"}")"
-t guard-paths.sh 2 "bash grep -r over the live rules dir"     "$(j Bash "{\"command\":\"grep -rn foo $CP_REPO/rules\"}")"
+t guard-paths.sh 0 "bash grep -r over the live rules dir (read)" "$(j Bash "{\"command\":\"grep -rn foo $CP_REPO/rules\"}")"
 t guard-paths.sh 2 "bash no-space redirect into a live hook"  "$(j Bash "{\"command\":\"echo x >$CP_REPO/hooks/y.sh\"}")"
 t guard-paths.sh 2 "bash python3 -c writing a live hook"      "$(j Bash "{\"command\":\"python3 -c open('$CP_REPO/hooks/guard-paths.sh','w')\"}")"
 t guard-paths.sh 2 "bash heredoc naming a live hook"          "$(j Bash "{\"command\":\"cat > $CP_REPO/hooks/z.sh <<EOF\nx\nEOF\"}")"
@@ -879,7 +879,9 @@ t guard-paths.sh 2 "CLI by name: a control-plane argument"    "$(j Bash "{\"comm
 t guard-paths.sh 2 "routine probe: ls the set config dir's hooks" "$(j Bash '{"command":"ls \"$CLAUDE_CONFIG_DIR/hooks\""}')"
 CP_REAL_HOME="$HOME"; HOME="$CPTMP/home"   # one case only; see the fixture note
 CP_REAL_CFG="$CLAUDE_CONFIG_DIR"; unset CLAUDE_CONFIG_DIR
-t guard-paths.sh 2 "routine probe: ls the default config dir's hooks" "$(j Bash '{"command":"ls ~/.claude/hooks"}')"
+# ADR 0092: `ls` is a proved read, so the probe passes; a write-shaped probe still blocks.
+t guard-paths.sh 0 "routine probe: ls the default config dir's hooks (read)" "$(j Bash '{"command":"ls ~/.claude/hooks"}')"
+t guard-paths.sh 2 "routine probe: touch in the default config dir's hooks" "$(j Bash '{"command":"touch ~/.claude/hooks/x"}')"
 export CLAUDE_CONFIG_DIR="$CP_REAL_CFG"; HOME="$CP_REAL_HOME"
 
 echo "== guard-paths: two trees (ADR 0002) =="
@@ -1222,7 +1224,7 @@ t guard-paths.sh 2 "harness: a nested .claude agent"           "$(e Write "$HL/s
 t guard-paths.sh 2 "harness: a nested .claude hook"            "$(e Write "$HL/src/.claude/hooks/h.sh")"
 t guard-paths.sh 2 "harness: nested .CLAUDE, any case"         "$(e Write "$HL/src/.CLAUDE/rules/r.md")"
 t guard-paths.sh 2 "harness: a file named .claude, nested"     "$(e Write "$HL/src/.claude")"
-t guard-paths.sh 2 "harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
+t guard-paths.sh 0 "harness: bash reading a nested .claude path (ADR 0092)" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
 mkdir -p "$HL/.claude/worktrees/stale/src"   # no .git: judged from HL's root
 t guard-paths.sh 2 "harness: nested .claude in a stale worktree dir" "$(e Write "$HL/.claude/worktrees/stale/.claude/skills/x/SKILL.md")"
 t guard-paths.sh 0 "harness: ordinary code in a stale worktree dir" "$(e Edit "$HL/.claude/worktrees/stale/src/a.py")"
@@ -1242,7 +1244,7 @@ t guard-paths.sh 0 "harness: a path outside any repository"    "$(e Write "$CPTM
 t guard-paths.sh 0 "harness: inside a worktree, ordinary code" "$(e Edit "$HL/.claude/worktrees/w/src/a.py")"
 t guard-paths.sh 2 "harness: inside a worktree, its own harness" "$(e Edit "$HL/.claude/worktrees/w/.claude/settings.json")"
 t guard-paths.sh 2 "harness: inside a worktree, its CLAUDE.md" "$(e Edit "$HL/.claude/worktrees/w/CLAUDE.md")"
-t guard-paths.sh 2 "harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
+t guard-paths.sh 0 "harness: bash reading a relative harness path (ADR 0092)" "$(bsh 'cat .claude/settings.json')" "$HL"
 t guard-paths.sh 2 "harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
 t guard-paths.sh 0 "harness: bash on ordinary code"            "$(bsh 'cat src/app.py')" "$HL"
 t guard-paths.sh 2 "harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
@@ -1270,11 +1272,13 @@ t guard-paths.sh 2 "bypass: a symlink into .github/, no allowlist" "$(e Write "$
 t guard-paths.sh 2 "bypass: a case variant of CLAUDE.md"      "$(e Edit "$HL/Claude.md")"
 t guard-paths.sh 2 "bypass: a case variant of .github/"        "$(e Edit "$HL/.GitHub/workflows/x.yml")"
 t guard-paths.sh 2 "bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
-t guard-paths.sh 2 "bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
+t guard-paths.sh 0 "read: a glob that expands to CLAUDE.md (ADR 0092)" "$(bsh 'cat CLAUDE.m?')" "$HL"
+t guard-paths.sh 2 "bypass: a write through a glob to CLAUDE.md" "$(bsh 'sed -i d CLAUDE.m?')" "$HL"
 t guard-paths.sh 0 "control: a glob over ordinary code"        "$(bsh 'cat src/*.py')" "$HL"
 ln -s ../.claude/settings.json "$AL/src/cfg.json"
 t guard-paths.sh 2 "bypass: the target itself is a symlink into .claude/" "$(e Edit "$AL/src/cfg.json")"
-t guard-paths.sh 2 "bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
+t guard-paths.sh 0 "read: a glob in a directory above the repository (ADR 0092)" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
+t guard-paths.sh 2 "bypass: a write through a glob above the repository" "$(bsh "sed -i d ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
 t guard-paths.sh 0 "control: a final-component glob outside any repository" "$(bsh "cat $CPTMP/loose/*.md")"
 t guard-paths.sh 2 "bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
 t guard-paths.sh 2 "bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
@@ -1657,6 +1661,111 @@ else
   t guard-paths.sh 2 "allowlist: an unreadable list fails closed" "$(e Edit "$AL/src/x.py")"
 fi
 chmod 644 "$AL/.claude/write-allowlist"
+
+echo "== guard-paths: proved reads (ADR 0092) =="
+# A command the strict scan refuses passes when trimtab.bashread proves it only
+# reads; then only the secrets checks apply, as for the Read tool. Each pass
+# below has a refused twin: a write, a program run, or an unparsed form naming
+# the same protected path. The fixture is a repository of its own, so its
+# files do not change the harness cases above.
+RO="$CPTMP/ro-repo"
+mkdir -p "$RO/.git" "$RO/.claude" "$RO/.github/workflows" "$RO/src" "$RO/keys"
+: > "$RO/CLAUDE.md"; : > "$RO/.claude/settings.json"; : > "$RO/.github/workflows/ci.yml"
+: > "$RO/src/a.py"; : > "$RO/keys/k.pem"; : > "$RO/README.md"
+rb() { # rb <expected-exit> <command> <label> [cwd]
+  t guard-paths.sh "$1" "read-only: $3" \
+    "$(j Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")")" "${4:-$RO}"
+}
+# -- false positives that now pass ---------------------------------------
+rb 0 "grep 'C*' src/a.py"                          "a quoted pattern is never a glob"
+rb 0 "grep -c REQUIRE *.md"                        "a glob that reaches CLAUDE.md, read only"
+rb 0 "wc -c *"                                     "wc over * at a repository root"
+rb 0 "cat .claude/settings.json"                   "cat of the harness settings"
+rb 0 "git diff .github/"                           "git diff of the workflows"
+rb 0 "git log --oneline -- CLAUDE.md | head -5"    "git log of CLAUDE.md in a pipeline"
+rb 0 "git show HEAD:CLAUDE.md"                     "git show of a harness blob"
+rb 0 "sed -n 1,5p .github/workflows/ci.yml"        "sed -n print of a workflow"
+rb 0 "sed -E 's/a/b/g; /x/d' CLAUDE.md"            "sed substitute and delete, no w or e"
+rb 0 "find .github -name '*.yml' -type f"          "find without -exec or -delete"
+rb 0 "rg -n foo .claude 2>/dev/null"               "rg with stderr to /dev/null"
+rb 0 "ls -la .claude && cat CLAUDE.md"             "two reads joined by &&"
+rb 0 "sort CLAUDE.md | uniq -c"                    "sort and uniq in a pipeline"
+rb 0 "grep x .claude/settings.json >/dev/null 2>&1" "output to /dev/null"
+rb 0 "cd .github && ls workflows"                  "cd then a read"
+rb 0 "git -C . status --short"                     "git -C status"
+rb 0 "git branch -a"                               "git branch listing"
+rb 0 "gh api repos/o/r/contents/.github/workflows/ci.yml --jq .name" "gh api GET of a workflow"
+rb 0 "gh api -X GET repos/o/r/contents/CLAUDE.md"  "gh api with an explicit GET"
+rb 0 "gh pr view 12 --json files"                  "gh pr view"
+rb 0 "cat $CP_HOME/settings.json"                  "cat of the live settings (as Read)"
+# -- the attacks the strict scan guarded against stay refused ------------
+rb 2 "sed -i s/a/b/ .claude/settings.json"         "sed -i"
+rb 2 "sed -ni p .claude/settings.json"             "sed -i inside a flag cluster"
+rb 2 "sed 's/a/b/w .claude/settings.json' src/a.py" "sed s///w"
+rb 2 "sed 's/a/b/e' CLAUDE.md"                     "sed s///e"
+rb 2 "sed '1e touch .claude/x' src/a.py"           "sed e command"
+rb 2 "sed '1w CLAUDE.md' src/a.py"                 "sed w command"
+rb 2 "sed -f .claude/x.sed src/a.py"               "sed -f script file"
+rb 2 "find .claude -delete"                        "find -delete"
+rb 2 "find .github -exec rm {} ;"                  "find -exec"
+rb 2 "find .github -execdir rm x ;"                "find -execdir"
+rb 2 "find . -fprint .claude/x"                    "find -fprint"
+rb 2 "sort -o .claude/settings.json src/a.py"      "sort -o"
+rb 2 "sort -uo CLAUDE.md src/a.py"                 "sort -o in a cluster"
+rb 2 "sort --compress-program=sh CLAUDE.md"        "sort --compress-program"
+rb 2 "rg --pre=sh x .claude"                       "rg --pre"
+rb 2 "tree -o .claude/x ."                         "tree -o"
+rb 2 "uniq src/a.py CLAUDE.md"                     "uniq with an output operand"
+rb 2 "git -c core.pager=sh log CLAUDE.md"          "git -c"
+rb 2 "git diff --output=.claude/settings.json"     "git diff --output"
+rb 2 "git diff --ext-diff CLAUDE.md"               "git diff --ext-diff"
+rb 2 "git grep -Osh x CLAUDE.md"                   "git grep -O"
+rb 2 "git branch x CLAUDE.md"                      "git branch creating a ref"
+rb 2 "git config core.hooksPath .claude/hooks"     "git config set"
+rb 2 "git checkout -- CLAUDE.md"                   "git checkout"
+rb 2 "gh api -X PUT repos/o/r/contents/CLAUDE.md"   "gh api PUT"
+rb 2 "gh api -XDELETE repos/o/r/contents/CLAUDE.md" "gh api -X glued"
+rb 2 "gh api -f content=x repos/o/r/contents/CLAUDE.md" "gh api -f implies POST"
+rb 2 "gh api --input b.json repos/o/r/contents/CLAUDE.md" "gh api --input"
+rb 2 "gh api -H 'X-HTTP-Method-Override: PUT' repos/o/r/contents/CLAUDE.md" "gh api method override"
+rb 2 "gh api graphql --jq . CLAUDE.md"             "gh api graphql"
+rb 2 'cat $(echo .claude/settings.json)'           "command substitution"
+rb 2 'cat `echo x` CLAUDE.md'                     "backticks"
+rb 2 'cat <(echo) .claude/settings.json'           "process substitution"
+rb 2 'cat "$X" CLAUDE.md'                          "a variable"
+rb 2 "cat .claude/settings.json > /tmp/x"          "a redirect to a file"
+rb 2 "cat CLAUDE.md >> CLAUDE.md"                  "an append redirect"
+rb 2 "cat CLAUDE.md >&CLAUDE.md"                  ">& to a file"
+rb 2 "cat .claude/settings.json; rm CLAUDE.md"     "a read then a write"
+rb 2 "ls .claude && echo x > CLAUDE.md"            "a read then a redirect write"
+rb 2 "cat CLAUDE.md | sh"                          "a read piped to a shell"
+rb 2 "ls .claude | xargs rm"                       "xargs"
+rb 2 "cat CLAUDE.md & rm -f x"                     "a background job"
+rb 2 $'cat CLAUDE.md\nrm CLAUDE.md'                "a second line"
+rb 2 "cat <<EOF > CLAUDE.md"                       "a heredoc"
+rb 2 "X=1 cat CLAUDE.md"                           "an assignment prefix"
+rb 2 "./cat CLAUDE.md"                             "a command named by path"
+rb 2 "\\rm CLAUDE.md"                              "an escaped command word"
+rb 2 "cp .claude/settings.json /tmp/x"             "cp is no read"
+rb 2 "cat {CLAUDE.md,x}"                           "brace expansion"
+rb 2 "python3 -c 'print(open(\".claude/settings.json\").read())'" "a program run"
+# -- the secrets checks still apply to a proved read ---------------------
+rb 2 "cat .env"                                    "secrets: .env"
+rb 2 "grep -n KEY src/.env.production"             "secrets: .env.*"
+rb 2 "cat /home/x/.ssh/id_ed25519"                 "secrets: an ssh key"
+rb 2 "cat ~/.claude/.credentials.json"             "secrets: the Claude credentials file"
+rb 2 "grep x *.pem" "secrets: a glob that expands to a key" "$RO/keys"
+rb 2 "cat < .env"                                  "secrets: an input redirect"
+rb 2 "sed -n p secrets/a.txt"                      "secrets: a secrets directory"
+rb 0 "cat .env.example"                            "secrets: a template still reads"
+# The classifier also lists these shapes for the secrets check (see
+# tests/trimtab/test_bashread.py), but it only runs on a command the strict
+# scan refused, and the strict scan passes `git show HEAD:.env`,
+# `grep -f.env x` and `cd ~/.ssh && cat config` today: residuals of that
+# scan, unchanged by ADR 0092.
+rb 2 "git show HEAD:.env CLAUDE.md"                "secrets: a .env blob beside a harness path"
+rb 2 "grep -f.env x CLAUDE.md"                     "secrets: a glued flag value beside a harness path"
+rb 2 "cd /home/x/.ssh && cat config CLAUDE.md"     "secrets: cd into .ssh beside a harness path"
 
 echo "== guard-secrets =="
 t guard-secrets.sh 2 "write PEM block"           "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"KEY = \\\"$PEM\\\"\"}")"

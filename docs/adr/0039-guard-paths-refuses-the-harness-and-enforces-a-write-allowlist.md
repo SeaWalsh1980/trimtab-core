@@ -7,6 +7,12 @@ unchanged). This is a change to a security control; the operator authorised
 it in chat as step 4a of the autonomous-plan-runs plan. It lands in a pull
 request of its own.
 
+Superseded in part by ADR 0092 (2026-12-15): a Bash command that names a
+harness path passes when it is a read the classifier can prove, so the
+Consequence that `cat .claude/settings.json`, `git diff .github/` and a glob
+reaching `CLAUDE.md` are refused no longer holds. Writes are unchanged; see
+`docs/adr/0092-guard-paths-passes-a-bash-command-it-can-prove-only-reads.md`.
+
 Superseded in part by ADR 0066 (2026-11-12): the option row "Confine Bash
 writes too, by spotting write verbs", as far as it rejects any in-session
 check of shell writes, and the residual "Shell writes outside an allowlist are

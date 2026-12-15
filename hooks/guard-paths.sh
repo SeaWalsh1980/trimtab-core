@@ -11,7 +11,8 @@
 # ~/.claude/CLAUDE.md is a link (bootstrap always makes it one), without which
 # every call blocks. The harness layer (ADR 0039) adds `stat`, run once per
 # write to an existing file inside a repository to read its link count; a
-# missing `stat` blocks that write. `sed` was dropped for bash expansions after a missing one
+# missing `stat` blocks that write. python3 is optional: it runs the read-only
+# classifier (ADR 0092), and without it every refusal stands. `sed` was dropped for bash expansions after a missing one
 # was found to empty both the path and the command and allow everything. See
 # docs/adr/0001-guards-fail-closed-on-missing-dependencies.md.
 #
@@ -560,6 +561,9 @@ cp_check() {
 # as "mutating" is semantic detection, which must never be the sole defence,
 # and the verb surface (sed -i, tee, >, cp, patch, find -exec,
 # python3 -c, ...) is open-ended. A path set is enumerable; a verb set is not.
+# ADR 0092 narrows this for reads: a refused command that trimtab.bashread
+# can prove only reads, from an allowlist of commands and flags, is judged
+# like the Read tool (see gp_read_only below). Writes are unchanged.
 cp_scan_cmd() {
   local c="$1" r frag reset_f=1
   c="${c//\$\{HOME\}/${HOME:-}}";             c="${c//\$HOME/${HOME:-}}"
@@ -682,6 +686,7 @@ check_path "$file" "file access"
 #    the scanner exemption lists; and the authorised plans. A Bash command
 #    naming one of these paths is refused the same way, reads included: as
 #    with the control plane, a path set is enumerable and a verb set is not.
+#    A read trimtab.bashread can prove is the exception (ADR 0092).
 # 2. Default-deny, only where the repository has .claude/write-allowlist:
 #    an Edit, Write, MultiEdit or NotebookEdit outside the listed globs is
 #    refused. One glob per line, relative to the repository root, `#`
@@ -1154,6 +1159,60 @@ case "$tool" in
   *)    hl_check "$file" 1 "write to" ;;
 esac
 
+# ---- read-only bash (ADR 0092) -----------------------------------------
+# A command the strict scan refuses may still be a read it can prove:
+# trimtab.bashread parses the raw command (the payload, not the flattened
+# line above) with a quote-aware lexer and an allowlist of commands and
+# flags that cannot write or run a program. A proved read is judged like the
+# Read tool: only the secrets checks (check_path) apply, to every word that
+# may be a path and to every match of an unquoted glob. Anything not proved,
+# and any fault (no python3, a crash, a timeout), keeps the strict refusal:
+# this only ever narrows a refusal, so failing here fails closed.
+gp_read_glob() {   # $1 = an absolute glob; exits 2 when it cannot be judged
+  local -a hits=() parts=()
+  local m n=0 IFS=/
+  set -f
+  # shellcheck disable=SC2206
+  parts=( $1 )
+  for m in ${parts[@]+"${parts[@]}"}; do
+    [[ "$m" == *[\*\?\[]* ]] && n=$((n + 1))
+  done
+  (( n > hl_glob_max_parts )) && return 1
+  IFS=
+  set +f
+  shopt -s nocaseglob nullglob
+  (( hl_dotglob )) && shopt -s dotglob
+  # shellcheck disable=SC2206
+  hits=( $1 )
+  shopt -u nocaseglob nullglob dotglob
+  (( ${#hits[@]} > hl_glob_max_hits )) && return 1
+  for m in ${hits[@]+"${hits[@]}"}; do
+    check_path "$m" "shell read of"
+  done
+  return 0
+}
+
+gp_read_only() {   # $1 = the hook payload; exits 0 for a proved read, else returns
+  local here out rec
+  local -a bound=()
+  command -v python3 >/dev/null 2>&1 || return 0
+  here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")") || return 0
+  [[ -r "$here/run_module.py" ]] || return 0
+  command -v timeout >/dev/null 2>&1 && bound=(timeout -k 1 4)
+  # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
+  out=$(${bound[@]+"${bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
+          "$here/run_module.py" "$here/.." trimtab.bashread <<<"$1" 2>/dev/null) || return 0
+  while IFS= read -r rec; do
+    case "$rec" in
+      '') ;;
+      P*) check_path "${rec#P}" "shell read of" ;;
+      G*) gp_read_glob "${rec#G}" || return 0 ;;
+      *)  return 0 ;;
+    esac
+  done <<<"$out"
+  exit 0
+}
+
 # ---- bash commands -----------------------------------------------------
 # Don't basename a whole command line — that only ever inspects the last
 # token. Pull out every path-shaped argument and check each one.
@@ -1180,21 +1239,33 @@ if [[ -n "$cmd" ]]; then
     # any protected path on the line.
   fi
 
-  cp_scan_cmd "$cmd"
+  gp_strict() {
+    cp_scan_cmd "$cmd"
 
-  # shellcheck disable=SC2086
-  for tok in $cmd; do
-    tok="${tok%[,;\"\')]}"
-    tok="${tok#[\"\'(]}"
-    [[ "$tok" == -* ]] && continue
-    [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || continue
-    # Relative tokens resolve against the hook's cwd, which the whole-string
-    # scan above cannot do.
-    cp_check "$tok" "shell command referencing"
-    tok_n="$cp_n"
-    check_path "$tok" "shell command referencing"
-    hl_check "$tok" 0 "shell command referencing" "$tok_n"
-  done
+    # shellcheck disable=SC2086
+    for tok in $cmd; do
+      tok="${tok%[,;\"\')]}"
+      tok="${tok#[\"\'(]}"
+      [[ "$tok" == -* ]] && continue
+      [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || continue
+      # Relative tokens resolve against the hook's cwd, which the whole-string
+      # scan above cannot do.
+      cp_check "$tok" "shell command referencing"
+      tok_n="$cp_n"
+      check_path "$tok" "shell command referencing"
+      hl_check "$tok" 0 "shell command referencing" "$tok_n"
+    done
+  }
+
+  # The strict scan runs first, in a subshell, so a command it passes costs
+  # no Python start. Its refusal is held, not printed, while the read-only
+  # classifier (ADR 0092) looks at the raw command.
+  if gp_refusal=$(gp_strict 2>&1 >/dev/null); then
+    exit 0
+  fi
+  gp_read_only "$payload"
+  printf '%s\n' "$gp_refusal" >&2
+  exit 2
 fi
 
 exit 0

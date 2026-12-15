@@ -90,6 +90,8 @@ command line names no path under the folder, so layer 1 lets it run.
   writes: "a path set is enumerable; a verb set is not". A `git` command can write or run code
   (`--output`, `-c core.hooksPath`), and a list of the safe ones is the semantic detection SEC-4
   refuses as a sole defence.
+  (Superseded in part by ADR 0092, 2026-12-15: guard-paths now passes a Bash read it can prove
+  from an allowlist of commands and flags, read-only git included.)
 - **Run the plan with `HOOK_ALLOW_HARNESS=1`.** That would lift layer 1 for the whole run. The run
   could then write the plan that authorises it, making an autonomous run wider than an
   interactive one, which AGW-2 forbids.
