@@ -222,8 +222,9 @@ t guard-bash.sh 0 "plain ls"                     "$(j Bash '{"command":"ls -la"}
 t guard-bash.sh 0 "ALLOW_DESTRUCTIVE prefix"     "$(j Bash '{"command":"ALLOW_DESTRUCTIVE=1 terraform destroy"}')"
 # The prefix lifts the rules for one simple command only: anything chained,
 # piped, backgrounded, on a later line or substituted after it is judged.
-adp() { t guard-bash.sh "$1" "ALLOW_DESTRUCTIVE: $3" \
-  "$(j Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")")"; }
+# JSON-escaped in bash (\ " newline), not python3: see the j() note above.
+adp() { local s=${2//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}
+  t guard-bash.sh "$1" "ALLOW_DESTRUCTIVE: $3" "$(j Bash "{\"command\":\"$s\"}")"; }
 adp 2 "ALLOW_DESTRUCTIVE=1 true; terraform destroy"      "a ; carries a second command"
 adp 2 "ALLOW_DESTRUCTIVE=1 true && terraform destroy"    "&& carries a second command"
 adp 2 "ALLOW_DESTRUCTIVE=1 true || terraform destroy"    "|| carries a second command"
@@ -236,6 +237,13 @@ adp 2 'ALLOW_DESTRUCTIVE=1 cat <(terraform destroy)'     "a process substitution
 adp 2 "true; ALLOW_DESTRUCTIVE=1 terraform destroy"      "the prefix not at the start"
 adp 0 "ALLOW_DESTRUCTIVE=1 rm -rf /srv/state"            "one rm, alone"
 adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x 2>&1"    "a redirect is no second command"
+adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x &>/dev/null" "&> is no background job"
+adp 2 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x |& tee log"  "|& is a pipe"
+adp 2 "ALLOW_DESTRUCTIVE=1 eval \$'true\\x3b terraform destroy'" "eval of an ANSI-C escaped ;"
+adp 2 "ALLOW_DESTRUCTIVE=1 bash -c \$'true\\nterraform destroy'" "bash -c of an ANSI-C escaped newline"
+adp 2 "ALLOW_DESTRUCTIVE=1 sh -c 'terraform destroy'"      "a shell's -c"
+adp 0 'ALLOW_DESTRUCTIVE=1 rm -rf /srv/x-$((1+1))'          "arithmetic is no substitution"
+adp 2 'ALLOW_DESTRUCTIVE=1 echo $((terraform destroy) )'   "\$(( ) ) is a substitution"
 t guard-bash.sh 0 "empty command, valid JSON"    "$(j Bash '{}')"
 t guard-bash.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
 

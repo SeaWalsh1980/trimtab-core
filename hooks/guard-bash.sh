@@ -11,8 +11,9 @@
 # See docs/adr/0001-guards-fail-closed-on-missing-dependencies.md.
 #
 # Override for a single command by prefixing it with:  ALLOW_DESTRUCTIVE=1
-#   — only when the rest is one simple command (no ; & | newline, backtick,
-#   $( or process substitution anywhere), and except the push rules, which the prefix does not lift: the model can
+#   — only when the rest is one simple command: no ; & | newline, backtick,
+#   $( $' or process substitution anywhere, and no eval or shell -c.
+#   The prefix never lifts the push rules: the model can
 #   type a prefix itself, so it is no override for a rule that must hold
 #   (docs/adr/0036-guard-bash-refuses-force-pushes-and-pushes-to-the-default-branch.md).
 # Override for a whole session:  export HOOK_ALLOW_DESTRUCTIVE=1
@@ -191,7 +192,8 @@ This hook refuses destructive infrastructure commands. Do not retry the same
 command or look for an unguarded route. If this operation is genuinely
 required, stop and ask the operator to run it themselves in a terminal, or to
 re-issue it prefixed with ALLOW_DESTRUCTIVE=1 — do not add that prefix on
-your own initiative.
+your own initiative. The prefix lifts one simple command only: a chained,
+piped or substituted command must be split, or run in a terminal.
 EOF
   exit 2
 }
@@ -762,12 +764,25 @@ BACKSTOP='git[[:space:]]+((-C|-c)[[:space:]]*[^[:space:]]+[[:space:]]+)*push([[:
 # quoted or not. `ALLOW_DESTRUCTIVE=1 true; terraform destroy` used to lift
 # every rule for the command after the `;`. The model can type the prefix
 # itself, which is why it lifts nothing that must hold (the push rules above).
+# ANSI-C quoting ($'\x3b', $'\n') spells a separator without one in the text,
+# and eval or a shell's -c runs that text as more commands, so the prefix
+# lifts nothing for either.
+AD_INTERP='^([[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)*[[:space:]]+((env|command|exec|nohup|sudo|time)[[:space:]]+)*(eval|([^[:space:]]*/)?(ba|da|z|k|fi)?sh([[:space:]]+[^[:space:]]+)*[[:space:]]+-[a-zA-Z]*c)([[:space:]]|$)'
+# Arithmetic `$(( ))` is no substitution: one with no parens or `$` inside
+# is dropped before the `$(` test. `$((cmd) )` is a substitution in bash, and
+# keeps its `$(`.
+AD_ARITH='\$\(\([[:alnum:]_ 	+*/%<>=!~^?:,.-]*\)\)'
 if [[ "$cmd" =~ ^[[:space:]]*ALLOW_DESTRUCTIVE=1[[:space:]] ]]; then
   ad_rest=${cmd#*ALLOW_DESTRUCTIVE=1}
   # A redirect that names a descriptor (`2>&1`, `&>f`, `>&2`) is no separator.
   ad_rest=${ad_rest//'&>'/}; ad_rest=${ad_rest//'>&'/}; ad_rest=${ad_rest//'<&'/}
+  while [[ "$ad_rest" =~ $AD_ARITH ]]; do
+    ad_rest=${ad_rest/"${BASH_REMATCH[0]}"/}
+  done
   if [[ "$ad_rest" != *[\;\&\|\`$'\n'$'\r']* && "$ad_rest" != *'$('* \
-        && "$ad_rest" != *'<('* && "$ad_rest" != *'>('* ]]; then
+        && "$ad_rest" != *"\$'"* \
+        && "$ad_rest" != *'<('* && "$ad_rest" != *'>('* ]] \
+     && ! [[ "$ad_rest" =~ $AD_INTERP ]]; then
     exit 0
   fi
 fi
