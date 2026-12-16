@@ -81,8 +81,8 @@ skip() { printf '  \033[90m·\033[0m %s\n' "$1"; }
 # env_key <settings file> <KEY>: the value under "env"; empty when the file or
 # the key is absent. A file that exists but cannot be read as settings (not JSON,
 # not an object, "env" not an object) is exit 3, never an empty value: callers use
-# the result to decide which probes run, and an empty value would skip one, or
-# widen a pack switch of "none" to every pack, without a word. See unreadable().
+# the result to decide which checks run, and an empty value would skip one
+# without a word. See unreadable().
 env_key() {
   python3 - "$1" "$2" <<'PY'
 import json, sys
@@ -411,13 +411,20 @@ for position, (name, layer) in enumerate(layers):
         refuse(name, "sets disableAllHooks")
 
 # Bootstrap owns the TRIMTAB_* env keys: the instance's root changes per
-# machine, and the pack switch and private pattern file come from the
-# validated instance.json, never from a settings layer.
+# machine, and the private pattern file comes from the validated
+# instance.json, never from a settings layer. TRIMTAB_SECRET_PACKS is retired:
+# guard-secrets, its only reader, is gone (docs/adr/0095-drop-guard-secrets.md),
+# so a layer that still sets it has the key removed, with a note.
 env = merged.setdefault("env", {})
 v = json.loads(values)
 owned = {"TRIMTAB_INSTANCE": inst_root,
-         "TRIMTAB_SECRET_PACKS": v["env"]["TRIMTAB_SECRET_PACKS"],
          "TRIMTAB_SECRET_PATTERNS": v["env"]["TRIMTAB_SECRET_PATTERNS"]}
+retired = ("TRIMTAB_SECRET_PACKS",)
+for key in retired:
+    if key in env:
+        print(f"note: a settings layer set {key}; nothing reads it any more and bootstrap removed it",
+              file=sys.stderr)
+        env.pop(key)
 for key, value in owned.items():
     prior = env.get(key)
     if prior is not None and prior != value:
@@ -452,11 +459,10 @@ else
     note "wrote settings.json"
   fi
 fi
-# A relative private pattern path in the live file means the guards that read
-# it would block every call (they refuse a relative value), whatever the
-# comparison above found: name it.
-# Read once: the same value is the private pattern file the probe in section 5
-# runs against. An unreadable file is reported here, once.
+# A relative private pattern path in the live file means guard-paths blocks
+# every call and `trimtab scrub` refuses to run (both refuse a relative value),
+# whatever the comparison above found: name it. An unreadable file is reported
+# here, once.
 pat=$(env_key "$target" TRIMTAB_SECRET_PATTERNS) || { unreadable "settings.json"; pat=""; }
 if [[ $CHECK_ONLY -eq 1 && -n "$pat" && "$pat" != /* ]]; then
   note "TRIMTAB_SECRET_PATTERNS in settings.json is not an absolute path"
@@ -630,53 +636,14 @@ probe_guard() {
   fi
 }
 
-# The PEM header is assembled at runtime, as in tests/guard-tests.sh, so no
-# literal key header ever appears in this file: guard-secrets would refuse the
-# edit that wrote it, and every secret scanner would flag the repo.
-pem="-----BEGIN RSA PRIVATE"
-pem="$pem KEY-----"
 probe_guard guard-bash.sh "a destructive command" \
   '{"tool_name":"Bash","tool_input":{"command":"terraform destroy"}}'
 probe_guard guard-paths.sh "a read of a .env file" \
   '{"tool_name":"Read","tool_input":{"file_path":"/x/.env"}}'
-probe_guard guard-secrets.sh "a PEM private key in written content" \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"/tmp/x/probe.py\",\"content\":\"KEY = '$pem'\"}}"
-# Each enabled signature pack must block its own sample (ADR 0008). The
-# switch comes from the generated settings, not this shell: unset or empty
-# means every shipped pack, "none" means no pack.
-if [[ $settings_bad -eq 1 ]]; then
-  # Already reported. Running the probes against "every pack" would test packs a
-  # switch of "none" never asked for, so none run.
-  skip "pack and pattern-file probes skipped: settings.json cannot be read (reported above)"
-  packs=none
-else
-  packs=$(env_key "$CLAUDE_HOME/settings.json" TRIMTAB_SECRET_PACKS) || { unreadable "settings.json"; packs=none; }
-fi
-pack_list=()
-if [[ -z "$packs" ]]; then
-  for f in "$BASE"/hooks/secrets.d/*.patterns; do
-    [[ -e "$f" ]] || continue
-    f=${f##*/}; pack_list+=("${f%.patterns}")
-  done
-elif [[ "$packs" != none ]]; then
-  IFS=',' read -r -a pack_list <<<"$packs"
-fi
-for pack in ${pack_list[@]+"${pack_list[@]}"}; do
-  probe_file="$BASE/hooks/secrets.d/$pack.probe"
-  [[ -r "$probe_file" ]] || die "signature pack $pack has no probe file"
-  while IFS= read -r first && IFS= read -r rest; do
-    [[ -z "$first" ]] && continue
-    sample="$first$rest"
-    TRIMTAB_SECRET_PACKS="$pack" probe_guard guard-secrets.sh "a $pack sample" \
-      "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"/tmp/x/probe.py\",\"content\":\"v = '$sample'\"}}"
-    IFS= read -r _ || true
-  done <"$probe_file"
-done
 probe_guard guard-security.sh "an edit to a CI workflow" \
   '{"tool_name":"Edit","tool_input":{"file_path":"/tmp/x/.github/workflows/ci.yml"}}'
 probe_guard guard-github.sh "a PR opened as anything but a draft" \
   '{"tool_name":"Bash","tool_input":{"command":"gh pr create --title t --body b"}}'
-unset pem
 
 # session-mode is the classifier guard-paths sources (ADR 0041). Installed
 # broken, guard-paths refuses every write inside a repository and no session
@@ -982,23 +949,6 @@ elif [[ $CHECK_ONLY -eq 1 ]]; then
   note "guard-mcp.sh or pr-monitor-record.sh not linked into $CLAUDE_HOME — set_monitor probe skipped"
 else
   die "guard-mcp.sh or pr-monitor-record.sh not linked into $CLAUDE_HOME after section 3 — refusing to report a successful install with an unverified set_monitor check"
-fi
-# The declared private pattern file must parse with guard-secrets' own parser:
-# a benign write has to pass with it. The guard refuses a relative path or an
-# unreadable file, so a bad declaration fails here and not on the first edit.
-if [[ -n "$pat" && -x "$CLAUDE_HOME/hooks/guard-secrets.sh" ]]; then
-  set +e
-  printf '%s' '{"tool_name":"Write","tool_input":{"file_path":"/tmp/x/probe.py","content":"print(42)"}}' \
-    | TRIMTAB_SECRET_PATTERNS="$pat" "$CLAUDE_HOME/hooks/guard-secrets.sh" >/dev/null 2>&1
-  rc_pat=$?
-  set -e
-  if [[ $rc_pat -eq 0 ]]; then
-    ok "the private pattern file parses with guard-secrets' own parser"
-  elif [[ $CHECK_ONLY -eq 1 ]]; then
-    note "guard-secrets returned $rc_pat on benign content with the declared TRIMTAB_SECRET_PATTERNS — it is relative, unreadable or does not parse"
-  else
-    die "guard-secrets returned $rc_pat on benign content with the private pattern file — it does not parse, or cannot be read"
-  fi
 fi
 
 # ---- 5b. the CLI reaches sessions by name -------------------------------

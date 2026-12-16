@@ -854,8 +854,7 @@ def cmd_instance(args) -> int:
             "schema_version": instance.SCHEMA_VERSION, "root": str(base), "repo": found.repo,
             "base": {"repo": found.base_repo, "sha": found.base_sha},
             "accounts": {"admin": found.admin, "agent": found.agent, "approver": found.approver},
-            "env": {"TRIMTAB_SECRET_PACKS": instance.packs_env(found),
-                    "TRIMTAB_SECRET_PATTERNS": str(patterns) if patterns else None},
+            "env": {"TRIMTAB_SECRET_PATTERNS": str(patterns) if patterns else None},
         }))
         return 0
     repo = roots.instance_repo(base)

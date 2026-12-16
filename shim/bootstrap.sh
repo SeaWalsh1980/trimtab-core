@@ -76,7 +76,6 @@ fields=$(python3 -I - "$INSTANCE/instance.json" <<'PY'
 import json, re, sys
 from pathlib import PurePosixPath
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-PACK = re.compile(r"[a-z0-9-]+")
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 APP_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,33}\[bot\]")
 def bad(why):
@@ -131,13 +130,7 @@ for key in guards:
         bad(f"guards.{key}: no file holds routine or environment IDs; remove the key")
     if key not in ("secrets_packs", "secrets_patterns"):
         bad(f"guards.{key}: unknown key")
-if "secrets_packs" in guards:
-    packs = guards["secrets_packs"]
-    if packs != "none":
-        if not isinstance(packs, list) or not packs:
-            bad('guards.secrets_packs must be a non-empty list of pack names, or "none"')
-        if not all(isinstance(p, str) and PACK.fullmatch(p) and p != "none" for p in packs):
-            bad("guards.secrets_packs: each pack name is lower-case letters, digits and hyphens")
+# guards.secrets_packs is accepted and ignored: guard-secrets, its only reader, is gone (ADR 0095).
 if "secrets_patterns" in guards:
     path = guards["secrets_patterns"]
     if (not isinstance(path, str) or not path or path.startswith(("/", "~")) or "\\" in path

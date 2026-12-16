@@ -4,8 +4,8 @@ The base of Trimtab: a harness for Claude Code and the loop that improves
 it.
 
 Trimtab does two jobs. It **guards** a Claude Code session: PreToolUse hooks
-that block destructive commands, reads of credential files, secrets written
-into files, edits to the controls that review change (CI workflows,
+that block destructive commands, reads and writes of credential files, edits
+to the controls that review change (CI workflows,
 CODEOWNERS, Claude Code settings and hooks), and the GitHub writes the
 operator owns (a PR opened as anything but a draft, an approving review,
 resolving a review thread, an API write to the default branch; ADR 0037; and
@@ -130,23 +130,19 @@ Linux is the only tested platform. Known gaps, not yet handled:
   frozen copy; the hooks are bash; there is no systemd. WSL behaves as
   Linux and is expected to work, but is untested.
 
-## Secret signature packs
+## Secrets in written content
 
-`hooks/guard-secrets.sh` always applies its built-in signatures (PEM keys,
-GCP service-account JSON, AWS, GitHub, Telegram, `sk-` keys, JWTs). Vendor
-signatures ship as packs in `hooks/secrets.d/` (`<pack>.patterns`, one
-`<ERE><TAB><label>` per line, with a split `<pack>.probe` sample that
-bootstrap and the guard tests join and require to be blocked).
+No hook scans what a session writes for secret-shaped content. guard-secrets
+did, and was dropped (docs/adr/0095-drop-guard-secrets.md): the machines hold
+no keys to leak, and GitGuardian scans every PR commit on the server.
+guard-paths still refuses reads and writes of credential files (`.env`, key
+files, `secrets/`).
 
-- With `TRIMTAB_SECRET_PACKS` unset or empty, **every shipped pack
-  applies**. A machine that has not set the switch loses nothing.
-- A comma-separated list (`TRIMTAB_SECRET_PACKS=zoho,google`) narrows it to
-  those packs.
-- `none` leaves only the built-ins.
-- `TRIMTAB_SECRET_PATTERNS=<file>` adds private patterns in the same format.
-
-A pack named but missing, an unreadable pattern file, or a malformed line
-blocks every write until fixed: the guards fail closed.
+The instance's private pattern file (`guards.secrets_patterns` in
+`instance.json`, written to `TRIMTAB_SECRET_PATTERNS` by bootstrap, one
+`<ERE><TAB><label>` per line) is still read by `trimtab scrub`, and
+guard-paths protects it from edits. `guards.secrets_packs` is accepted and
+ignored.
 
 ## Running the tests
 

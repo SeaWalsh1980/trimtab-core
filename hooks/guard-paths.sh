@@ -457,7 +457,7 @@ cp_norm() {
 }
 
 # `trimtab scrub` (trimtab/scrub.py) reads the private pattern file named here;
-# guard-secrets, its reader before, is removed (PR #232). Protect it by its
+# guard-secrets, its reader before, is removed (ADR 0095). Protect it by its
 # normalised path, or a value spelt with `.` or `..` would never equal the
 # normalised path an Edit names, and would go unprotected. A value that is not
 # absolute blocks every call: scrub refuses one too, and a relative value, or a

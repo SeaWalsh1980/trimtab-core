@@ -838,7 +838,6 @@ def hook_input(hook, cwd):
     return {
         "guard-paths.sh": (tool("Read", {"file_path": "/p/app/main.py"}), []),
         "guard-bash.sh": (tool("Bash", {"command": "git push origin main"}), []),
-        "guard-secrets.sh": (tool("Write", {"file_path": "/p/app/x.py", "content": "print(42)"}), []),
         "guard-security.sh": (tool("Edit", {"file_path": "/p/.github/workflows/ci.yml"}), []),
         "guard-mcp.sh": (tool("mcp__srv__create_item", {"name": "x"}), []),
         "guard-github.sh": (tool("Bash", {"command": "gh pr create --draft"}), []),
