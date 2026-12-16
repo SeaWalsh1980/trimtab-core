@@ -801,8 +801,10 @@ fi
 # GCS bulk delete. `rm` may follow the tool directly (`gsutil rm`,
 # `gcloud storage rm`) or after options (`gsutil -m rm`); the pattern used to
 # need a word between them, so the direct forms passed.
-[[ "$cmd" =~ (gsutil|gcloud[[:space:]]+storage)([[:space:]]+[^[:space:]]+)*[[:space:]]+rm[[:space:]] ]] \
-  && [[ "$cmd" =~ (-[rR]|--recursive|\*) ]] \
+# A recursive flag must be a whole word: `-r` inside `gs://my-reports/a.txt`
+# is no flag.
+[[ "$cmd" =~ ${CMD_START}(gsutil|gcloud[[:space:]]+storage)([[:space:]]+[^[:space:]]+)*[[:space:]]+rm[[:space:]] ]] \
+  && [[ "$cmd" =~ [[:space:]](-[A-Za-z]*[rR][A-Za-z]*|--recursive)([[:space:]]|$)|\* ]] \
   && block "recursive or wildcard object delete"
 
 # Terraform
