@@ -809,15 +809,19 @@ fi
 # up to the next separator or comment, so `gsutil rm gs://b/a.txt && ls *.log`
 # is no bulk delete. A `#` is only taken as a comment when no quote comes
 # before it: in `gsutil rm "gs://b/a #x" -r` it is part of an argument.
+# `-I` (`--read-paths-from-stdin`) reads the delete list from stdin, so it is
+# a bulk delete like `-r`. Wildcards are `*`, `?` and a `[...]` class.
 GCS_START=$'(^|[[:space:];&|(`/"\'])'
 GCS_WORD=$'[^[:space:];&|\n]'
 GCS_SEG=$'[^;&|\n]*'
 GCS_FLAG_END=$'([[:space:];&|)`"\']|$)'
+GCS_BULK_FLAG='(-[A-Za-z]*[rRI][A-Za-z]*|--recursive|--read-paths-from-stdin)'
+GCS_WILD='[*?]|\[[^]]+\]'
 if [[ "$cmd" =~ ${GCS_START}(gsutil|gcloud[[:space:]]+((alpha|beta)[[:space:]]+)?storage)([[:space:]]+${GCS_WORD}+)*[[:space:]]+rm[[:space:]]${GCS_SEG} ]]; then
   gcs_seg="${BASH_REMATCH[0]}"
   gcs_pre="${gcs_seg%%[[:space:]]#*}"
   [[ "$gcs_pre" == *[\"\']* ]] || gcs_seg="$gcs_pre"
-  [[ "$gcs_seg" =~ [[:space:]](-[A-Za-z]*[rR][A-Za-z]*|--recursive)${GCS_FLAG_END}|\* ]] \
+  [[ "$gcs_seg" =~ [[:space:]]${GCS_BULK_FLAG}${GCS_FLAG_END}|${GCS_WILD} ]] \
     && block "recursive or wildcard object delete"
 fi
 
