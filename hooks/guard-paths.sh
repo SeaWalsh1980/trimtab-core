@@ -1407,6 +1407,57 @@ case "$tool" in
 esac
 
 # ---- bash commands -----------------------------------------------------
+# A Bash word with a glob character reads whatever the shell expands it to,
+# which the literal deny-list check never sees: `cat ~/.claude/.cred*` read
+# the Claude login. Expand it as the shell would (bash's own pathname
+# expansion, no exec; a pattern component that starts with `.` matches dot
+# files, as in the shell, and `*` does too when the command turns dotglob on)
+# and put every match through the deny lists. Only the deny lists: an
+# interactive session's harness and control-plane globs stay allowed
+# (ADR 0097); a run's are judged by hl_glob_hits as before. The bounds are
+# hl_glob_max_parts and hl_glob_max_hits, failing closed, for the reason
+# given there: a hook killed at its timeout does not block.
+dl_glob_check() {   # $1 = a Bash word containing * ? or [
+  local w="$1" m n=0 restore_f=0 restore_dot=0 restore_null=0
+  local -a hits=() parts=()
+  case "$w" in
+    '~')                w="${HOME:-}" ;;
+    '~/'*)              w="${HOME:-}/${w#\~/}" ;;
+    '$HOME/'*)          w="${HOME:-}/${w#\$HOME/}" ;;
+    '${HOME}/'*)        w="${HOME:-}/${w#\$\{HOME\}/}" ;;
+  esac
+  [[ "$w" == /* ]] || w="${cwd:-$PWD}/$w"
+  [[ -o noglob ]] && restore_f=1
+  set -f
+  local IFS=/
+  # shellcheck disable=SC2206
+  parts=( $w )
+  for m in ${parts[@]+"${parts[@]}"}; do
+    [[ "$m" == *[\*\?\[]* ]] && n=$((n + 1))
+  done
+  if (( n > hl_glob_max_parts )); then
+    (( restore_f )) || set +f
+    deny "shell command with a glob too broad to check against the protected files; narrow it" "$1"
+  fi
+  IFS=
+  shopt -q dotglob || restore_dot=1
+  shopt -q nullglob || restore_null=1
+  set +f
+  shopt -s nullglob
+  (( hl_dotglob )) && shopt -s dotglob
+  # shellcheck disable=SC2206
+  hits=( $w )
+  (( restore_f )) && set -f
+  (( restore_dot )) && shopt -u dotglob
+  (( restore_null )) && shopt -u nullglob
+  (( ${#hits[@]} > hl_glob_max_hits )) \
+    && deny "shell command with a glob too broad to check against the protected files; narrow it" "$1"
+  for m in ${hits[@]+"${hits[@]}"}; do
+    check_path "$m" "shell command with a glob that expands to"
+  done
+  return 0
+}
+
 # Don't basename a whole command line — that only ever inspects the last
 # token. Pull out every path-shaped argument and check each one.
 if [[ -n "$cmd" ]]; then
@@ -1461,6 +1512,7 @@ if [[ -n "$cmd" ]]; then
     [[ "$tok" == -* ]] && continue
     [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || continue
     check_path "$tok" "shell command referencing"
+    [[ "$tok" == *[\*\?\[]* ]] && dl_glob_check "$tok"
     (( gp_strict )) || continue
     # Relative tokens resolve against the hook's cwd, which the whole-string
     # scan above cannot do.

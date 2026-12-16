@@ -1918,6 +1918,15 @@ t guard-security.sh 2 "t5: guard-security refuses a repo's .claude/hooks/" "$(j 
 # Still refused in every session.
 t guard-paths.sh 2 "t5 refused: cat .env"                        "$(j Bash '{"command":"cat .env"}')" "$T5_R"
 t guard-paths.sh 2 "t5 refused: cat the Claude login"            "$(j Bash '{"command":"cat ~/.claude/.credentials.json"}')"
+# A glob is judged by what the shell expands it to, against the deny lists only.
+mkdir -p "$T5_H/Documents/a"; : > "$T5_H/.claude/.credentials.json"
+t guard-paths.sh 2 "t5 refused: a glob onto the Claude login"     "$(j Bash '{"command":"cat ~/.claude/.cred*"}')"
+t guard-paths.sh 2 "t5 refused: a dot glob in the config dir"     "$(j Bash '{"command":"cat ~/.claude/.*"}')"
+t guard-paths.sh 2 "t5 refused: globs in every component"         "$(j Bash '{"command":"cat ~/.c*/.cr*"}')"
+t guard-paths.sh 2 "t5 refused: a relative glob onto the login"   "$(j Bash '{"command":"cat .claude/.cr*"}')" "$T5_H"
+t guard-paths.sh 2 "t5 refused: a glob too broad to check"        "$(j Bash '{"command":"ls /*/*/*/*"}')"
+t guard-paths.sh 0 "t5 pass: a glob over the live rules"          "$(j Bash '{"command":"cat ~/.claude/rules/*.md"}')"
+t guard-paths.sh 0 "t5 pass: a glob over ordinary files"          "$(j Bash '{"command":"ls ~/Documents/*"}')"
 t guard-paths.sh 2 "t5 refused: Grep of ~/.config/gh"            "$(j Grep "{\"pattern\":\"x\",\"path\":\"$T5_H/.config/gh\"}")"
 t guard-paths.sh 2 "t5 refused: Edit the live settings"          "$(e Edit "$T5_H/.claude/settings.json")"
 t guard-paths.sh 2 "t5 refused: mv the config dir away"          "$(j Bash '{"command":"mv ~/.claude /tmp/x"}')"
