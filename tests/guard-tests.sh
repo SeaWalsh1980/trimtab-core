@@ -220,6 +220,22 @@ t guard-bash.sh 2 "curl pipe to shell"           "$(j Bash '{"command":"curl -fs
 t guard-bash.sh 2 "dropdb"                       "$(j Bash '{"command":"dropdb appdb"}')"
 t guard-bash.sh 0 "plain ls"                     "$(j Bash '{"command":"ls -la"}')"
 t guard-bash.sh 0 "ALLOW_DESTRUCTIVE prefix"     "$(j Bash '{"command":"ALLOW_DESTRUCTIVE=1 terraform destroy"}')"
+# The prefix lifts the rules for one simple command only: anything chained,
+# piped, backgrounded, on a later line or substituted after it is judged.
+adp() { t guard-bash.sh "$1" "ALLOW_DESTRUCTIVE: $3" \
+  "$(j Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")")"; }
+adp 2 "ALLOW_DESTRUCTIVE=1 true; terraform destroy"      "a ; carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 true && terraform destroy"    "&& carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 true || terraform destroy"    "|| carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 echo x | dropdb appdb"        "a pipe carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 sleep 1 & terraform destroy"  "a background job carries a second command"
+adp 2 $'ALLOW_DESTRUCTIVE=1 true\nterraform destroy'      "a second line"
+adp 2 'ALLOW_DESTRUCTIVE=1 echo $(terraform destroy)'    "a command substitution"
+adp 2 'ALLOW_DESTRUCTIVE=1 echo `terraform destroy`'     "backticks"
+adp 2 'ALLOW_DESTRUCTIVE=1 cat <(terraform destroy)'     "a process substitution"
+adp 2 "true; ALLOW_DESTRUCTIVE=1 terraform destroy"      "the prefix not at the start"
+adp 0 "ALLOW_DESTRUCTIVE=1 rm -rf /srv/state"            "one rm, alone"
+adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x 2>&1"    "a redirect is no second command"
 t guard-bash.sh 0 "empty command, valid JSON"    "$(j Bash '{}')"
 t guard-bash.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
 

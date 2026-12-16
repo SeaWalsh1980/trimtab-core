@@ -11,7 +11,8 @@
 # See docs/adr/0001-guards-fail-closed-on-missing-dependencies.md.
 #
 # Override for a single command by prefixing it with:  ALLOW_DESTRUCTIVE=1
-#   — except the push rules, which the prefix does not lift: the model can
+#   — only when the rest is one simple command (no ; & | newline, backtick,
+#   $( or process substitution anywhere), and except the push rules, which the prefix does not lift: the model can
 #   type a prefix itself, so it is no override for a rule that must hold
 #   (docs/adr/0036-guard-bash-refuses-force-pushes-and-pushes-to-the-default-branch.md).
 # Override for a whole session:  export HOOK_ALLOW_DESTRUCTIVE=1
@@ -755,7 +756,21 @@ BACKSTOP='git[[:space:]]+((-C|-c)[[:space:]]*[^[:space:]]+[[:space:]]+)*push([[:
   && block_push "git push --force (use --force-with-lease on a pull-request branch)"
 
 # --- escape hatch: one command ------------------------------------------
-[[ "$cmd" =~ ^[[:space:]]*ALLOW_DESTRUCTIVE=1[[:space:]] ]] && exit 0
+# The prefix lifts the rules below for the one simple command it stands
+# before, and only when nothing else rides along: no separator, pipe,
+# background job or line break, and no substitution, anywhere in the text,
+# quoted or not. `ALLOW_DESTRUCTIVE=1 true; terraform destroy` used to lift
+# every rule for the command after the `;`. The model can type the prefix
+# itself, which is why it lifts nothing that must hold (the push rules above).
+if [[ "$cmd" =~ ^[[:space:]]*ALLOW_DESTRUCTIVE=1[[:space:]] ]]; then
+  ad_rest=${cmd#*ALLOW_DESTRUCTIVE=1}
+  # A redirect that names a descriptor (`2>&1`, `&>f`, `>&2`) is no separator.
+  ad_rest=${ad_rest//'&>'/}; ad_rest=${ad_rest//'>&'/}; ad_rest=${ad_rest//'<&'/}
+  if [[ "$ad_rest" != *[\;\&\|\`$'\n'$'\r']* && "$ad_rest" != *'$('* \
+        && "$ad_rest" != *'<('* && "$ad_rest" != *'>('* ]]; then
+    exit 0
+  fi
+fi
 
 # --- rules --------------------------------------------------------------
 # Ordered roughly by blast radius.
