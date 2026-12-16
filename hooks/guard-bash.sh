@@ -833,10 +833,32 @@ fi
 [[ "$cmd" =~ gcloud[[:space:]]+projects[[:space:]]+(delete|set-iam-policy) ]] \
   && block "project deletion or IAM policy replacement"
 
-# GCS bulk delete
-[[ "$cmd" =~ (gsutil|gcloud[[:space:]]+storage)[[:space:]].*[[:space:]]rm[[:space:]] ]] \
-  && [[ "$cmd" =~ (-r|--recursive|\*) ]] \
-  && block "recursive or wildcard object delete"
+# GCS bulk delete. `rm` may follow the tool directly (`gsutil rm`,
+# `gcloud storage rm`) or after options (`gsutil -m rm`); the pattern used to
+# need a word between them, so the direct forms passed.
+# A recursive flag must be a whole word: `-r` inside `gs://my-reports/a.txt`
+# is no flag.
+# The tool may also follow `/` (`/usr/bin/gsutil`), a backtick or a quote
+# (`sh -c "gsutil -m rm gs://b/*"`), and `gcloud alpha|beta storage` is the
+# same command. Flags and wildcards are judged in the tool's own command only,
+# up to the next separator or comment, so `gsutil rm gs://b/a.txt && ls *.log`
+# is no bulk delete. A `#` is only taken as a comment when no quote comes
+# before it: in `gsutil rm "gs://b/a #x" -r` it is part of an argument.
+# `-I` (`--read-paths-from-stdin`) reads the delete list from stdin, so it is
+# a bulk delete like `-r`. Wildcards are `*`, `?` and a `[...]` class.
+GCS_START=$'(^|[[:space:];&|(`/"\'])'
+GCS_WORD=$'[^[:space:];&|\n]'
+GCS_SEG=$'[^;&|\n]*'
+GCS_FLAG_END=$'([[:space:];&|)`"\']|$)'
+GCS_BULK_FLAG='(-[A-Za-z]*[rRI][A-Za-z]*|--recursive|--read-paths-from-stdin)'
+GCS_WILD='[*?]|\[[^]]+\]'
+if [[ "$cmd" =~ ${GCS_START}(gsutil|gcloud[[:space:]]+((alpha|beta)[[:space:]]+)?storage)([[:space:]]+${GCS_WORD}+)*[[:space:]]+rm[[:space:]]${GCS_SEG} ]]; then
+  gcs_seg="${BASH_REMATCH[0]}"
+  gcs_pre="${gcs_seg%%[[:space:]]#*}"
+  [[ "$gcs_pre" == *[\"\']* ]] || gcs_seg="$gcs_pre"
+  [[ "$gcs_seg" =~ [[:space:]]${GCS_BULK_FLAG}${GCS_FLAG_END}|${GCS_WILD} ]] \
+    && block "recursive or wildcard object delete"
+fi
 
 # Terraform
 [[ "$cmd" =~ terraform[[:space:]]+destroy ]]              && block "terraform destroy"
