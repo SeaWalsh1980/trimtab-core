@@ -220,12 +220,22 @@ def short_letters(arg: str, takes_value: str) -> tuple[str, bool]:
     return letters, False
 
 
-def refuse_long(args: list[str], prefixes: tuple[str, ...]) -> None:
+def refuse_long(args: list[str], names: tuple[str, ...]) -> None:
+    """Refuse a long flag that names one of `names`, in any spelling getopt_long accepts.
+
+    getopt_long and git's parse_options take any unambiguous prefix (`sort --out=f`), so a
+    flag refuses when it is a prefix of a forbidden name, or the name is a prefix of it (a
+    name ending in `*` covers a family such as `--pre*`).
+    """
     for a in args:
         if a == "--":
             return
-        for p in prefixes:
-            if a == p or a.startswith(p + "=") or (p.endswith("*") and a.startswith(p[:-1])):
+        flag = a.split("=", 1)[0]
+        if not flag.startswith("--") or len(flag) < 3:
+            continue
+        for n in names:
+            full = n.rstrip("*")
+            if full.startswith(flag) or flag.startswith(full):
                 raise Unsure(f"flag {a}")
 
 
@@ -240,7 +250,7 @@ def rule_find(args: list[str]) -> None:
 
 
 def rule_sort(args: list[str]) -> None:
-    refuse_long(args, ("--output", "--compress-program*"))
+    refuse_long(args, ("--output", "--compress-program"))
     skip = False
     for a in args:
         if skip:
@@ -262,7 +272,7 @@ def rule_file(args: list[str]) -> None:
 
 
 def rule_tree(args: list[str]) -> None:
-    refuse_long(args, ("--output*",))
+    refuse_long(args, ("--output",))
     for a in args:
         if a.startswith("-") and not a.startswith("--") and ("o" in a or "R" in a):
             raise Unsure("tree -o / -R")
@@ -417,14 +427,19 @@ GIT_READ = {"status", "log", "show", "diff", "blame", "annotate", "rev-parse", "
             "cat-file", "shortlog", "describe", "rev-list", "grep", "merge-base", "show-ref",
             "for-each-ref", "name-rev", "show-branch", "whatchanged", "count-objects",
             "check-ignore", "check-attr", "diff-tree", "diff-files", "diff-index", "cherry",
-            "range-diff", "version", "help"}
+            "range-diff", "version"}  # not help: it opens a pager or a browser
+
+
+GIT_FORBIDDEN_LONG = ("--output", "--output-directory", "--ext-diff", "--open-files-in-pager")
 
 
 def git_flags_ok(args: list[str]) -> None:
+    refuse_long(args, GIT_FORBIDDEN_LONG)
     for a in args:
         if a == "--":
             return
-        if a in ("--output", "--ext-diff") or a.startswith(("--output=", "-O", "--open-files-in-pager")):
+        # -O is grep's --open-files-in-pager (it runs a program); short flags cluster (`-iO`).
+        if a.startswith("-") and not a.startswith("--") and "O" in a:
             raise Unsure(f"git {a}")
 
 
