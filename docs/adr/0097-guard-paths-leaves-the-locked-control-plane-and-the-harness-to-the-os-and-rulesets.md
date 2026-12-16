@@ -96,6 +96,11 @@ one, following `cd` (ADR 0011). Its matcher covers the Edit family and Bash.
    app's directory and the Grep-root check (ADR 0094) apply to Read, Grep,
    Edit, Write, MultiEdit, NotebookEdit and every Bash token, unchanged.
    `cat .env` and `cat ~/.claude/.credentials.json` stay refused.
+   A Bash word holding a glob is expanded as the shell would and every match
+   is checked against these lists, so `cat ~/.claude/.cred*` is refused too.
+   This expansion judges the deny lists only, never the harness or the
+   control plane, and is capped (three wildcard components, 1000 matches),
+   refusing past either cap.
 
 2. **The Edit-family tools keep the control-plane check.** A write to
    `~/.claude`'s config names, the link targets, the snapshot store, the
