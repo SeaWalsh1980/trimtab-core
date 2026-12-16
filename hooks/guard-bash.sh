@@ -726,48 +726,178 @@ built_from_subst() {
 
 # subst_split <command>: OUTER is the command with each top-level `$(…)` and
 # `…` replaced by the word $SUBST, and INNER holds their bodies. The split
-# respects quotes: single quotes are literal, a substitution inside double
-# quotes still runs. Returns 1 when a substitution is not closed. Both the
-# naive and the quote-aware pass split a word at `(` and at a backtick, so
+# respects quotes: single quotes are literal, `$'…'` honours its backslash
+# escapes, and a substitution inside double quotes or an unquoted
+# here-document still runs. A here-document body inside a substitution is
+# skipped whole, so an apostrophe in a commit message is not read as a quote.
+# Returns 1 when a substitution is not closed. Both the naive and the
+# quote-aware pass split a word at `(` and at a backtick, so
 # `git -C $(pwd)/. push origin main` reached neither as one command; this
 # pass judges it whole (B2).
+# The walk jumps from one special character to the next on a shrinking copy,
+# in the C locale: indexing one character at a time copied the whole string
+# per step, and a long PR body then ran past the hook's timeout.
 subst_split() {
-  local s=$1 out="" c d j depth isq idq sq=0 dq=0 k=0 n=${#1}
-  INNER=()
-  while (( k < n )); do
-    c=${s:k:1}
-    if (( sq )); then out+=$c; [[ "$c" == "'" ]] && sq=0; (( k++ )); continue; fi
-    if [[ "$c" == '\' ]]; then out+=${s:k:2}; (( k+=2 )); continue; fi
-    if [[ "$c" == "'" ]] && (( ! dq )); then sq=1; out+=$c; (( k++ )); continue; fi
-    if [[ "$c" == '"' ]]; then dq=$(( 1 - dq )); out+=$c; (( k++ )); continue; fi
-    if [[ "${s:k:2}" == '$(' ]]; then
-      depth=1; j=$(( k + 2 )); isq=0; idq=0
-      while (( j < n && depth > 0 )); do
-        d=${s:j:1}
-        if (( isq )); then [[ "$d" == "'" ]] && isq=0
-        elif [[ "$d" == '\' ]]; then (( j++ ))
-        elif [[ "$d" == "'" ]] && (( ! idq )); then isq=1
-        elif [[ "$d" == '"' ]]; then idq=$(( 1 - idq ))
-        elif (( ! idq )) && [[ "$d" == '(' ]]; then (( depth++ ))
-        elif (( ! idq )) && [[ "$d" == ')' ]]; then (( depth-- ))
-        fi
-        (( j++ ))
-      done
-      (( depth == 0 )) || return 1
-      INNER+=( "${s:k+2:j-k-3}" ); out+='$SUBST'; k=$j; continue
-    fi
-    if [[ "$c" == '`' ]]; then
-      j=$(( k + 1 ))
-      while (( j < n )) && [[ "${s:j:1}" != '`' ]]; do
-        [[ "${s:j:1}" == '\' ]] && (( j++ ))
-        (( j++ ))
-      done
-      (( j < n )) || return 1
-      INNER+=( "${s:k+1:j-k-1}" ); out+='$SUBST'; k=$(( j + 1 )); continue
-    fi
-    out+=$c; (( k++ ))
+  local LC_ALL=C
+  INNER=(); SS_OUT=""
+  ss_top "$1" n || return 1
+  OUTER=$SS_OUT
+}
+
+# ss_top <text> <state>: walks <text>, appending to SS_OUT and INNER. State
+# n is plain shell text; h is an unquoted here-document body, where quotes
+# are literal but substitutions run. Also s (single quotes), d (double
+# quotes) and a (`$'…'`) while walking.
+ss_top() {
+  local r=$1 q=$2 pre c set spec t b
+  local -a hd=()
+  while [[ -n "$r" ]]; do
+    case $q in
+      s) set="[']" ;;
+      a) set="[\\\\']" ;;
+      d) set='["\\$`]' ;;
+      h) set='[\\$`]' ;;
+      *) set=$'[\'"\\\\$`<\n]' ;;
+    esac
+    pre=${r%%$set*}; SS_OUT+=$pre; r=${r:${#pre}}
+    [[ -n "$r" ]] || break
+    c=${r:0:1}
+    case $q$c in
+      [adhn]'\') SS_OUT+=${r:0:2}; r=${r:2}; continue ;;
+      s"'"|a"'") q=n ;;
+      n"'") q=s ;;
+      n'"') q=d ;;
+      d'"') q=n ;;
+      [dhn]'$')
+        if [[ "${r:1:1}" == '(' ]]; then
+          r=${r:2}; ss_body || return 1
+          INNER+=( "$SS_S" ); SS_OUT+='$SUBST'; continue
+        elif [[ $q == n && "${r:1:1}" == "'" ]]; then
+          SS_OUT+="\$'"; r=${r:2}; q=a; continue
+        fi ;;
+      [dhn]'`')
+        r=${r:1}; ss_tick || return 1
+        INNER+=( "$SS_S" ); SS_OUT+='$SUBST'; continue ;;
+      n'<')
+        if [[ "$r" == '<<<'* ]]; then SS_OUT+='<<<'; r=${r:3}; continue
+        elif [[ "$r" == '<<'* ]]; then
+          ss_hd_op; SS_OUT+=$SS_T; hd+=( "$SS_HD" ); continue
+        fi ;;
+      n$'\n')
+        SS_OUT+=$c; r=${r:1}
+        for spec in ${hd[@]+"${hd[@]}"}; do
+          ss_hd_body "$spec"; t=$SS_T; b=$SS_B
+          if [[ "${spec:0:1}" == 0 ]]; then
+            ss_top "$b" h || return 1; SS_OUT+=${t:${#b}}
+          else
+            SS_OUT+=$t
+          fi
+        done
+        hd=(); continue ;;
+    esac
+    SS_OUT+=$c; r=${r:1}
   done
-  OUTER=$out
+}
+
+# ss_body: the caller's r starts just after `$(`. SS_S is the body up to the
+# matching `)`, which is consumed. Returns 1 when it is not closed.
+ss_body() {
+  local depth=1 q=n pre c set spec
+  local -a hd=()
+  SS_S=""
+  while :; do
+    case $q in
+      s) set="[']" ;;
+      d) set='["\\]' ;;
+      a) set="[\\\\']" ;;
+      *) if (( ${#hd[@]} )); then set=$'[\'"\\\\()<$\n]'; else set=$'[\'"\\\\()<$]'; fi ;;
+    esac
+    pre=${r%%$set*}; SS_S+=$pre; r=${r:${#pre}}
+    [[ -n "$r" ]] || return 1
+    c=${r:0:1}
+    case $q$c in
+      [adn]'\') SS_S+=${r:0:2}; r=${r:2}; continue ;;
+      s"'"|a"'") q=n ;;
+      n"'") q=s ;;
+      n'"') q=d ;;
+      d'"') q=n ;;
+      n'(') (( depth++ )) ;;
+      n')') if (( --depth == 0 )); then r=${r:1}; return 0; fi ;;
+      n'$') if [[ "${r:1:1}" == "'" ]]; then SS_S+="\$'"; r=${r:2}; q=a; continue; fi ;;
+      n'<')
+        if [[ "$r" == '<<<'* ]]; then SS_S+='<<<'; r=${r:3}; continue
+        elif [[ "$r" == '<<'* ]] && (( depth == 1 )); then
+          ss_hd_op; SS_S+=$SS_T; hd+=( "$SS_HD" ); continue
+        fi ;;
+      n$'\n')
+        SS_S+=$c; r=${r:1}
+        for spec in ${hd[@]+"${hd[@]}"}; do ss_hd_body "$spec"; SS_S+=$SS_T; done
+        hd=(); continue ;;
+    esac
+    SS_S+=$c; r=${r:1}
+  done
+}
+
+# ss_tick: the caller's r starts just after a backtick. SS_S is the body up
+# to the closing backtick, which is consumed. Returns 1 when it is not closed.
+ss_tick() {
+  local pre
+  SS_S=""
+  while :; do
+    pre=${r%%[\\\`]*}; SS_S+=$pre; r=${r:${#pre}}
+    [[ -n "$r" ]] || return 1
+    if [[ "${r:0:1}" == '`' ]]; then r=${r:1}; return 0; fi
+    SS_S+=${r:0:2}; r=${r:2}
+  done
+}
+
+# ss_hd_op: the caller's r starts at `<<`. Consumes the operator and its
+# delimiter word into SS_T. SS_HD is <quoted 0|1><strip 0|1><delimiter>.
+ss_hd_op() {
+  local strip=0 qd=0 w="" c pre
+  SS_T='<<'; r=${r:2}
+  if [[ "$r" == -* ]]; then strip=1; SS_T+=-; r=${r:1}; fi
+  pre=${r%%[!$' \t']*}; SS_T+=$pre; r=${r:${#pre}}
+  while [[ -n "$r" ]]; do
+    c=${r:0:1}
+    case $c in
+      "'"|'"')
+        pre=${r:1}; pre=${pre%%"$c"*}; w+=$pre
+        SS_T+=${r:0:${#pre}+2}; r=${r:${#pre}+2}; qd=1 ;;
+      '\') w+=${r:1:1}; SS_T+=${r:0:2}; r=${r:2}; qd=1 ;;
+      [$' \t\n;&|<>()']) break ;;
+      *) w+=$c; SS_T+=$c; r=${r:1} ;;
+    esac
+  done
+  SS_HD=$qd$strip$w
+}
+
+# ss_hd_body <spec>: the caller's r starts at a here-document body. Consumes
+# it and its delimiter line: SS_B is the body, SS_T all that was consumed
+# (SS_B first). An unterminated body runs to the end.
+ss_hd_body() {
+  local strip=${1:1:1} w=${1:2} t line ln n
+  SS_B=""; SS_T=""
+  if (( ! strip )); then
+    t=$'\n'$r
+    if [[ "$t" == *$'\n'"$w"$'\n'* ]]; then
+      t=${t%%$'\n'"$w"$'\n'*}; SS_B=${t:1}
+      n=$(( ${#t} + ${#w} + 1 )); SS_T=${r:0:n}; r=${r:n}
+    elif [[ "$t" == *$'\n'"$w" ]]; then
+      t=${t%$'\n'"$w"}; SS_B=${t:1}; SS_T=$r; r=""
+    else
+      SS_B=$r; SS_T=$r; r=""
+    fi
+    return 0
+  fi
+  while [[ -n "$r" ]]; do
+    line=${r%%$'\n'*}; ln=$line
+    while [[ "$ln" == $'\t'* ]]; do ln=${ln:1}; done
+    SS_T+=$line; r=${r:${#line}}
+    if [[ -n "$r" ]]; then SS_T+=$'\n'; r=${r:1}; fi
+    [[ "$ln" == "$w" ]] && return 0
+    SS_B+=$line$'\n'
+  done
 }
 
 # What makes a command worth judging, once quotes are removed: it names push,
@@ -808,7 +938,9 @@ scan_command() {
     subst_split "$1" \
       || block_push "git push beside a command substitution the guard cannot parse (fail closed)"
     outer=$OUTER; inner=( ${INNER[@]+"${INNER[@]}"} )
-    scan_command "$outer" 0
+    # An unchanged command holds no substitution that runs (a `$(` in single
+    # quotes is literal); judging it again would recurse without end.
+    [[ "$outer" == "$1" ]] || scan_command "$outer" 0
     for x in ${inner[@]+"${inner[@]}"}; do scan_command "$x" 0; done
     vcwd=$start; sub=$s0; last_cd=$l0
   fi
