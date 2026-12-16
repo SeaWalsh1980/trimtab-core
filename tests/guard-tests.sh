@@ -1676,6 +1676,13 @@ t guard-secrets.sh 0 "localhost dev DSN anywhere" "$(j Write "{\"file_path\":\"/
 t guard-secrets.sh 2 "prod DSN even in tests (non-local host)" "$(j Write "{\"file_path\":\"/p/tests/test_db.py\",\"content\":\"DSN = \\\"$DSN_PROD\\\"\"}")"
 t guard-secrets.sh 0 "secret-name assignment outside tests still blocks? no – this one is a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"changeme-changeme-changeme\""}')"
 t guard-secrets.sh 2 "secret-name long literal outside tests" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+# A placeholder exempts only its own assignment: one elsewhere in the content
+# used to let every real secret beside it through (B6).
+t guard-secrets.sh 2 "real secret on a line after a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"# set API_KEY=<your-key>\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 2 "real secret on the same line as a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"changeme-changeme-changeme\"; client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 2 "real secret beside a name: example line" "$(j Write '{"file_path":"/p/app/cfg.py","content":"name: example-app\npassword = \"Zq8vN3kLp0Rt5sW2yX7aB4cD\""}')"
+t guard-secrets.sh 0 "two placeholder assignments" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your-api-key-goes-here-please\"\nclient_secret = \"changeme-changeme-changeme\""}')"
+t guard-secrets.sh 0 "placeholder beside a short value" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"<your-key>\"\ntimeout = 30"}')"
 t guard-secrets.sh 0 "hook:allow-secret marker"  "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"  # hook:allow-secret"}')"
 t guard-secrets.sh 0 "benign code"               "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
 t guard-secrets.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
