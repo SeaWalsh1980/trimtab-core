@@ -155,7 +155,7 @@ fi
 chown -R "$OPUID:$OPUID" "$SBX/src.git" "$H" "$SBX/base" 2>/dev/null || chown -R "$OPUID:$OPUID" "$SBX/src.git" "$H"
 
 # ---- 1. the old layout: installed from a working checkout ----------------
-wc=$H/Documents/Trimtab
+wc=$H/Documents/instance
 as_op git clone --quiet "$SBX/src.git" "$wc"
 echo '{"env": {"OPT_TEST_MACHINE": "1"}}' | as_op tee "$wc/machine.json" >/dev/null
 out=$(as_op "$wc/bootstrap.sh" --no-timer 2>&1) || { echo "$out"; fail "old-layout bootstrap from the working checkout"; }

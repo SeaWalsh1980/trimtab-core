@@ -2,7 +2,9 @@
 # Install the live trimtab from a separate checkout under /opt/trimtab, so the
 # config directory stops linking into a working checkout. Run as yourself:
 #
-#   scripts/opt/opt-install.sh [bootstrap options, e.g. --no-timer]
+#   TRIMTAB_INSTANCE_URL=<instance clone URL> \
+#   TRIMTAB_WORKING_CHECKOUT=<your working checkout of the instance> \
+#     scripts/opt/opt-install.sh [bootstrap options, e.g. --no-timer]
 #
 # It asks sudo for two things only: to create /opt/trimtab and to hand it to
 # you for the install. lock.sh later hands it to root. Then it clones the
@@ -11,23 +13,25 @@
 # XDG_DATA_HOME=/opt/trimtab/data, and checks that every link in the config
 # directory resolves under /opt/trimtab.
 #
-#   TRIMTAB_INSTANCE_URL  what to clone (default: the SeaWalsh1980/Trimtab
-#                         repository on GitHub, with your own git credentials)
+#   TRIMTAB_INSTANCE_URL  required: what to clone, with your own git
+#                         credentials. The base names no deployment, so there
+#                         is no default.
 #   TRIMTAB_INSTANCE_REF  branch to check out (default: the remote's default)
-#   TRIMTAB_WORKING_CHECKOUT  where machine.json is copied from
-#                         (default: ~/Documents/Trimtab)
+#   TRIMTAB_WORKING_CHECKOUT  where machine.json is copied from, if set; the
+#                         checkout the live install linked into until now
 # and the variables lib.sh lists.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=scripts/opt/lib.sh
 . "$here/lib.sh"
 
-URL=${TRIMTAB_INSTANCE_URL:-https://github.com/SeaWalsh1980/Trimtab.git}
+URL=${TRIMTAB_INSTANCE_URL:-}
 REF=${TRIMTAB_INSTANCE_REF:-}
-WORKING=${TRIMTAB_WORKING_CHECKOUT:-$HOME/Documents/Trimtab}
+WORKING=${TRIMTAB_WORKING_CHECKOUT:-}
 
 [[ $EUID -ne 0 ]] || die "run this as yourself, not as root: the clone and the install are yours until lock.sh"
 [[ "$OP_USER" == "$(id -un)" ]] || die "TRIMTAB_USER ($OP_USER) is not you; the install runs as the operator"
 command -v git >/dev/null || die "git is required"
+[[ -n "$URL" || -d "$OPT/instance/.git" ]] || die "set TRIMTAB_INSTANCE_URL to the instance repository to clone"
 
 echo "trimtab /opt install: $OPT for $OP_USER, config directory $CLAUDE_HOME"
 
@@ -81,14 +85,14 @@ fi
 # 4. This machine's overlay (gitignored, so a clone has none).
 if [[ -f "$inst/machine.json" ]]; then
   ok "machine.json already in $inst"
-elif [[ -f "$WORKING/machine.json" ]]; then
+elif [[ -n "$WORKING" && -f "$WORKING/machine.json" ]]; then
   cp -- "$WORKING/machine.json" "$inst/machine.json"
   ok "copied machine.json from $WORKING"
   if grep -qF -- "$WORKING" "$inst/machine.json"; then
     warn "machine.json names $WORKING; check whether those paths should now name $inst"
   fi
 else
-  info "no machine.json in $WORKING; installing without a machine overlay"
+  info "no machine.json in ${WORKING:-(TRIMTAB_WORKING_CHECKOUT not set)}; installing without a machine overlay"
 fi
 
 # 5. Bootstrap, with the store under the install root.

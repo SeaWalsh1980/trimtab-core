@@ -12,13 +12,13 @@ stops a session rewriting its own guards.
 | | Before | After `opt-install.sh` + `lock.sh` |
 |---|---|---|
 | `~/.claude/hooks`, `bin` | yours, linking to `~/.local/share/trimtab/core/<sha>` (yours) | root's, linking to `/opt/trimtab/data/trimtab/core/<sha>` (root's) |
-| `~/.claude/rules`, `CLAUDE.md` | yours, linking into `~/Documents/Trimtab`, a working checkout: any session working there edits the live rules | root's, linking into `/opt/trimtab/instance` (root's) |
+| `~/.claude/rules`, `CLAUDE.md` | yours, linking into your working checkout of the instance: any session working there edits the live rules | root's, linking into `/opt/trimtab/instance` (root's) |
 | `~/.claude/commands`, `agents`, `skills` | yours | root's, with every link and entry in them |
 | `~/.claude/settings.json` | yours, mode 664 | root's, mode 644 |
 | `~/.claude` | yours, mode 775 | `root:<your group>`, mode 1770 (sticky) |
 | Everything else in `~/.claude` (`projects/`, `todos/`, `session-env/`, `.credentials.json`, `history.jsonl`, ...) | yours | still yours |
 | `echo x >> ~/.claude/settings.json`, `sed -i`, `rm`, `mv ~/.claude/hooks`, `ln -sfn` | work | EACCES / EPERM |
-| Updating | `git pull` in `~/Documents/Trimtab`, then `./bootstrap.sh` | `scripts/opt/update.sh` (unlock, pull, bootstrap, lock) |
+| Updating | `git pull` in the working checkout, then `./bootstrap.sh` | `scripts/opt/update.sh` (unlock, pull, bootstrap, lock) |
 
 Why root ownership and the sticky bit, not `chmod`: you can undo a `chmod` on
 a file you own. And if a folder is writable, `mv` and `sed -i` replace the file
@@ -36,7 +36,7 @@ prints each one before it runs.
 
 | Script | Does |
 |---|---|
-| `opt-install.sh [bootstrap options]` | Checks that sudo works, then creates `/opt/trimtab` and gives it to you for the install. Clones SeaWalsh1980/Trimtab to `/opt/trimtab/instance` and copies `machine.json` from `~/Documents/Trimtab` if there is one. Adds `/opt/trimtab/instance` to git's `safe.directory` (see below). Runs `XDG_DATA_HOME=/opt/trimtab/data /opt/trimtab/instance/bootstrap.sh`, then checks that every link in `~/.claude` resolves under `/opt/trimtab`. Safe to re-run. Refuses if `/opt/trimtab` is already locked. |
+| `opt-install.sh [bootstrap options]` | Checks that sudo works, then creates `/opt/trimtab` and gives it to you for the install. Clones `TRIMTAB_INSTANCE_URL` (required; the base names no deployment) to `/opt/trimtab/instance` and copies `machine.json` from `TRIMTAB_WORKING_CHECKOUT` if it is set and has one. Adds `/opt/trimtab/instance` to git's `safe.directory` (see below). Runs `XDG_DATA_HOME=/opt/trimtab/data /opt/trimtab/instance/bootstrap.sh`, then checks that every link in `~/.claude` resolves under `/opt/trimtab`. Safe to re-run. Refuses if `/opt/trimtab` is already locked. |
 | `lock.sh` | Refuses if any install link resolves outside `/opt/trimtab`. Otherwise: `chown -R root:root /opt/trimtab` and removes group and other write; `chown -h root:root` on `settings.json`, `CLAUDE.md`, `hooks`, `bin`, `rules` and `output-styles`; `chown -R` on `commands/`, `agents/` and `skills/`; then `chown root:<your group> ~/.claude` and `chmod 1770`. It records the directory's old mode in `/opt/trimtab/.unlocked-mode`, then reads back the ownership chain. |
 | `unlock.sh` | Reverses `lock.sh`. Owners go back to you, and `~/.claude` gets its recorded mode back (0775 if none was recorded). Moves and deletes nothing. |
 | `update.sh [bootstrap options]` | Close every Claude session first. Unlocks, runs `git -C /opt/trimtab/instance pull --ff-only`, re-runs bootstrap with the same `XDG_DATA_HOME`, then locks again. It locks again even when the unlock stops part way, or the pull or bootstrap fails. If `lock.sh` itself refuses, it says loudly that the install is **unlocked**. |
@@ -60,8 +60,12 @@ links change under a running session.
    change:
 
    ```bash
-   scripts/opt/opt-install.sh
+   TRIMTAB_INSTANCE_URL=<instance clone URL> TRIMTAB_WORKING_CHECKOUT=<working checkout> scripts/opt/opt-install.sh
    ```
+
+   The URL is the instance repository's, cloned with your own git
+   credentials. The working checkout is the one the live install links into
+   today, where `machine.json` is.
 
    It must end with `installed.`, with every link shown resolving under
    `/opt/trimtab`. Then check what bootstrap itself reports:
@@ -111,8 +115,8 @@ scripts/opt/update.sh
 
 Do not `git pull` in `/opt/trimtab/instance` by hand: it is root's. Do not run
 the instance's `bootstrap.sh` while locked either: its writes fail, and the
-shim cannot read the root-owned snapshot (see below). `~/Documents/Trimtab`
-stays a normal working checkout for developing the rules. Changes reach the
+shim cannot read the root-owned snapshot (see below). Your working checkout
+stays a normal one for developing the rules. Changes reach the
 live install only through a merge to the instance's default branch and an
 `update.sh`.
 
@@ -125,11 +129,11 @@ scripts/opt/unlock.sh
 ```
 
 ```bash
-~/Documents/Trimtab/bootstrap.sh
+<working checkout>/bootstrap.sh
 ```
 
 The second command relinks `hooks`, `bin`, `rules`, `CLAUDE.md` and the
-per-entry links back into `~/.local/share/trimtab` and `~/Documents/Trimtab`.
+per-entry links back into `~/.local/share/trimtab` and the working checkout.
 That is the state before step 1. `/opt/trimtab` is then unused and yours; delete
 it when you are sure (`sudo rm -rf /opt/trimtab`). Remove the git
 `safe.directory` entry too:
