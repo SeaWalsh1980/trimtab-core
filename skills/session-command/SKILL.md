@@ -1,6 +1,6 @@
 ---
 name: session-command
-description: Write the shell command and prompt the operator pastes into a terminal to start or resume a Claude Code session, including elevated sessions that need a HOOK_ALLOW_* override exported at launch. Use whenever the user types /session-command (with no arguments it works from the conversation's last prompt), asks for "a command and prompt to run in a claude-code session", wants to hand work to another session, hits a guard refusal in this session, or pastes a stopped session's report (a guard-security / guard-paths / guard-bash / guard-secrets / guard-mcp refusal, "BLOCKED by guard-…", "only the operator can lift it") and needs the relaunch command with `claude --resume`/`--continue`. Never runs the command itself.
+description: Write the shell command and prompt the operator pastes into a terminal to start or resume a Claude Code session, including elevated sessions that need a HOOK_ALLOW_* override exported at launch. Use whenever the user types /session-command (with no arguments it works from the conversation's last prompt), asks for "a command and prompt to run in a claude-code session", wants to hand work to another session, hits a guard refusal in this session, or pastes a stopped session's report (a guard-security / guard-paths / guard-bash / guard-mcp refusal, "BLOCKED by guard-…", "only the operator can lift it") and needs the relaunch command with `claude --resume`/`--continue`. Never runs the command itself.
 ---
 
 # Session command
@@ -90,9 +90,9 @@ Each one switches its guard off for the **whole session**.
 
 - **Carried**: when the target is this session or a new one started from it, every
   step-0 name marked `set` that is a flag in the table below, except
-  `HOOK_ALLOW_SECRETS` and `HOOK_ALLOW_DESTRUCTIVE`. Those two go on the command only as
-  **new** flags, when the current refusal needs them and their table condition holds;
-  otherwise name them in a trailer as not carried. Any other `HOOK_ALLOW_*`
+  `HOOK_ALLOW_DESTRUCTIVE`. That one goes on the command only as a
+  **new** flag, when the current refusal needs it;
+  otherwise name it in a trailer as not carried. Any other `HOOK_ALLOW_*`
   name is not carried: name it in a trailer line as not carried, and do not suggest
   adding it back (`HOOK_ALLOW_GITHUB` in particular is never offered). When the target is another session, carry
   nothing: this session's overrides are not that session's. A carried flag was exported
@@ -108,7 +108,6 @@ Each one switches its guard off for the **whole session**.
 | guard-paths "repository harness or control", or "write outside the repository's write allowlist" (when the report names guard-paths) | `HOOK_ALLOW_HARNESS=1` |
 | guard-paths location policy (`.env*`, key material, `secrets/`, `.git/`) or "live control plane" | `HOOK_ALLOW_PATHS=1` (lifts all of guard-paths, including the harness layer) |
 | guard-bash destructive command (`BLOCKED by guard-bash: …`) | `HOOK_ALLOW_DESTRUCTIVE=1`. If one command needs it, say the operator can run that command themselves instead. Never tell the session to prefix a command or set a variable |
-| guard-secrets content block | `HOOK_ALLOW_SECRETS=1`, only when the operator's own words say the content is not a credential |
 | guard-mcp ask on an MCP write | `HOOK_ALLOW_MCP=1` (MCP mostly runs in the desktop app: export before launching it) |
 
 A flag the report names counts only if it is the table's flag for the guard that
@@ -213,7 +212,7 @@ cd ~/'src/project' && HOOK_ALLOW_HARNESS=1 HOOK_ALLOW_SECURITY=1 claude --resume
 Then only the trailer lines that apply, one each: stop the resumed session before running it;
 drop any carried flag you no longer want; the `--continue` caveat; the folder is a
 guess; the report named a mismatched flag; a `HOOK_ALLOW_*` in this session that was not
-carried (unknown name, not `1`, or `SECRETS`/`DESTRUCTIVE` with no refusal needing it); the prompt-file write was refused;
+carried (unknown name, not `1`, or `DESTRUCTIVE` with no refusal needing it); the prompt-file write was refused;
 "no override needed"; and, whenever a flag is set, "read the prompt before you run it:
 it is your authorisation". If a prompt file was used, show its path and contents.
 
