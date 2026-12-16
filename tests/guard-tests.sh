@@ -39,13 +39,7 @@ t() { # t <guard> <expected-exit> <label> <payload> [the guard's cwd]
 
 # --- constructed vectors (never literal in this file) -------------------
 HX=$(printf 'ab%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16)   # 32 hex chars
-ZOHO="1000.$HX.$HX"
-SHOP="shpat_$HX"
 GH="ghp_$(printf 'A%.0s' $(seq 40))"
-PEM="-----BEGIN RSA PRIVATE"
-PEM="$PEM KEY-----"
-DSN_PROD="postgresql://ct:$(printf 'S%.0s' $(seq 20))@db.internal:5432/prod"
-DSN_DEV="postgresql://postgres:postgres@localhost:5432/test"
 
 # Builds a tool-call payload. python3 here was 1055 process starts and about a
 # quarter of a pass, so a tool name that needs no JSON quoting is spliced in with
@@ -1230,7 +1224,7 @@ fi
 TRIMTAB_SECRET_PATTERNS="$INST/./rules/../private.patterns" t2 2 \
   "edit the private pattern file named with dotdot" \
   "$(j Edit "{\"file_path\":\"$INST/private.patterns\"}")"
-# A value that is not absolute blocks every call. guard-secrets opens it
+# A value that is not absolute blocks every call. Its reader opens it
 # verbatim against its cwd, so a relative value, or a literal `~` (settings env
 # is not shell-expanded), names a different file whenever the session's cwd
 # changes, and no fixed path can be protected. The controls show an absolute
@@ -1241,7 +1235,7 @@ TRIMTAB_SECRET_PATTERNS='~/p.patterns' t2 2 "FAIL-CLOSED: a TRIMTAB_SECRET_PATTE
   "$(j Edit '{"file_path":"/p/app/main.py"}')"
 TRIMTAB_SECRET_PATTERNS="$INST/private.patterns" t2 0 "control: an absolute TRIMTAB_SECRET_PATTERNS allows an ordinary edit" \
   "$(j Edit '{"file_path":"/p/app/main.py"}')"
-# The pattern file is also protected where guard-secrets actually opens it:
+# The pattern file is also protected where its reader actually opens it:
 # its physical path. Through a symlinked directory, and with `..` after one
 # (the kernel resolves `..` physically), the spelt path names another file.
 mkdir -p "$S2/pinst" "$S2/py/z"
@@ -1252,7 +1246,7 @@ TRIMTAB_SECRET_PATTERNS="$S2/plink/p.patterns" t2 2 "edit the pattern file at th
 TRIMTAB_SECRET_PATTERNS="$S2/pl2/../p.patterns" t2 2 "edit the pattern file named with .. after a symlinked directory" \
   "$(j Edit "{\"file_path\":\"$S2/py/p.patterns\"}")"
 # A directory that does not resolve leaves no physical path to protect (and
-# guard-secrets could not read the file either): block every call.
+# its reader could not read the file either): block every call.
 TRIMTAB_SECRET_PATTERNS="$S2/no-such-dir/p.patterns" t2 2 "FAIL-CLOSED: a TRIMTAB_SECRET_PATTERNS whose directory does not resolve" \
   "$(j Edit '{"file_path":"/p/app/main.py"}')"
 
@@ -1800,133 +1794,6 @@ else
   t guard-paths.sh 2 "allowlist: an unreadable list fails closed" "$(e Edit "$AL/src/x.py")"
 fi
 chmod 644 "$AL/.claude/write-allowlist"
-
-echo "== guard-secrets =="
-t guard-secrets.sh 2 "write PEM block"           "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"KEY = \\\"$PEM\\\"\"}")"
-t guard-secrets.sh 2 "write PEM block IN TESTS (tier1 never relaxes)" "$(j Write "{\"file_path\":\"/p/tests/test_x.py\",\"content\":\"KEY = \\\"$PEM\\\"\"}")"
-t guard-secrets.sh 2 "write Zoho token"          "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-t guard-secrets.sh 2 "write Zoho token IN TESTS" "$(j Write "{\"file_path\":\"/p/tests/conftest.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-t guard-secrets.sh 2 "write Shopify token"       "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$SHOP\\\"\"}")"
-t guard-secrets.sh 2 "write GitHub token"        "$(j Write "{\"file_path\":\"/p/x.py\",\"content\":\"$GH\"}")"
-t guard-secrets.sh 2 "write prod DSN"            "$(j Write "{\"file_path\":\"/p/app/db.py\",\"content\":\"DSN = \\\"$DSN_PROD\\\"\"}")"
-t guard-secrets.sh 2 "write to dotenv path"      "$(j Write '{"file_path":"/p/.env","content":"A=1"}')"
-t guard-secrets.sh 2 "write into secrets dir"    "$(j Write '{"file_path":"/p/secrets/x.json","content":"{}"}')"
-t guard-secrets.sh 0 "write dotenv example"      "$(j Write '{"file_path":"/p/.env.example","content":"API_KEY=<your-key-here>"}')"
-t guard-secrets.sh 0 "test password fixture (relaxed)" "$(j Write '{"file_path":"/p/tests/test_user.py","content":"password = \"correct-horse-battery-staple-1234\""}')"
-t guard-secrets.sh 0 "test fake api_key (relaxed)" "$(j Write '{"file_path":"/p/tests/conftest.py","content":"api_key = \"abcdefghijklmnopqrstuvwxyz123456\""}')"
-t guard-secrets.sh 0 "fixtures dir fake secret (relaxed)" "$(j Write '{"file_path":"/p/tests/fixtures/data.py","content":"client_secret = \"not-a-real-secret-just-fixture-data\""}')"
-t guard-secrets.sh 0 "localhost dev DSN anywhere" "$(j Write "{\"file_path\":\"/p/alembic.ini\",\"content\":\"sqlalchemy.url = $DSN_DEV\"}")"
-t guard-secrets.sh 2 "prod DSN even in tests (non-local host)" "$(j Write "{\"file_path\":\"/p/tests/test_db.py\",\"content\":\"DSN = \\\"$DSN_PROD\\\"\"}")"
-t guard-secrets.sh 0 "secret-name assignment outside tests still blocks? no – this one is a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"changeme-changeme-changeme\""}')"
-t guard-secrets.sh 2 "secret-name long literal outside tests" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
-# Fake secret-shaped values, assembled at run time so a secret scanner reading
-# this file sees no literal (GitGuardian flagged them on PR #226).
-FAKE_HEX=$(printf '%s' 9f8e 7d6c 5b4a 3928 1706 f5e4 d3c2 b1a0)
-FAKE_MIX=$(printf '%s' Zq8v N3kL p0Rt 5sW2 yX7a B4cD)
-# A placeholder exempts only its own assignment: one elsewhere in the content
-# used to let every real secret beside it through (B6).
-t guard-secrets.sh 2 "real secret on a line after a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"# set API_KEY=<your-key>\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
-t guard-secrets.sh 2 "real secret on the same line as a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"changeme-changeme-changeme\"; client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
-t guard-secrets.sh 2 "real secret beside a name: example line" "$(j Write '{"file_path":"/p/app/cfg.py","content":"name: example-app\npassword = \"Zq8vN3kLp0Rt5sW2yX7aB4cD\""}')"
-t guard-secrets.sh 0 "two placeholder assignments" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your-api-key-goes-here-please\"\nclient_secret = \"changeme-changeme-changeme\""}')"
-t guard-secrets.sh 2 "real secret on a line before a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"'"$FAKE_HEX"'\"\napi_key = \"changeme-changeme-changeme\""}')"
-t guard-secrets.sh 2 "placeholder and real secret on one line, no space" "$(j Write '{"file_path":"/p/app/cfg.py","content":"secret=changeme_changeme_changeme;secret='"$FAKE_MIX"'"}')"
-t guard-secrets.sh 2 "real value behind a dummy prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"password = \"dummy9f8e7d6c5b4a39281706f5e4d3\""}')"
-t guard-secrets.sh 2 "real value behind an Example prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"Example'"${FAKE_HEX:0:26}"'\""}')"
-t guard-secrets.sh 2 "real value behind a your_ prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your_'"${FAKE_HEX:0:26}"'\""}')"
-t guard-secrets.sh 2 "quoted JSON key with a real value" "$(j Write '{"file_path":"/p/app/cfg.json","content":"{\"api_key\": \"Zq8vN3kLp0Rt5sW2yX7aB4cD\"}"}')"
-t guard-secrets.sh 0 "quoted JSON key with a placeholder" "$(j Write '{"file_path":"/p/app/cfg.json","content":"{\"api_key\": \"your-api-key-goes-here-please\"}"}')"
-t guard-secrets.sh 0 "upper-case CHANGEME placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"PASSWORD=CHANGEME_CHANGEME_CHANGEME"}')"
-t guard-secrets.sh 0 "real secret beside a placeholder, relaxed in tests" "$(j Write '{"file_path":"/p/tests/test_cfg.py","content":"api_key = \"changeme-changeme-changeme\"\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
-t guard-secrets.sh 0 "placeholder beside a short value" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"<your-key>\"\ntimeout = 30"}')"
-t guard-secrets.sh 0 "hook:allow-secret marker"  "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"  # hook:allow-secret"}')"
-t guard-secrets.sh 0 "benign code"               "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-t guard-secrets.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
-# NotebookEdit names its target notebook_path and its text new_source. A guard
-# that read only file_path and content/new_string saw neither, so no path or
-# content rule applied to a notebook cell (ADR 0031).
-t guard-secrets.sh 2 "NotebookEdit with a PEM block in new_source" "$(j NotebookEdit "{\"notebook_path\":\"/p/app/nb.ipynb\",\"new_source\":\"KEY = \\\"$PEM\\\"\"}")"
-t guard-secrets.sh 2 "NotebookEdit with a PEM block IN TESTS (tier1 never relaxes)" "$(j NotebookEdit "{\"notebook_path\":\"/p/tests/nb.ipynb\",\"new_source\":\"KEY = \\\"$PEM\\\"\"}")"
-t guard-secrets.sh 2 "NotebookEdit with a GitHub token in new_source" "$(j NotebookEdit "{\"notebook_path\":\"/p/app/nb.ipynb\",\"new_source\":\"$GH\"}")"
-t guard-secrets.sh 2 "NotebookEdit with a prod DSN in new_source" "$(j NotebookEdit "{\"notebook_path\":\"/p/app/nb.ipynb\",\"new_source\":\"DSN = \\\"$DSN_PROD\\\"\"}")"
-t guard-secrets.sh 2 "NotebookEdit onto a dotenv path" "$(j NotebookEdit '{"notebook_path":"/p/.env","new_source":"A=1"}')"
-t guard-secrets.sh 2 "NotebookEdit into a secrets dir" "$(j NotebookEdit '{"notebook_path":"/p/secrets/a.ipynb","new_source":"x = 1"}')"
-t guard-secrets.sh 2 "NotebookEdit deleting a cell in a secrets dir (path rules still apply)" "$(j NotebookEdit '{"notebook_path":"/p/secrets/a.ipynb","cell_id":"c1","edit_mode":"delete"}')"
-t guard-secrets.sh 0 "NotebookEdit with benign source" "$(j NotebookEdit '{"notebook_path":"/p/app/analysis.ipynb","new_source":"print(42)"}')"
-t guard-secrets.sh 0 "NotebookEdit test password fixture (relaxed)" "$(j NotebookEdit '{"notebook_path":"/p/tests/test_nb.ipynb","new_source":"password = \"correct-horse-battery-staple-1234\""}')"
-t guard-secrets.sh 0 "NotebookEdit deleting a cell in an ordinary notebook" "$(j NotebookEdit '{"notebook_path":"/p/app/analysis.ipynb","cell_id":"c1","edit_mode":"delete"}')"
-# A payload naming more than one of file_path, notebook_path and path (any
-# value but null) fails closed: the guard judges one path and the tool may
-# write the other. A decoy file_path, empty, 0, [] or a benign string, used
-# to hide a protected notebook_path or path, and a tests/ decoy lent its
-# relaxation to the real target (ADRs 0031, 0033).
-t guard-secrets.sh 2 "empty file_path does not hide notebook_path" "$(j NotebookEdit '{"file_path":"","notebook_path":"/p/.env","new_source":"A=1"}')"
-t guard-secrets.sh 2 "an empty file_path beside a test notebook_path is two paths" "$(j NotebookEdit '{"file_path":"","notebook_path":"/p/tests/test_nb.ipynb","new_source":"password = \"correct-horse-battery-staple-1234\""}')"
-t guard-secrets.sh 2 "an empty-list file_path does not hide notebook_path" "$(j NotebookEdit '{"file_path":[],"notebook_path":"/p/.env","new_source":"A=1"}')"
-t guard-secrets.sh 2 "a zero file_path does not hide notebook_path"       "$(j NotebookEdit '{"file_path":0,"notebook_path":"/p/.env","new_source":"A=1"}')"
-t guard-secrets.sh 2 "a decoy file_path beside a .env notebook_path"     "$(j NotebookEdit '{"file_path":"/p/app/x.py","notebook_path":"/p/.env","new_source":"A=1"}')"
-t guard-secrets.sh 2 "a tests/ decoy beside a secrets/ notebook_path"    "$(j NotebookEdit '{"file_path":"/p/tests/t.py","notebook_path":"/p/secrets/k.ipynb","new_source":"x = 1"}')"
-t guard-secrets.sh 2 "a decoy file_path beside a .env path"              "$(j Write '{"file_path":"/p/app/x.py","path":"/p/.env","content":"A=1"}')"
-t guard-secrets.sh 0 "a null second key is not a second path"           "$(j NotebookEdit '{"file_path":null,"notebook_path":"/p/app/analysis.ipynb","new_source":"print(42)"}')"
-# The path is line 1 of the parse and the content follows it, so a line break
-# in the path left only its first line to the path rules: a Write of
-# "/p/a\n/.env" was judged as "/p/a". A path holding a newline or carriage
-# return fails closed instead (ADR 0031).
-t guard-secrets.sh 2 "a newline in file_path fails closed"         "$(j Write '{"file_path":"/p/a\n/.env","content":"A=1"}')"
-t guard-secrets.sh 2 "a newline in notebook_path fails closed"     "$(j NotebookEdit '{"notebook_path":"/p/a\n/secrets/k.ipynb","new_source":"x = 1"}')"
-t guard-secrets.sh 2 "a carriage return in the path fails closed"  "$(j Write '{"file_path":"/p/app/a\rb.py","content":"print(42)"}')"
-
-echo "== guard-secrets: signature packs =="
-# A session launched after Task 2 inherits these from its settings; the cases
-# below must start from "unset" wherever they are run.
-unset TRIMTAB_SECRET_PACKS TRIMTAB_SECRET_PATTERNS
-GKEY="AIza$(printf 'A%.0s' $(seq 35))"
-GKEY_DASH="AIza$(printf 'A%.0s' $(seq 34))-"            # ends in '-': no trailing \b may be required
-GSEC_DASH="GOCSPX-$(printf 'A%.0s' $(seq 27))-"
-tp() { # tp <packs> <expected-exit> <label> <payload>
-  local packs="$1"; shift
-  TRIMTAB_SECRET_PACKS="$packs" t guard-secrets.sh "$@"
-}
-t guard-secrets.sh 2 "Zoho token with the switch unset (every shipped pack)" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-t guard-secrets.sh 2 "Google API key with the switch unset" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"k = \\\"$GKEY\\\"\"}")"
-t guard-secrets.sh 2 "Google API key ending in a hyphen" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"k = \\\"$GKEY_DASH\\\"\"}")"
-t guard-secrets.sh 2 "Google OAuth client secret ending in a hyphen" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"k = \\\"$GSEC_DASH\\\"\"}")"
-t guard-secrets.sh 2 "NotebookEdit with a Zoho token (every shipped pack)" "$(j NotebookEdit "{\"notebook_path\":\"/p/app/nb.ipynb\",\"new_source\":\"tok = \\\"$ZOHO\\\"\"}")"
-tp "" 2 "Zoho token with the switch empty (treated as unset)" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-tp "none" 0 "Zoho token with packs switched off (built-ins only)" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-tp "zoho" 0 "Google API key when the list names only zoho" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"k = \\\"$GKEY\\\"\"}")"
-mkdir -p "$CPTMP/lone" && cp "$HOOKS/guard-secrets.sh" "$CPTMP/lone/"
-HOOKS="$CPTMP/lone" t guard-secrets.sh 2 "no secrets.d beside the guard fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-tp "zoho" 2 "Zoho token with the zoho pack" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-tp "zoho" 2 "Zoho token with the zoho pack IN TESTS" "$(j Write "{\"file_path\":\"/p/tests/test_x.py\",\"content\":\"tok = \\\"$ZOHO\\\"\"}")"
-tp "shopify" 2 "Shopify token with the shopify pack" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"tok = \\\"$SHOP\\\"\"}")"
-tp "google" 2 "Google API key with the google pack" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"k = \\\"$GKEY\\\"\"}")"
-tp "zoho,shopify,google" 0 "benign code with all packs" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-tp "no-such-pack" 2 "an enabled pack with no file fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-tp "Bad_Name" 2 "an invalid pack name fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-TRIMTAB_SECRET_PATTERNS="$CPTMP/nope.patterns" t guard-secrets.sh 2 "an unreadable private pattern file fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-printf 'no tab on this line\n' > "$CPTMP/bad.patterns"
-TRIMTAB_SECRET_PATTERNS="$CPTMP/bad.patterns" t guard-secrets.sh 2 "a private line without a tab fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-printf '([\tbroken\n' > "$CPTMP/badre.patterns"
-TRIMTAB_SECRET_PATTERNS="$CPTMP/badre.patterns" t guard-secrets.sh 2 "an invalid ERE fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-printf 'INTERNAL-[0-9]{6}\tan internal key\n' > "$CPTMP/ok.patterns"
-TRIMTAB_SECRET_PATTERNS="$CPTMP/ok.patterns" t guard-secrets.sh 2 "a private pattern blocks" "$(j Write '{"file_path":"/p/app/x.py","content":"k = INTERNAL-123456"}')"
-mkdir -p "$CPTMP/rel"
-printf 'INTERNAL-[0-9]{6}\tan internal key\n' > "$CPTMP/rel/ok.patterns"
-pushd "$CPTMP/rel" >/dev/null
-TRIMTAB_SECRET_PATTERNS="ok.patterns" t guard-secrets.sh 2 "a relative private pattern path fails closed, even when it resolves" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-popd >/dev/null
-TRIMTAB_SECRET_PATTERNS="~/ok.patterns" t guard-secrets.sh 2 "a private pattern path starting with ~ fails closed" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-TRIMTAB_SECRET_PATTERNS="" t guard-secrets.sh 0 "an empty private pattern path means none declared" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-TRIMTAB_SECRET_PATTERNS="$CPTMP/ok.patterns" t guard-secrets.sh 0 "an absolute private pattern path still allows benign content" "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
-for pack in "$HOOKS"/secrets.d/*.probe; do
-  name=${pack##*/}; name=${name%.probe}
-  while IFS= read -r first && IFS= read -r rest; do
-    [[ -z "$first" ]] && continue
-    tp "$name" 2 "$name probe sample" "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"v = \\\"$first$rest\\\"\"}")"
-    IFS= read -r _ || true
-  done < "$pack"
-done
 
 echo "== guard-security =="
 # An agent must not change a security control on its own initiative. Evidence:
@@ -3137,9 +3004,9 @@ export CLAUDE_CONFIG_DIR="$GM_SAVED_CFG"
 
 echo "== fail-closed on an unrunnable dependency =="
 # A guard that cannot run its own scanner must BLOCK. It could not: with `grep`
-# off PATH, guard-secrets printed "grep: command not found" and exited 0, which
-# is indistinguishable from "the content is clean". Same class for head/tail
-# (guard-secrets) and sed (guard-paths), and for an empty payload, which jq
+# off PATH, the content guard (since removed, ADR 0095) printed "grep: command
+# not found" and exited 0, which is indistinguishable from "the content is
+# clean". Same class for sed (guard-paths), and for an empty payload, which jq
 # reports as a successful parse of nothing.
 #
 # `t` runs the guard with the ambient PATH and gives no per-case control over
@@ -3172,31 +3039,14 @@ tp() { # tp <stub-dir> <t-args>...  — run one `t` case with PATH restricted
   PATH="$saved"; HOOKS="$hooks"
 }
 
-PEM_PAYLOAD="$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"KEY = \\\"$PEM\\\"\"}")"
 ENV_PAYLOAD="$(j Read '{"file_path":"/home/x/dev/ct/.env"}')"
 DESTRUCTIVE_PAYLOAD="$(j Bash '{"command":"kubectl delete pod x"}')"
-
-stub_bin bash cat head tail basename sed python3
-tp "$STUB" guard-secrets.sh 2 "no grep on PATH"          "$PEM_PAYLOAD"
-
-stub_bin bash cat grep sed python3
-tp "$STUB" guard-secrets.sh 2 "no head/tail/basename"    "$PEM_PAYLOAD"
 
 stub_bin bash cat grep basename head tail python3
 tp "$STUB" guard-paths.sh   2 "no sed on PATH"           "$ENV_PAYLOAD"
 
-# The other half of the same fix: a grep that is PRESENT and fails anyway — a
-# bad regex, a permission error, a broken locale. A presence check cannot see
-# this one, only reading the exit status can, so it needs its own case. grep
-# exits 0 matched, 1 no match, >=2 failed; the stub returns 3.
-stub_bin bash cat sed python3
-printf '#!/bin/sh\nexit 3\n' > "$STUB/grep"
-chmod +x "$STUB/grep"
-tp "$STUB" guard-secrets.sh 2 "grep present but exits 3" "$PEM_PAYLOAD"
-
 # Neither parser available: checked explicitly in all three guards already.
 stub_bin bash cat grep sed head tail basename
-tp "$STUB" guard-secrets.sh 2 "no jq and no python3"     "$PEM_PAYLOAD"
 tp "$STUB" guard-paths.sh   2 "no jq and no python3"     "$ENV_PAYLOAD"
 tp "$STUB" guard-bash.sh    2 "no jq and no python3"     "$DESTRUCTIVE_PAYLOAD"
 
@@ -3245,7 +3095,6 @@ tp "$STUB" guard-security.sh 2 "no jq and no python3"    "$(j Edit '{"file_path"
 # An empty payload is not a clean payload. jq reports empty stdin as a
 # successful parse of nothing, so all three guards waved it through — the route
 # a missing `cat` takes on a machine that has jq.
-t guard-secrets.sh 2 "empty payload"                     ''
 t guard-paths.sh   2 "empty payload"                     ''
 t guard-bash.sh    2 "empty payload"                     ''
 t guard-security.sh 2 "empty payload"                    ''
@@ -3253,9 +3102,7 @@ t guard-security.sh 2 "empty payload"                    ''
 # ...and with every dependency present they must still behave normally, or the
 # checks above would pass by blocking everything.
 stub_bin bash cat grep sed head tail basename jq python3
-tp "$STUB" guard-secrets.sh 0 "full deps: benign code allowed"   "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
 tp "$STUB" guard-paths.sh   0 "full deps: normal source allowed" "$(j Read '{"file_path":"/p/app/main.py"}')"
-tp "$STUB" guard-secrets.sh 2 "full deps: PEM still blocked"     "$PEM_PAYLOAD"
 
 # The python3 fallback must not import from the session's working directory,
 # which is the repository under work: a json.py planted there would otherwise
@@ -3274,13 +3121,11 @@ PY
 stub_bin bash cat grep sed head tail basename dirname readlink realpath tr cut sort python3
 tp "$STUB" guard-bash.sh     2 "python3 only: a planted json.py does not hide a destructive command" "$DESTRUCTIVE_PAYLOAD" "$SHADOW"
 tp "$STUB" guard-paths.sh    2 "python3 only: a planted json.py does not hide a credential read"    "$ENV_PAYLOAD" "$SHADOW"
-tp "$STUB" guard-secrets.sh  2 "python3 only: a planted json.py does not hide a secret write"       "$PEM_PAYLOAD" "$SHADOW"
 tp "$STUB" guard-security.sh 2 "python3 only: a planted json.py does not hide a workflow edit"      "$(j Edit '{"file_path":"/p/.github/workflows/ci.yml"}')" "$SHADOW"
 # The same cases from an ordinary directory, so a red above is the plant's
 # doing and not a stub that blocks everything.
 tp "$STUB" guard-bash.sh     2 "python3 only, no plant: a destructive command blocks" "$DESTRUCTIVE_PAYLOAD"
 tp "$STUB" guard-paths.sh    2 "python3 only, no plant: a credential read blocks"    "$ENV_PAYLOAD"
-tp "$STUB" guard-secrets.sh  2 "python3 only, no plant: a secret write blocks"       "$PEM_PAYLOAD"
 tp "$STUB" guard-security.sh 2 "python3 only, no plant: a workflow edit blocks"      "$(j Edit '{"file_path":"/p/.github/workflows/ci.yml"}')"
 tp "$STUB" guard-paths.sh    0 "python3 only, no plant: normal source allowed"       "$(j Read '{"file_path":"/p/app/main.py"}')"
 
@@ -4207,33 +4052,45 @@ sys.exit(fails)
 PY
 fails=$((fails + $?))
 
-echo "== guard-secrets registration (settings.base.json) =="
-# The same gap as guard-paths', in the guard that scans what is written:
-# NotebookEdit was missing from its matcher, so no cell's text was ever
-# scanned (ADR 0031). Checked as the file ships: registered once under
-# PreToolUse, on a matcher that catches every built-in tool that writes file
-# content, and neither Read nor Bash, whose payloads carry no content to scan
-# and whose path would be judged by the write rules.
+echo "== guard-secrets is gone (ADR 0095) =="
+# guard-secrets refused Write/Edit/MultiEdit/NotebookEdit content shaped like a
+# credential. It was dropped (docs/adr/0095-drop-guard-secrets.md): no hook may
+# register it, and a Write whose content holds a token-shaped string now passes
+# every hook the base registers for Write. The token is $GH, assembled by
+# printf above so no literal token sits in this file for a secret scanner.
 python3 - "$REPO/settings.base.json" <<'PY'
-import json, re, sys
-groups = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
-want = '"$HOME/.claude/hooks/guard-secrets.sh"'
-found = [(g.get("matcher"), h) for g in groups for h in g["hooks"] if h.get("command") == want]
-def case(ok, label):
-    print("%s  %-14s %s" % ("PASS" if ok else "FAIL", "registration", label))
-    return 0 if ok else 1
-fails = case(len(found) == 1, "guard-secrets is registered exactly once")
-if len(found) == 1:
-    matcher, hook = found[0]
-    fails += case(hook.get("timeout") == 10, "guard-secrets has the 10 s timeout")
-    m = re.compile(matcher or "")
-    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        fails += case(bool(m.fullmatch(tool)), "its matcher catches %s" % tool)
-    fails += case(not any(m.fullmatch(t) for t in ("Read", "Bash")),
-                  "its matcher leaves Read and Bash alone")
-sys.exit(fails)
+import sys
+text = open(sys.argv[1]).read()
+ok = "guard-secrets" not in text and "TRIMTAB_SECRET_PACKS" not in text
+print("%s  %-14s %s" % ("PASS" if ok else "FAIL", "registration", "settings.base.json names no guard-secrets"))
+sys.exit(0 if ok else 1)
 PY
 fails=$((fails + $?))
+if [[ ! -e "$REPO/hooks/guard-secrets.sh" && ! -e "$REPO/hooks/secrets.d" ]]; then
+  printf 'PASS  %-14s %s\n' "removal" "hooks/ holds no guard-secrets.sh and no secrets.d/"
+else
+  printf 'FAIL  %-14s %s\n' "removal" "hooks/guard-secrets.sh or hooks/secrets.d/ is still there"
+  fails=$((fails+1))
+fi
+GH_WRITE_HOOKS=$(python3 - "$REPO/settings.base.json" <<'PY'
+import json, re, sys
+for g in json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]:
+    if not re.fullmatch(g.get("matcher") or "", "Write"):
+        continue
+    for h in g["hooks"]:
+        m = re.fullmatch(r'"\$HOME/\.claude/hooks/([A-Za-z0-9_-]+\.sh)"', h.get("command", ""))
+        print(m.group(1) if m else "UNPARSED")
+PY
+)
+if [[ -z "$GH_WRITE_HOOKS" || " $GH_WRITE_HOOKS " == *UNPARSED* ]]; then
+  printf 'FAIL  %-14s %s\n' "ghp write" "could not list the PreToolUse hooks registered for Write"
+  fails=$((fails+1))
+fi
+GH_WRITE="$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"TOKEN = \\\"$GH\\\"\"}")"
+for g in $GH_WRITE_HOOKS; do
+  [[ "$g" == UNPARSED ]] && continue
+  t "$g" 0 "a Write holding a fake ghp_ token passes" "$GH_WRITE"
+done
 
 echo "== guard liveness check (SessionStart, settings.base.json) =="
 # The guards fail open when they cannot be found: move the checkout and every
@@ -4274,7 +4131,7 @@ if [[ -z "$LV_GUARDS" ]]; then
   printf 'FAIL  %-14s %s\n' "liveness" "could not read the guard list from the shipped check"
   fails=$((fails+1))
 else
-  for g in guard-paths guard-bash guard-secrets guard-security guard-mcp; do
+  for g in guard-paths guard-bash guard-security guard-mcp; do
     if [[ " $LV_GUARDS " == *" $g "* ]]; then
       printf 'PASS  %-14s %s\n' "liveness" "the check still names $g"
     else

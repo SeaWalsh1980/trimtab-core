@@ -4,6 +4,10 @@
 
 Accepted.
 
+Amended (2026-12-16) by ADR 0095 (`docs/adr/0095-drop-guard-secrets.md`):
+the signature packs in `hooks/secrets.d/` and `TRIMTAB_SECRET_PACKS` are
+gone with guard-secrets. The private pattern file stays, for `trimtab scrub`.
+
 ## Context
 
 Trimtab started as one private repository that held two different things:
