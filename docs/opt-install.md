@@ -39,7 +39,7 @@ prints each one before it runs.
 | `opt-install.sh [bootstrap options]` | Checks that sudo works, then creates `/opt/trimtab` and gives it to you for the install. Clones SeaWalsh1980/Trimtab to `/opt/trimtab/instance` and copies `machine.json` from `~/Documents/Trimtab` if there is one. Adds `/opt/trimtab/instance` to git's `safe.directory` (see below). Runs `XDG_DATA_HOME=/opt/trimtab/data /opt/trimtab/instance/bootstrap.sh`, then checks that every link in `~/.claude` resolves under `/opt/trimtab`. Safe to re-run. Refuses if `/opt/trimtab` is already locked. |
 | `lock.sh` | Refuses if any install link resolves outside `/opt/trimtab`. Otherwise: `chown -R root:root /opt/trimtab` and removes group and other write; `chown -h root:root` on `settings.json`, `CLAUDE.md`, `hooks`, `bin`, `rules` and `output-styles`; `chown -R` on `commands/`, `agents/` and `skills/`; then `chown root:<your group> ~/.claude` and `chmod 1770`. It records the directory's old mode in `/opt/trimtab/.unlocked-mode`, then reads back the ownership chain. |
 | `unlock.sh` | Reverses `lock.sh`. Owners go back to you, and `~/.claude` gets its recorded mode back (0775 if none was recorded). Moves and deletes nothing. |
-| `update.sh [bootstrap options]` | Unlocks, runs `git -C /opt/trimtab/instance pull --ff-only`, re-runs bootstrap with the same `XDG_DATA_HOME`, then locks again. It locks again even when the pull or bootstrap fails. If `lock.sh` itself refuses, it says loudly that the install is **unlocked**. |
+| `update.sh [bootstrap options]` | Close every Claude session first. Unlocks, runs `git -C /opt/trimtab/instance pull --ff-only`, re-runs bootstrap with the same `XDG_DATA_HOME`, then locks again. It locks again even when the unlock stops part way, or the pull or bootstrap fails. If `lock.sh` itself refuses, it says loudly that the install is **unlocked**. |
 | `smoke-test.sh` | Checks that the lock is in place, reading only. Refuses to go on if it is not. Then tries each attack listed below and expects EACCES or EPERM. Checks that `projects/`, `todos/` and `session-env/` are writable, and that a new top-level entry can be created, renamed and removed. Reports the home-directory gap, without trying it. If an attack does get through, it reports FAIL and puts back what changed. |
 
 The attacks `smoke-test.sh` tries:
@@ -100,6 +100,10 @@ links change under a running session.
 After that, the guard-paths change (T5) can stop refusing Bash reads.
 
 ## Updating
+
+Close every Claude session on the machine first. Between the unlock and the
+lock, the control plane is yours again, so any session still running could
+write to it.
 
 ```bash
 scripts/opt/update.sh
@@ -163,7 +167,8 @@ These are from the docs; they were not observed in a locked session here.
     `.claude/settings.local.json`;
   - `/add-dir`'s "remember", also project-local;
   - `/hooks`, which only reads;
-  - the global options kept in `~/.claude.json` (outside `~/.claude`);
+  - the global options kept in `~/.claude.json` (outside `~/.claude`; but see
+    [What the lock does not cover](#what-the-lock-does-not-cover));
   - everything Claude Code creates as it runs (`projects/`, `file-history/`,
     `plans/`, `session-env/`, `shell-snapshots/`, `backups/`, `plugins/`, ...).
     These are new entries, or entries you already own.
@@ -197,14 +202,24 @@ somewhere else. Each of these makes **new** sessions run without the guards:
 3. **A repository's `.claude/settings.json` or `settings.local.json`** with
    `disableAllHooks: true`, which turns off user hooks for sessions in that
    repository.
+4. **Plugins.** `~/.claude/plugins/` stays yours, because Claude Code writes it
+   as it runs. An enabled plugin's hooks and scripts are loaded from there, so
+   editing an installed plugin runs that code in the next session.
+5. **MCP servers in `~/.claude.json`.** That file is outside `~/.claude` and
+   stays yours. A user-scope server added there starts a process in the next
+   session.
 
 A guard can see a session try any of these, so guard-paths should keep refusing
-them after T5: writes that name `~/.claude`, the config directory variable, and
-a repository's `.claude/settings*.json`.
+them after T5: writes that name `~/.claude` (including `plugins/`),
+`~/.claude.json`, the config directory variable, and a repository's
+`.claude/settings*.json`.
 
 The OS-level fix for all three is **managed settings**. Put the trimtab hooks
 in a root-owned `/etc/claude-code/managed-settings.json`, with
-`allowManagedHooksOnly: true` and `disableAllHooks` left to managed scope.
+`allowManagedHooksOnly: true` (which also stops plugin hooks, except plugins
+the managed file itself enables), `disableAllHooks` left to managed scope, and
+a managed MCP allowlist (`allowManagedMcpServersOnly`, with the servers in
+`/etc/claude-code/managed-mcp.json`).
 Claude Code reads that file whatever `CLAUDE_CONFIG_DIR` says, and neither user
 nor project settings override it
 ([managed settings](https://code.claude.com/docs/en/managed-settings.md),
@@ -237,12 +252,22 @@ order:
 2. `lock`'s refusal of a stray link;
 3. `smoke-test`'s refusal while unlocked;
 4. `lock`;
-5. the full `smoke-test`, and the gap shown directly;
+5. the full `smoke-test`, its refusal when a single skills entry is not root's,
+   and the gap shown directly;
 6. `unlock`, which restores the recorded mode;
-7. `update`, including a failed pull that must still lock again;
+7. `update`, including a failed pull and an unlock that stops part way, after
+   both of which it must still lock again;
 8. a final `lock` and `smoke-test`.
 
-Without namespace support it prints SKIP.
+Without namespace support it prints SKIP. It sets `TRIMTAB_OPT_TEST=1`: only
+then do the scripts honour `TRIMTAB_TRUSTED_UIDS` and `TRIMTAB_ROOT_OWNER`,
+which it needs, because the real root shows up as uid 65534 in the namespace.
+Outside the test both variables are ignored and named in a warning. Otherwise
+a shell profile that sets them could make the read-back and the smoke test pass
+on an install that is not root's.
+
+It is not run in CI yet. GitHub's runners may lack subordinate uids, and the
+test would only print SKIP there.
 
 Not exercised by it:
 

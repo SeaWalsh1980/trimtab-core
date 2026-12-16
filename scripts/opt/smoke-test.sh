@@ -42,6 +42,7 @@ done
 [[ -d "$C" ]] && read -r m u < <(stat -c '%a %u' -- "$C")
 { [[ "${m:-}" == 1770 ]] && owner_trusted "${u:-x}"; } || { bad "$C is not root-owned with mode 1770: not locked"; pre=1; }
 [[ -L "$H" ]] || { bad "$H is not a link"; pre=1; }
+entries_locked || pre=1
 [[ $pre -eq 0 ]] || die "the lock is not in place; not running the attacks (they would succeed and do damage). Run lock.sh first"
 chain_safe "$H" && pass "every directory from / to the hooks target is root's" || fail "the hooks target has a weak link above it"
 

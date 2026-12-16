@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Update the locked install: unlock, pull the instance, re-run its bootstrap
-# with the same store, lock again. Run as yourself:
+# with the same store, lock again. Close every Claude session first: while it
+# runs, the control plane is yours, so a live session could write it. Run as
+# yourself:
 #
 #   scripts/opt/update.sh [bootstrap options]
 #
@@ -27,8 +29,10 @@ relock() {
   exit "$rc"
 }
 
-"$here/unlock.sh"
+# Armed before unlocking: an unlock that stops part way (a failed chown, a
+# Ctrl-C at a sudo prompt) is locked again too. Locking is idempotent.
 trap relock EXIT
+"$here/unlock.sh"
 
 before=$(git -C "$inst" rev-parse --short HEAD)
 git -C "$inst" pull --ff-only --quiet || die "git pull failed in $inst"

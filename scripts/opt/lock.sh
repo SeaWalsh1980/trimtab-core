@@ -73,6 +73,7 @@ for n in hooks bin rules; do
   chain_safe "$CLAUDE_HOME/$n" || rc=1
 done
 [[ $rc -eq 0 ]] && ok "every directory from / to the hooks, bin and rules targets is root's"
+if entries_locked; then ok "every protected entry, and everything under $OPT, is root's"; else rc=1; fi
 read -r m u < <(stat -c '%a %u' -- "$CLAUDE_HOME")
 [[ "$m" == 1770 ]] && owner_trusted "$u" || { bad "$CLAUDE_HOME is mode $m, uid $u"; rc=1; }
 [[ $rc -eq 0 ]] || die "locked, but the read-back found a weak link (see above)"

@@ -76,7 +76,7 @@ fail() { echo "FAIL  $1${2:+ ($2)}"; fails=$((fails + 1)); }
 expect() { local label=$1; shift; if "$@"; then pass "$label"; else fail "$label"; fi; }
 
 # The environment every script sees: the sandbox, no sudo.
-common=(SUDO= TRIMTAB_OPT="$OPT" CLAUDE_CONFIG_DIR="$C" TRIMTAB_TRUSTED_UIDS="0 65534"
+common=(SUDO= TRIMTAB_OPT_TEST=1 TRIMTAB_OPT="$OPT" CLAUDE_CONFIG_DIR="$C" TRIMTAB_TRUSTED_UIDS="0 65534"
         PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8)
 as_op()   { setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups \
               env -i -C "$H" HOME="$H" USER="$OPNAME" "${common[@]}" "$@"; }
@@ -222,6 +222,14 @@ expect "settings.json survived the attacks" cmp -s "$C/settings.json" "$SBX/sett
 expect "hooks survived the attacks" bash -c '[[ "$(readlink -f "$1")" == "$2"/* ]]' _ "$C/hooks" "$OPT"
 expect "no sed temporary left behind" bash -c '! compgen -G "$1/sed??????" >/dev/null' _ "$C"
 
+# The pre-check looks at every protected entry, not only settings.json and hooks.
+one=$(find "$C/skills" -mindepth 1 -maxdepth 1 | head -n1)
+chown -h "$OPUID:$OPUID" "$one"
+out=$(as_op "$SCRIPTS/smoke-test.sh" 2>&1) && rc=0 || rc=$?
+expect "smoke test refuses when one skills entry is the operator's" \
+  bash -c '[[ $1 -ne 0 && "$2" == *"${3##*/}"*"not root"* ]]' _ "$rc" "$out" "$one"
+chown -h 0:0 "$one"
+
 # What a session can still do, and the known gap, shown directly.
 expect "operator's git reads the root-owned instance (safe.directory)" as_op git -C "$OPT/instance" rev-parse HEAD >/dev/null
 expect "without safe.directory git refuses it (why install adds it)" \
@@ -262,6 +270,26 @@ out=$(as_op "${fake_lock[@]}" "$SCRIPTS/update.sh" --no-timer 2>&1) && rc=0 || r
 expect "update fails when the pull fails" test "$rc" -ne 0
 expect "and still locks again" bash -c '[[ "$(stat -c %a "$1")" == 1770 ]]' _ "$C"
 as_op git -C "$OPT/instance" remote set-url origin "$SBX/src.git"
+
+# An unlock that stops part way still ends locked: the "sudo" below fails the
+# first chown back to the operator, once.
+cat > "$SBX/fail-once" <<EOF
+#!/usr/bin/env bash
+if [[ ! -e "$H/.fail-once-done" && "\$*" == *"-h -- $OPNAME:$OPGROUP"* ]]; then : > "$H/.fail-once-done"; exit 1; fi
+exec "\$@"
+EOF
+chmod 0755 "$SBX/fail-once"
+out=$(as_op "${fake_lock[@]}" SUDO="$SBX/fail-once" "$SCRIPTS/update.sh" --no-timer 2>&1) && rc=0 || rc=$?
+expect "update fails when unlock stops part way" bash -c '[[ $1 -ne 0 && -e "$2" ]]' _ "$rc" "$H/.fail-once-done"
+expect "and still locks again" bash -c '[[ "$(stat -c %a "$1")" == 1770 ]]' _ "$C"
+
+# Outside the test, the trust overrides are ignored: a profile that sets them
+# cannot make the smoke test pass on an install that is not root's.
+out=$(setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups env -i -C "$H" HOME="$H" PATH=/usr/bin:/bin \
+        TRIMTAB_OPT="$OPT" CLAUDE_CONFIG_DIR="$C" TRIMTAB_TRUSTED_UIDS="0 65534 1000" \
+        "$SCRIPTS/smoke-test.sh" 2>&1) && rc=0 || rc=$?
+expect "without the test flag, TRIMTAB_TRUSTED_UIDS is ignored and named" \
+  bash -c '[[ $1 -ne 0 && "$2" == *"TRIMTAB_TRUSTED_UIDS is set"*"ignored"* && "$2" == *"not locked"* ]]' _ "$rc" "$out"
 
 # ---- 9. lock again for real, smoke test again ------------------------------
 out=$(as_root "$SCRIPTS/lock.sh" 2>&1) || { echo "$out"; fail "re-lock after update"; }

@@ -16,6 +16,9 @@
 #   CLAUDE_CONFIG_DIR  the config directory (default: ~/.claude), read the way
 #                      Claude Code and bootstrap.sh read it
 #   TRIMTAB_USER       the operator (default: the caller; under sudo, SUDO_USER)
+# and, honoured only when TRIMTAB_OPT_TEST=1 (tests/opt-lock-tests.sh), never
+# otherwise, because widening them would let the read-back and the smoke test
+# pass on an install that is not root's:
 #   TRIMTAB_TRUSTED_UIDS  owners accepted as "root" when checking the chain of
 #                      directories above a protected path (default: 0). A test
 #                      in a user namespace adds the overflow uid, which is how
@@ -25,17 +28,28 @@
 
 set -euo pipefail
 
-SUDO=${SUDO-sudo}
-OPT=${TRIMTAB_OPT:-/opt/trimtab}
-OPT=${OPT%/}
-TRUSTED_UIDS=${TRIMTAB_TRUSTED_UIDS:-0}
-ROOT_OWNER=${TRIMTAB_ROOT_OWNER:-root:root}
-
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 info() { printf '  \033[33m→\033[0m %s\n' "$1"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$1" >&2; }
 bad()  { printf '  \033[31m✗\033[0m %s\n' "$1" >&2; }
 die()  { bad "$1"; exit 1; }
+
+SUDO=${SUDO-sudo}
+OPT=${TRIMTAB_OPT:-/opt/trimtab}
+OPT=${OPT%/}
+if [[ "${TRIMTAB_OPT_TEST:-}" == 1 ]]; then
+  TRUSTED_UIDS=${TRIMTAB_TRUSTED_UIDS:-0}
+  ROOT_OWNER=${TRIMTAB_ROOT_OWNER:-root:root}
+  warn "TEST MODE (TRIMTAB_OPT_TEST=1): trusted uids '$TRUSTED_UIDS', lock owner $ROOT_OWNER"
+else
+  for v in TRIMTAB_TRUSTED_UIDS TRIMTAB_ROOT_OWNER; do
+    [[ -z "${!v:-}" ]] || warn "$v is set in your environment and ignored: only the test honours it. Check where it came from (a shell profile?)"
+  done
+  TRUSTED_UIDS=0
+  ROOT_OWNER=root:root
+  [[ "$OPT" == /opt/trimtab ]] || warn "TRIMTAB_OPT is set: using $OPT, not /opt/trimtab"
+  [[ "$SUDO" == sudo ]] || warn "SUDO is set: privileged steps run as '${SUDO:-(no prefix)}'"
+fi
 
 # priv <command...>: run a privileged command, echoing it first so the operator
 # sees each step sudo is asked for.
@@ -131,6 +145,26 @@ check_links() {
 
 # owner_trusted <uid>
 owner_trusted() { [[ " $TRUSTED_UIDS " == *" $1 "* ]]; }
+
+# entries_locked: settings.json, CLAUDE.md, every link the install makes,
+# everything in commands/, agents/ and skills/, and everything under the
+# install root, owned by root. Names the first entry that is not, per tree.
+entries_locked() {
+  local rc=0 n p uid path
+  for n in "${SINGLE_ENTRIES[@]}"; do
+    p=$CLAUDE_HOME/$n
+    [[ -e "$p" || -L "$p" ]] || continue
+    uid=$(stat -c %u -- "$p")
+    owner_trusted "$uid" || { bad "$p is owned by uid $uid, not root"; rc=1; }
+  done
+  for p in "${TREE_ENTRIES[@]/#/$CLAUDE_HOME/}" "$OPT"; do
+    [[ -d "$p" && ! -L "$p" ]] || continue
+    while read -r uid path; do
+      owner_trusted "$uid" || { bad "$path is owned by uid $uid, not root"; rc=1; break; }
+    done < <(find "$p" -printf '%U %p\n')
+  done
+  return $rc
+}
 
 # chain_safe <path>: every directory from / down to <path>'s physical location
 # is owned by root and writable by no one else, unless it has the sticky bit;
