@@ -21,7 +21,7 @@ that this substring test fails both ways.
 
 - `rm -rf ~/Documents /tmp/x`, because one target is in scratch;
 - `rm -rf / # /tmp/`, because a comment names scratch;
-- `rm -rf /home/x/tmp/…`.
+- `rm -rf /srv/x/tmp/…`.
 
 **False positives.** These are refused today, 311 times in 30 days on the
 operator's workstation:
