@@ -1,5 +1,5 @@
 #!/bin/bash
-# PreToolUse hook, matcher: Read|Edit|Write|MultiEdit|NotebookEdit|Bash
+# PreToolUse hook, matcher: Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash
 #
 # Path policy: refuses to touch protected files by location or filename.
 # Exit 2 = blocked, stderr is fed back to Claude. Exit 0 = allowed.
@@ -256,7 +256,7 @@ cp_bases=( "$cp_home" )
 if [[ -e "$cp_home" || -L "$cp_home" ]]; then
   if cp_hphys=$(cd -P "$cp_home" 2>/dev/null && pwd -P); then
     [[ "$cp_hphys" != "$cp_home" ]] && cp_bases+=( "$cp_hphys" )
-  elif [[ "$tool" != Read ]]; then
+  elif [[ "$tool" != Read && "$tool" != Grep ]]; then
     echo "guard-paths: $cp_home exists but does not resolve; cannot establish the config dir's physical path. Blocking." >&2
     exit 2
   fi
@@ -608,7 +608,40 @@ deny_dirs=(
   '*/secrets/*'       'secrets/*'
   '*/.ssh/*'          '*/.gnupg/*'
   '*/.config/gcloud/*'
+  # Credential and token stores in the home directory (ADR 0094). The bare
+  # directory is listed too, so a recursive reader given the directory itself
+  # (`grep -r k ~/.ssh`) is refused as well as a file inside it.
+  '*/.ssh'            '*/.gnupg'          '*/.config/gcloud'
+  '*/.config/gh/*'    '*/.config/gh'
+  '*/.aws/*'          '*/.aws'
+  '*/.kube/*'         '*/.kube'
+  '*/.azure/*'        '*/.azure'
+  '*/.password-store/*' '*/.password-store'
+  '*/.local/share/keyrings/*' '*/.local/share/keyrings'
+  '*/.docker/config.json'
 )
+
+# The desktop app's own directory holds cookies, tokens and a device id; it is
+# refused except for side-session-notes/, where sessions leave notes for each
+# other. Checked apart from deny_dirs so the exception cannot reach any other
+# list (ADR 0094).
+desktop_dir_refused() {   # $1 = a path
+  local p="$1" r
+  [[ "$p" == */.config/[Cc]laude || "$p" == */.config/[Cc]laude/* ]] || return 1
+  case "$p" in
+    */.config/[Cc]laude/side-session-notes|*/.config/[Cc]laude/side-session-notes/*)
+      # No `..` or `.` component, and a path that exists must resolve inside
+      # side-session-notes too, so neither a dot path nor a link planted there
+      # reaches the rest of the directory.
+      [[ "/$p/" == */../* || "/$p/" == */./* ]] && return 0
+      if [[ -e "$p" || -L "$p" ]]; then
+        r=$(readlink -f -- "$p" 2>/dev/null) || return 0
+        [[ "$r" == */.config/[Cc]laude/side-session-notes || "$r" == */.config/[Cc]laude/side-session-notes/* ]] || return 0
+      fi
+      return 1 ;;
+  esac
+  return 0
+}
 
 # Filename patterns, matched against the basename at any depth.
 # Deliberately absent: production.py, prod.yml, .npmrc — ordinary config
@@ -620,6 +653,9 @@ deny_names=(
   'id_rsa' 'id_ed25519' 'id_ecdsa'
   'service-account*.json' '*credentials*.json'
   '.netrc' '.pgpass'
+  # Claude Code's own config (MCP server settings, account details) and git's
+  # plain-text credential store (ADR 0094).
+  '.claude.json' '.claude.json.backup*' '.git-credentials'
 )
 
 # Filenames that look protected but are safe: templates and docs.
@@ -642,6 +678,9 @@ check_path() {
   for d in "${deny_dirs[@]}"; do
     if [[ "$p" == $d ]]; then shopt -u nocasematch; deny "$why (protected directory)" "$p"; fi
   done
+  shopt -u nocasematch
+  desktop_dir_refused "$p" && deny "$why (the desktop app's directory)" "$p"
+  shopt -s nocasematch
   for n in "${deny_names[@]}"; do
     if [[ "$base" == $n ]]; then shopt -u nocasematch; deny "$why (protected filename)" "$p"; fi
   done
@@ -662,11 +701,34 @@ check_path() {
 # in the matrix pins the matcher. See
 # docs/adr/0030-guard-paths-is-registered-for-and-reads-notebookedit.md.
 case "$tool" in
-  Read) ;;
+  Read|Grep) ;;
   *)    cp_check "$file" "write to the live control plane" ;;
 esac
 
 check_path "$file" "file access"
+
+# Grep searches a directory and everything below it, so a search rooted above
+# a credential store reads the store although its path names none of it
+# (`path: ~` or no path from the home directory). Refuse a Grep whose root is
+# a store or holds one (ADR 0094). Glob is not registered: it lists names and
+# reads no file.
+if [[ "$tool" == Grep && -n "${HOME:-}" ]]; then
+  g_root="$file"
+  [[ -n "$g_root" ]] || g_root="$cwd"
+  [[ -n "$g_root" ]] || g_root="$PWD"
+  [[ "$g_root" == "~" || "$g_root" == "~/"* ]] && g_root="$HOME${g_root#\~}"
+  [[ "$g_root" == /* ]] || g_root="${cwd:-$PWD}/$g_root"
+  g_real=$(readlink -m -- "$g_root" 2>/dev/null) || g_real="$g_root"
+  g_home=$(readlink -m -- "$HOME" 2>/dev/null) || g_home="$HOME"
+  for g_store in .ssh .gnupg .aws .kube .azure .password-store .docker .git-credentials \
+                 .claude.json .config/gh .config/gcloud .config/Claude .local/share/keyrings \
+                 "${cp_home#"$HOME"/}/.credentials.json"; do
+    g_s="$g_home/$g_store"
+    if [[ "$g_real" == "/" || "$g_s" == "$g_real" || "$g_s" == "${g_real%/}/"* ]]; then
+      deny "a search whose root holds a credential store (~/$g_store)" "$g_root"
+    fi
+  done
+fi
 
 # ---- harness and write allowlist ---------------------------------------
 # Two layers, both inside a git repository (the nearest ancestor holding a
@@ -1150,7 +1212,7 @@ hl_check() {   # $1 = path as given, $2 = 1 for a write tool, $3 = reason,
 }
 
 case "$tool" in
-  Read) ;;
+  Read|Grep) ;;
   *)    hl_check "$file" 1 "write to" ;;
 esac
 

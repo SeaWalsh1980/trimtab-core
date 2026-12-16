@@ -188,7 +188,7 @@
         {
           "file": "guard-paths.sh",
           "event": "PreToolUse",
-          "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash"
+          "matcher": "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash"
         }
       ],
       "tests": [
@@ -393,7 +393,7 @@
         {
           "file": "guard-paths.sh",
           "event": "PreToolUse",
-          "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash"
+          "matcher": "Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash"
         },
         {
           "file": "guard-github.sh",
