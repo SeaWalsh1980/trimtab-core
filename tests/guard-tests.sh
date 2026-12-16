@@ -3464,6 +3464,7 @@ tg 2 "gh api graphql -f query='mutation { addRepositoryCollaborator(input:{repos
 tg 2 "gh api graphql -f query='mutation { updateTeamsRepository(input:{repositoryId:\"x\",teamIds:[\"t\"],permission:ADMIN}) { clientMutationId } }'"
 tg 2 'gh api graphql -F query=@protect.graphql'              'a protection mutation in a query file'
 tg 2 'gh api graphql --input ruleset-esc.json'              'deleteRepositoryRuleset spelled with a JSON escape'
+tg 2 "printf '%s' '{\"query\":\"mutation{updateBranchProtectionRule(input:{branchProtectionRuleId:1}){clientMutationId}}\"}' | gh api graphql --input -" 'a protection mutation on stdin'
 tg 0 "gh api graphql -f query='query { repository(owner:\"o\",name:\"r\") { branchProtectionRules(first:10) { nodes { pattern } } rulesets(first:10) { nodes { name } } collaborators(first:10) { nodes { login } } } }'" 'a read of protection, rulesets and collaborators'
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } }'"
 tg 0 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\",draft:true}) { clientMutationId } }'"
