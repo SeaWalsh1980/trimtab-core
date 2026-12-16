@@ -803,9 +803,19 @@ fi
 # need a word between them, so the direct forms passed.
 # A recursive flag must be a whole word: `-r` inside `gs://my-reports/a.txt`
 # is no flag.
-[[ "$cmd" =~ ${CMD_START}(gsutil|gcloud[[:space:]]+storage)([[:space:]]+[^[:space:]]+)*[[:space:]]+rm[[:space:]] ]] \
-  && [[ "$cmd" =~ [[:space:]](-[A-Za-z]*[rR][A-Za-z]*|--recursive)([[:space:]]|$)|\* ]] \
-  && block "recursive or wildcard object delete"
+# The tool may also follow `/` (`/usr/bin/gsutil`) or a backtick, and
+# `gcloud alpha|beta storage` is the same command. Flags and wildcards are
+# judged in the tool's own command only, up to the next separator or comment,
+# so `gsutil rm gs://b/a.txt && ls *.log` is no bulk delete.
+GCS_START='(^|[[:space:];&|(`/])'
+GCS_WORD=$'[^[:space:];&|\n]'
+GCS_SEG=$'[^;&|\n]*'
+GCS_FLAG_END='([[:space:];&|)`]|$)'
+if [[ "$cmd" =~ ${GCS_START}(gsutil|gcloud[[:space:]]+((alpha|beta)[[:space:]]+)?storage)([[:space:]]+${GCS_WORD}+)*[[:space:]]+rm[[:space:]]${GCS_SEG} ]]; then
+  gcs_seg="${BASH_REMATCH[0]%%[[:space:]]#*}"
+  [[ "$gcs_seg" =~ [[:space:]](-[A-Za-z]*[rR][A-Za-z]*|--recursive)${GCS_FLAG_END}|\* ]] \
+    && block "recursive or wildcard object delete"
+fi
 
 # Terraform
 [[ "$cmd" =~ terraform[[:space:]]+destroy ]]              && block "terraform destroy"
