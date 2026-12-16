@@ -3214,6 +3214,8 @@ printf 'mutation { resolveReviewThread(input:{threadId:"x"}) { thread { id } } }
 # r is r: the mutation's name is spelled with a JSON escape.
 printf '{"query":"mutation { \\u0072esolveReviewThread(input:{threadId:\\"x\\"}) { thread { id } } }"}' > "$GG/resolve-esc.json"
 printf 'query { viewer { login } }' > "$GG/read.graphql"
+printf 'mutation { updateBranchProtectionRule(input:{branchProtectionRuleId:"x",requiresApprovingReviews:false}) { clientMutationId } }' > "$GG/protect.graphql"
+printf '{"query":"mutation { \\u0064eleteRepositoryRuleset(input:{repositoryRulesetId:\\"x\\"}) { clientMutationId } }"}' > "$GG/ruleset-esc.json"
 mkfifo "$GG/fifo"
 # Valid JSON with draft true, so only the size limit refuses it.
 python3 -c 'import json,sys; json.dump({"draft": True, "pad": "x" * 1100000}, open(sys.argv[1], "w"))' "$GG/big.json"
@@ -3450,6 +3452,17 @@ tg 0 "gh api graphql -f query='mutation { unresolveReviewThread(input:{threadId:
 tg 2 "gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: APPROVE}) { clientMutationId } }'"
 tg 2 "gh api graphql -f query='mutation(\$e: PullRequestReviewEvent!) { submitPullRequestReview(input:{pullRequestReviewId:\"x\", event: \$e}) { clientMutationId } }' -f e=APPROVE" 'APPROVE in a variable'
 tg 0 "gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: COMMENT, body:\"approve?\"}) { clientMutationId } }'"
+# Branch protection, rulesets and collaborators: guard-security refuses the
+# REST spellings by endpoint, and the GraphQL ones passed both guards (B4).
+tg 2 "gh api graphql -f query='mutation{updateBranchProtectionRule(input:{branchProtectionRuleId:\"x\",requiresApprovingReviews:false}){clientMutationId}}'"
+tg 2 "gh api graphql -f query='mutation { deleteBranchProtectionRule(input:{branchProtectionRuleId:\"x\"}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { createBranchProtectionRule(input:{repositoryId:\"x\",pattern:\"main\"}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { updateRepositoryRuleset(input:{repositoryRulesetId:\"x\",enforcement:DISABLED}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { addRepositoryCollaborator(input:{repositoryId:\"x\",userId:\"u\",permission:ADMIN}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { updateTeamsRepository(input:{repositoryId:\"x\",teamIds:[\"t\"],permission:ADMIN}) { clientMutationId } }'"
+tg 2 'gh api graphql -F query=@protect.graphql'              'a protection mutation in a query file'
+tg 2 'gh api graphql --input ruleset-esc.json'              'deleteRepositoryRuleset spelled with a JSON escape'
+tg 0 "gh api graphql -f query='query { repository(owner:\"o\",name:\"r\") { branchProtectionRules(first:10) { nodes { pattern } } rulesets(first:10) { nodes { name } } collaborators(first:10) { nodes { login } } } }'" 'a read of protection, rulesets and collaborators'
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } }'"
 tg 0 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\",draft:true}) { clientMutationId } }'"
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } } # draft: true'" 'draft: true in a GraphQL comment sets nothing'
