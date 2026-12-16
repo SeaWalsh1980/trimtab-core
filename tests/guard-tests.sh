@@ -268,6 +268,10 @@ pb 2 "$GP/onfeat" 'echo "$(git -C $(pwd)/. push origin main)"'
 pb 0 "$GP/onfeat" 'git commit -m "$(cat msg)" && git push origin feat'
 pb 0 "$GP/onfeat" 'X=$(date) && git push origin feat'
 pb 0 "$GP/onfeat" 'git log $(git merge-base HEAD main)..HEAD'
+# A `$(` the shell never runs (single-quoted or escaped) comes back unsplit;
+# the pass must not rescan it forever (review of #224).
+pb 0 "$GP/onfeat" "git push origin feat; echo '\$(x)'"
+pb 2 "$GP/onfeat" 'echo \$(x); git push origin main'
 pb 0 "$GP/onfeat" 'git push origin feat'
 # `$'\''` is one quote, not a closed and a reopened one; a `$(` in single
 # quotes is literal and ends the third pass rather than recursing on it.
