@@ -2,7 +2,14 @@
 
 ## Status
 
-Accepted. Amended 2026-10-17 by
+Accepted. Narrowed 2026-12-16 by
+[ADR 0097](0097-guard-paths-leaves-the-locked-control-plane-and-the-harness-to-the-os-and-rulesets.md):
+an interactive session's Bash is no longer refused for naming the control
+plane, which the OS lock now protects; the Edit-family tools still are, and
+every session's Bash is refused the writes that switch the guards off (the
+config directory node, its `settings.local.json` and `guard-state/`,
+`CLAUDE_CONFIG_DIR`, a `claude --settings` launch). An autonomous run keeps
+the full check. Amended 2026-10-17 by
 [ADR 0029](0029-guard-paths-protects-the-config-dir-by-its-physical-path.md):
 the config directory's names are protected by their physical path too, when
 the directory or one above it is a link. Corrected 2026-10-17 by

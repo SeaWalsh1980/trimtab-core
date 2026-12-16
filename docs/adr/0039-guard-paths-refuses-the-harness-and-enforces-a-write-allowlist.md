@@ -14,6 +14,12 @@ not stopped in the session". A detector now judges what a Bash call changed,
 after it ran; see
 `docs/adr/0066-a-detector-judges-bash-writes-against-the-write-allowlist.md`.
 
+Narrowed by ADR 0097 (2026-12-16): layer 1 binds an autonomous plan run only,
+for Bash and the Edit-family tools, and so does the glob expansion. An
+interactive session may change the harness; the write allowlist itself stays
+refused to its Edit-family tools. Layers 2 and 3 are unchanged. See
+`docs/adr/0097-guard-paths-leaves-the-locked-control-plane-and-the-harness-to-the-os-and-rulesets.md`.
+
 ## Context
 
 An instance can now let an autonomous session run an operator-merged plan

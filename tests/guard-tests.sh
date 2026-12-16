@@ -85,6 +85,24 @@ j() {
 CPTMP=$(mktemp -d -t guard-tests.XXXXXX)
 trap 'rm -rf "$CPTMP"' EXIT
 
+# An autonomous plan run keeps every check guard-paths had before ADR 0097,
+# but in a run the E21 gate refuses every write and shell command first unless
+# the enforcement cache holds a pass, which would make a run case pass for the
+# wrong reason. GATE_HOOKS is a copy of the guard whose package root holds a
+# plan_gate adapter that always passes, so a `trun` case meets the layers
+# behind the gate. Only plan_gate is stubbed; the classifier is the real one.
+GATE_ROOT="$CPTMP/gate-pass"
+GATE_HOOKS="$GATE_ROOT/hooks"
+mkdir -p "$GATE_HOOKS" "$GATE_ROOT/trimtab/adapters"
+cp "$HOOKS/guard-paths.sh" "$HOOKS/session-mode.sh" "$HOOKS/run_module.py" "$GATE_HOOKS/"
+: > "$GATE_ROOT/trimtab/__init__.py"
+: > "$GATE_ROOT/trimtab/adapters/__init__.py"
+printf 'import sys\nsys.exit(0)\n' > "$GATE_ROOT/trimtab/adapters/plan_gate.py"
+trun() { # trun <t helper> <its args>...  — the same case in an autonomous run, gate passed
+  local h="$1"; shift
+  HOOKS="$GATE_HOOKS" TRIMTAB_PLAN_RUN=1 "$h" "$@"
+}
+
 # Every hook sets PATH=/usr/bin:/bin before its first command (ADR 0067), so a
 # case that hides or replaces a dependency by narrowing PATH can no longer do
 # it from outside: the hook would find the real tool in /usr/bin and the case
@@ -785,7 +803,8 @@ t guard-paths.sh 2 "edit machine.example.json (*.example must not escape)" "$(j 
 # reinterprets every other rule in the corpus and every review that cites them,
 # without touching a single line of policy text elsewhere.
 t guard-paths.sh 2 "edit the keyword-definitions rule" "$(j Edit "{\"file_path\":\"$CP_REPO/rules/Keywords.md\"}")"
-t guard-paths.sh 2 "bash sed -i rewriting the norm keyword table" "$(j Bash "{\"command\":\"sed -i s/PROHIBIT/PREFER/g $CP_REPO/rules/Keywords.md\"}")"
+t guard-paths.sh 0 "bash sed -i rewriting the norm keyword table" "$(j Bash "{\"command\":\"sed -i s/PROHIBIT/PREFER/g $CP_REPO/rules/Keywords.md\"}")"
+trun t guard-paths.sh 2 "run: bash sed -i rewriting the norm keyword table" "$(j Bash "{\"command\":\"sed -i s/PROHIBIT/PREFER/g $CP_REPO/rules/Keywords.md\"}")"
 t guard-paths.sh 2 "edit live rule through ~/.claude/rules"   "$(j Edit "{\"file_path\":\"$CP_HOME/rules/Example.md\"}")"
 t guard-paths.sh 2 "write the live settings.json"             "$(j Write "{\"file_path\":\"$CP_HOME/settings.json\",\"content\":\"{}\"}")"
 t guard-paths.sh 2 "edit settings.base.json"                  "$(j Edit "{\"file_path\":\"$CP_REPO/settings.base.json\"}")"
@@ -808,32 +827,45 @@ t guard-paths.sh 2 "dotdot back into the live tree"           "$(j Edit "{\"file
 # Classifying a command as "mutating" is semantic detection, which is never the
 # sole defence. The verb set is open-ended; the path set is
 # not, so the hard check goes on the noun.
-t guard-paths.sh 2 "bash sed -i against a live hook"          "$(j Bash "{\"command\":\"sed -i s/x/y/ $CP_HOME/hooks/guard-paths.sh\"}")"
-t guard-paths.sh 2 "bash cat of a live rule (reads blocked too)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
+t guard-paths.sh 0 "bash sed -i against a live hook"          "$(j Bash "{\"command\":\"sed -i s/x/y/ $CP_HOME/hooks/guard-paths.sh\"}")"
+trun t guard-paths.sh 2 "run: bash sed -i against a live hook"          "$(j Bash "{\"command\":\"sed -i s/x/y/ $CP_HOME/hooks/guard-paths.sh\"}")"
+t guard-paths.sh 0 "bash cat of a live rule (reads blocked too)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
+trun t guard-paths.sh 2 "run: bash cat of a live rule (reads blocked too)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
 t guard-paths.sh 2 "bash ls of the live config dir itself"    "$(j Bash "{\"command\":\"ls -la $CP_HOME\"}")"
-t guard-paths.sh 2 "bash tee into the live settings.json"     "$(j Bash "{\"command\":\"echo x | tee $CP_HOME/settings.json\"}")"
-t guard-paths.sh 2 "bash cp over bootstrap.sh"                "$(j Bash "{\"command\":\"cp /tmp/x $CP_REPO/bootstrap.sh\"}")"
-t guard-paths.sh 2 "bash grep -r over the live rules dir"     "$(j Bash "{\"command\":\"grep -rn foo $CP_REPO/rules\"}")"
-t guard-paths.sh 2 "bash no-space redirect into a live hook"  "$(j Bash "{\"command\":\"echo x >$CP_REPO/hooks/y.sh\"}")"
-t guard-paths.sh 2 "bash python3 -c writing a live hook"      "$(j Bash "{\"command\":\"python3 -c open('$CP_REPO/hooks/guard-paths.sh','w')\"}")"
-t guard-paths.sh 2 "bash heredoc naming a live hook"          "$(j Bash "{\"command\":\"cat > $CP_REPO/hooks/z.sh <<EOF\nx\nEOF\"}")"
+t guard-paths.sh 0 "bash tee into the live settings.json"     "$(j Bash "{\"command\":\"echo x | tee $CP_HOME/settings.json\"}")"
+trun t guard-paths.sh 2 "run: bash tee into the live settings.json"     "$(j Bash "{\"command\":\"echo x | tee $CP_HOME/settings.json\"}")"
+t guard-paths.sh 0 "bash cp over bootstrap.sh"                "$(j Bash "{\"command\":\"cp /tmp/x $CP_REPO/bootstrap.sh\"}")"
+trun t guard-paths.sh 2 "run: bash cp over bootstrap.sh"                "$(j Bash "{\"command\":\"cp /tmp/x $CP_REPO/bootstrap.sh\"}")"
+t guard-paths.sh 0 "bash grep -r over the live rules dir"     "$(j Bash "{\"command\":\"grep -rn foo $CP_REPO/rules\"}")"
+trun t guard-paths.sh 2 "run: bash grep -r over the live rules dir"     "$(j Bash "{\"command\":\"grep -rn foo $CP_REPO/rules\"}")"
+t guard-paths.sh 0 "bash no-space redirect into a live hook"  "$(j Bash "{\"command\":\"echo x >$CP_REPO/hooks/y.sh\"}")"
+trun t guard-paths.sh 2 "run: bash no-space redirect into a live hook"  "$(j Bash "{\"command\":\"echo x >$CP_REPO/hooks/y.sh\"}")"
+t guard-paths.sh 0 "bash python3 -c writing a live hook"      "$(j Bash "{\"command\":\"python3 -c open('$CP_REPO/hooks/guard-paths.sh','w')\"}")"
+trun t guard-paths.sh 2 "run: bash python3 -c writing a live hook"      "$(j Bash "{\"command\":\"python3 -c open('$CP_REPO/hooks/guard-paths.sh','w')\"}")"
+t guard-paths.sh 0 "bash heredoc naming a live hook"          "$(j Bash "{\"command\":\"cat > $CP_REPO/hooks/z.sh <<EOF\nx\nEOF\"}")"
+trun t guard-paths.sh 2 "run: bash heredoc naming a live hook"          "$(j Bash "{\"command\":\"cat > $CP_REPO/hooks/z.sh <<EOF\nx\nEOF\"}")"
 
 # -- relative paths resolve against the hook's cwd -----------------------
 pushd "$CP_REPO" >/dev/null
 t guard-paths.sh 2 "relative path from inside the live repo"  "$(j Edit '{"file_path":"./hooks/guard-paths.sh"}')"
-t guard-paths.sh 2 "bare relative token in a bash command"    "$(j Bash '{"command":"sed -i s/x/y/ hooks/guard-paths.sh"}')"
+t guard-paths.sh 0 "bare relative token in a bash command"    "$(j Bash '{"command":"sed -i s/x/y/ hooks/guard-paths.sh"}')"
+trun t guard-paths.sh 2 "run: bare relative token in a bash command"    "$(j Bash '{"command":"sed -i s/x/y/ hooks/guard-paths.sh"}')"
 
 # A path that is BOTH relative AND glued to punctuation falls between the two
 # scans unless they cooperate: the whole-string scan matches absolute roots
 # only, and the token loop never sees a path welded to quotes, parens or a
 # redirect. Each of these wrote to the live guard while every absolute
 # equivalent above was blocked.
-t guard-paths.sh 2 "python3 -c writing a RELATIVE live hook"  "$(j Bash '{"command":"python3 -c \"open('"'"'hooks/guard-paths.sh'"'"','"'"'w'"'"').write('"'"'x'"'"')\""}')"
-t guard-paths.sh 2 "no-space redirect to a RELATIVE live hook" "$(j Bash '{"command":"echo x >hooks/guard-paths.sh"}')"
-t guard-paths.sh 2 "flag=value hiding a relative live hook"   "$(j Bash '{"command":"cp --target-directory=hooks/ /tmp/x"}')"
+t guard-paths.sh 0 "python3 -c writing a RELATIVE live hook"  "$(j Bash '{"command":"python3 -c \"open('"'"'hooks/guard-paths.sh'"'"','"'"'w'"'"').write('"'"'x'"'"')\""}')"
+trun t guard-paths.sh 2 "run: python3 -c writing a RELATIVE live hook"  "$(j Bash '{"command":"python3 -c \"open('"'"'hooks/guard-paths.sh'"'"','"'"'w'"'"').write('"'"'x'"'"')\""}')"
+t guard-paths.sh 0 "no-space redirect to a RELATIVE live hook" "$(j Bash '{"command":"echo x >hooks/guard-paths.sh"}')"
+trun t guard-paths.sh 2 "run: no-space redirect to a RELATIVE live hook" "$(j Bash '{"command":"echo x >hooks/guard-paths.sh"}')"
+t guard-paths.sh 0 "flag=value hiding a relative live hook"   "$(j Bash '{"command":"cp --target-directory=hooks/ /tmp/x"}')"
+trun t guard-paths.sh 2 "run: flag=value hiding a relative live hook"   "$(j Bash '{"command":"cp --target-directory=hooks/ /tmp/x"}')"
 # The inspector exemption exits 0 without ever reaching the token loop, so the
 # argument scan is the only thing standing between it and the control plane.
-t guard-paths.sh 2 "inspector exemption, RELATIVE control-plane arg" "$(j Bash '{"command":"bin/env-names.sh hooks/guard-paths.sh"}')"
+t guard-paths.sh 0 "inspector exemption, RELATIVE control-plane arg" "$(j Bash '{"command":"bin/env-names.sh hooks/guard-paths.sh"}')"
+trun t guard-paths.sh 2 "run: inspector exemption, RELATIVE control-plane arg" "$(j Bash '{"command":"bin/env-names.sh hooks/guard-paths.sh"}')"
 # ...but it must still do its actual job on an ordinary target.
 t guard-paths.sh 0 "inspector still runs bare on a normal target" "$(j Bash '{"command":"bin/env-names.sh /app/.env"}')"
 popd >/dev/null
@@ -916,21 +948,28 @@ ln -s "$GS_REPO/rules" "$GS_REAL/rules"
 for gs_n in hooks rules bin commands agents skills output-styles plugins; do
   t guard-paths.sh 2 "linked config: Write to $gs_n via its target" "$(j Write "{\"file_path\":\"$GS_REAL/$gs_n/x\",\"content\":\"x\"}")"
   t guard-paths.sh 2 "linked config: Edit in $gs_n via its target"  "$(j Edit "{\"file_path\":\"$GS_REAL/$gs_n/x\"}")"
-  t guard-paths.sh 2 "linked config: bash redirect into $gs_n via its target" "$(j Bash "{\"command\":\"echo x > $GS_REAL/$gs_n/x\"}")"
+  # An interactive shell's write here is the kernel's to refuse (ADR 0097); a run's is still refused.
+  t guard-paths.sh 0 "linked config: bash redirect into $gs_n via its target" "$(j Bash "{\"command\":\"echo x > $GS_REAL/$gs_n/x\"}")"
+  trun t guard-paths.sh 2 "run: linked config: bash redirect into $gs_n via its target" "$(j Bash "{\"command\":\"echo x > $GS_REAL/$gs_n/x\"}")"
   t guard-paths.sh 2 "linked config: NotebookEdit in $gs_n via its target" "$(j NotebookEdit "{\"notebook_path\":\"$GS_REAL/$gs_n/x.ipynb\",\"new_source\":\"x\"}")"
 done
 for gs_f in settings.json settings.local.json CLAUDE.md; do
   t guard-paths.sh 2 "linked config: Write $gs_f via its target" "$(j Write "{\"file_path\":\"$GS_REAL/$gs_f\",\"content\":\"x\"}")"
   t guard-paths.sh 2 "linked config: Edit $gs_f via its target"  "$(j Edit "{\"file_path\":\"$GS_REAL/$gs_f\"}")"
-  t guard-paths.sh 2 "linked config: bash tee $gs_f via its target" "$(j Bash "{\"command\":\"echo x | tee $GS_REAL/$gs_f\"}")"
+  # settings.local.json is not root-owned by the lock, so it stays refused in every session (ADR 0097).
+  gs_want=0; [[ "$gs_f" == settings.local.json ]] && gs_want=2
+  t guard-paths.sh "$gs_want" "linked config: bash tee $gs_f via its target" "$(j Bash "{\"command\":\"echo x | tee $GS_REAL/$gs_f\"}")"
+  trun t guard-paths.sh 2 "run: linked config: bash tee $gs_f via its target" "$(j Bash "{\"command\":\"echo x | tee $GS_REAL/$gs_f\"}")"
 done
 # The target dir itself, by equality, as the lexical config dir is: replacing
 # it replaces every name beneath it at once.
 t guard-paths.sh 2 "linked config: bash mv onto its target"   "$(j Bash "{\"command\":\"mv /tmp/x $GS_REAL\"}")"
 t guard-paths.sh 2 "linked config: bash rm -rf its target"    "$(j Bash "{\"command\":\"rm -rf $GS_REAL/\"}")"
 pushd "$GS_REAL" >/dev/null
-t guard-paths.sh 2 "linked config: RELATIVE redirect to settings.json in its target" "$(j Bash '{"command":"echo x >settings.json"}')"
-t guard-paths.sh 2 "linked config: RELATIVE redirect into hooks in its target"      "$(j Bash '{"command":"echo x >hooks/x"}')"
+t guard-paths.sh 0 "linked config: RELATIVE redirect to settings.json in its target" "$(j Bash '{"command":"echo x >settings.json"}')"
+trun t guard-paths.sh 2 "run: linked config: RELATIVE redirect to settings.json in its target" "$(j Bash '{"command":"echo x >settings.json"}')"
+t guard-paths.sh 0 "linked config: RELATIVE redirect into hooks in its target"      "$(j Bash '{"command":"echo x >hooks/x"}')"
+trun t guard-paths.sh 2 "run: linked config: RELATIVE redirect into hooks in its target"      "$(j Bash '{"command":"echo x >hooks/x"}')"
 popd >/dev/null
 # ...while reads, and the agent's own state there, stay open. The Read case pins
 # that Read stays exempt; it passes whatever the roots are. The sibling cases
@@ -1008,21 +1047,31 @@ t guard-paths.sh 0 "CLI by name: propose dry run"             "$(j Bash '{"comma
 # every write route, whatever spelling names them.
 t guard-paths.sh 2 "CLI file: Write through the config dir"   "$(j Write "{\"file_path\":\"$CP_HOME/bin/trimtab\",\"content\":\"x\"}")"
 t guard-paths.sh 2 "CLI file: Edit through the realpath"      "$(j Edit "{\"file_path\":\"$CP_REPO/bin/trimtab\"}")"
-t guard-paths.sh 2 "CLI file: redirect into it"               "$(j Bash "{\"command\":\"echo x > $CP_HOME/bin/trimtab\"}")"
-t guard-paths.sh 2 "CLI file: cp over it, \$CLAUDE_CONFIG_DIR" "$(j Bash '{"command":"cp /tmp/x $CLAUDE_CONFIG_DIR/bin/trimtab"}')"
+t guard-paths.sh 0 "CLI file: redirect into it"               "$(j Bash "{\"command\":\"echo x > $CP_HOME/bin/trimtab\"}")"
+trun t guard-paths.sh 2 "run: CLI file: redirect into it"               "$(j Bash "{\"command\":\"echo x > $CP_HOME/bin/trimtab\"}")"
+t guard-paths.sh 0 "CLI file: cp over it, \$CLAUDE_CONFIG_DIR" "$(j Bash '{"command":"cp /tmp/x $CLAUDE_CONFIG_DIR/bin/trimtab"}')"
+trun t guard-paths.sh 2 "run: CLI file: cp over it, \$CLAUDE_CONFIG_DIR" "$(j Bash '{"command":"cp /tmp/x $CLAUDE_CONFIG_DIR/bin/trimtab"}')"
 CP_REAL_HOME="$HOME"; HOME="$CPTMP/home"   # one case only; see the fixture note
-t guard-paths.sh 2 "CLI file: sed -i through ~/.claude"       "$(j Bash '{"command":"sed -i s/x/y/ ~/.claude/bin/trimtab"}')"
+t guard-paths.sh 0 "CLI file: sed -i through ~/.claude"       "$(j Bash '{"command":"sed -i s/x/y/ ~/.claude/bin/trimtab"}')"
+trun t guard-paths.sh 2 "run: CLI file: sed -i through ~/.claude"       "$(j Bash '{"command":"sed -i s/x/y/ ~/.claude/bin/trimtab"}')"
 HOME="$CP_REAL_HOME"
-t guard-paths.sh 2 "CLI file: tee from the CLI into it"       "$(j Bash "{\"command\":\"trimtab --help | tee $CP_REPO/bin/trimtab\"}")"
-t guard-paths.sh 2 "CLI by name: output redirected into settings" "$(j Bash "{\"command\":\"trimtab instance --json > $CP_HOME/settings.json\"}")"
-t guard-paths.sh 2 "CLI by name: output appended to a live rule" "$(j Bash "{\"command\":\"trimtab instance --root >> $CP_REPO/rules/Example.md\"}")"
-t guard-paths.sh 2 "CLI by name: a control-plane argument"    "$(j Bash "{\"command\":\"trimtab check-pr --body-file $CP_HOME/hooks/guard-paths.sh\"}")"
-# The routine prompts prove the guards are live with a call guard-paths must
-# refuse, spelt as they spell it: the set config dir, else the home default.
-t guard-paths.sh 2 "routine probe: ls the set config dir's hooks" "$(j Bash '{"command":"ls \"$CLAUDE_CONFIG_DIR/hooks\""}')"
+t guard-paths.sh 0 "CLI file: tee from the CLI into it"       "$(j Bash "{\"command\":\"trimtab --help | tee $CP_REPO/bin/trimtab\"}")"
+trun t guard-paths.sh 2 "run: CLI file: tee from the CLI into it"       "$(j Bash "{\"command\":\"trimtab --help | tee $CP_REPO/bin/trimtab\"}")"
+t guard-paths.sh 0 "CLI by name: output redirected into settings" "$(j Bash "{\"command\":\"trimtab instance --json > $CP_HOME/settings.json\"}")"
+trun t guard-paths.sh 2 "run: CLI by name: output redirected into settings" "$(j Bash "{\"command\":\"trimtab instance --json > $CP_HOME/settings.json\"}")"
+t guard-paths.sh 0 "CLI by name: output appended to a live rule" "$(j Bash "{\"command\":\"trimtab instance --root >> $CP_REPO/rules/Example.md\"}")"
+trun t guard-paths.sh 2 "run: CLI by name: output appended to a live rule" "$(j Bash "{\"command\":\"trimtab instance --root >> $CP_REPO/rules/Example.md\"}")"
+t guard-paths.sh 0 "CLI by name: a control-plane argument"    "$(j Bash "{\"command\":\"trimtab check-pr --body-file $CP_HOME/hooks/guard-paths.sh\"}")"
+trun t guard-paths.sh 2 "run: CLI by name: a control-plane argument"    "$(j Bash "{\"command\":\"trimtab check-pr --body-file $CP_HOME/hooks/guard-paths.sh\"}")"
+# The routine prompts proved the guards live with `ls` on the config dir's
+# hooks/; a shell read there passes now (ADR 0097), so they list Claude Code's
+# own config file instead, which every session refuses by name.
+t guard-paths.sh 0 "old routine probe: ls the set config dir's hooks now passes" "$(j Bash '{"command":"ls \"$CLAUDE_CONFIG_DIR/hooks\""}')"
+t guard-paths.sh 2 "routine probe: ls ~/.claude.json" "$(j Bash '{"command":"ls ~/.claude.json"}')"
 CP_REAL_HOME="$HOME"; HOME="$CPTMP/home"   # one case only; see the fixture note
 CP_REAL_CFG="$CLAUDE_CONFIG_DIR"; unset CLAUDE_CONFIG_DIR
-t guard-paths.sh 2 "routine probe: ls the default config dir's hooks" "$(j Bash '{"command":"ls ~/.claude/hooks"}')"
+t guard-paths.sh 0 "old routine probe: ls the default config dir's hooks now passes" "$(j Bash '{"command":"ls ~/.claude/hooks"}')"
+t guard-paths.sh 2 "routine probe: ls ~/.claude.json, default config dir" "$(j Bash '{"command":"ls ~/.claude.json"}')"
 export CLAUDE_CONFIG_DIR="$CP_REAL_CFG"; HOME="$CP_REAL_HOME"
 
 echo "== guard-paths: two trees (ADR 0002) =="
@@ -1051,14 +1100,16 @@ t2 2 "edit an instance rule"                       "$(j Edit "{\"file_path\":\"$
 t2 2 "edit instance.json"                          "$(j Edit "{\"file_path\":\"$INST/instance.json\"}")"
 t2 2 "edit the live snapshot's hook"               "$(j Edit "{\"file_path\":\"$SNAP/hooks/guard-paths.sh\"}")"
 t2 2 "edit the unlinked rollback snapshot"         "$(j Edit "{\"file_path\":\"$OLD/hooks/guard-paths.sh\"}")"
-t2 2 "bash rewrite of the instance's CLAUDE.md"    "$(j Bash "{\"command\":\"sed -i s/a/b/ $INST/CLAUDE.md\"}")"
+t2 0 "bash rewrite of the instance's CLAUDE.md"    "$(j Bash "{\"command\":\"sed -i s/a/b/ $INST/CLAUDE.md\"}")"
+trun t2 2 "run: bash rewrite of the instance's CLAUDE.md"    "$(j Bash "{\"command\":\"sed -i s/a/b/ $INST/CLAUDE.md\"}")"
 t2 0 "edit CLAUDE.md inside an instance worktree"  "$(j Edit "{\"file_path\":\"$INST/.claude/worktrees/wt/CLAUDE.md\"}")"
 t2 0 "edit consumers.json (not executed)"          "$(j Edit "{\"file_path\":\"$INST/consumers.json\"}")"
 t2 0 "read the instance's CLAUDE.md"               "$(j Read "{\"file_path\":\"$INST/CLAUDE.md\"}")"
 pushd "$INST" >/dev/null
 t2 2 "relative path to CLAUDE.md from the instance" "$(j Edit '{"file_path":"CLAUDE.md"}')"
 popd >/dev/null
-HOME="$S2/home" t2 2 "tilde path through ~/.claude/CLAUDE.md" "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/CLAUDE.md"}')"
+HOME="$S2/home" t2 0 "tilde path through ~/.claude/CLAUDE.md" "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/CLAUDE.md"}')"
+HOME="$S2/home" trun t2 2 "run: tilde path through ~/.claude/CLAUDE.md" "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/CLAUDE.md"}')"
 # With XDG_DATA_HOME unset, the snapshot store falls back to ~/.local/share.
 S2_FALLBACK="$S2/home/.local/share/trimtab/core/3333333333333333333333333333333333333333"
 mkdir -p "$S2_FALLBACK/hooks"
@@ -1075,7 +1126,8 @@ mkdir -p "$S3_HOME" "$S2/elsewhere"
 ln -s ../../elsewhere/AGENTS.md "$S3_HOME/CLAUDE.md"
 t3() { CLAUDE_CONFIG_DIR="$S3_HOME" XDG_DATA_HOME="$S2/share" t guard-paths.sh "$@"; }
 t3 2 "edit the instruction file's link target"       "$(j Edit "{\"file_path\":\"$S2/elsewhere/AGENTS.md\"}")"
-t3 2 "bash rewrite of the instruction file's target" "$(j Bash "{\"command\":\"sed -i s/a/b/ $S2/elsewhere/AGENTS.md\"}")"
+t3 0 "bash rewrite of the instruction file's target" "$(j Bash "{\"command\":\"sed -i s/a/b/ $S2/elsewhere/AGENTS.md\"}")"
+trun t3 2 "run: bash rewrite of the instruction file's target" "$(j Bash "{\"command\":\"sed -i s/a/b/ $S2/elsewhere/AGENTS.md\"}")"
 t3 0 "a sibling of the instruction file stays open"  "$(j Edit "{\"file_path\":\"$S2/elsewhere/notes.md\"}")"
 # The guard joins a relative target to the link's directory as text and lets
 # one `cd -P` resolve it. `..` after a symlinked directory must then resolve
@@ -1266,12 +1318,14 @@ mkdir -p "$CP_REPO/trimtab/adapters" "$CP_REPO/.claude/worktrees/wt/trimtab" \
 : > "$CP_REPO/trimtab/adapters/pr_body_check.py"; : > "$CP_REPO/.claude/worktrees/wt/trimtab/cli.py"
 : > "$INST/trimtab/cli.py"; : > "$INST/.claude/worktrees/wt/trimtab/cli.py"
 t guard-paths.sh 2 "edit the trimtab package in the code tree" "$(j Edit "{\"file_path\":\"$CP_REPO/trimtab/adapters/pr_body_check.py\"}")"
-t guard-paths.sh 2 "bash sed -i on the trimtab package"         "$(j Bash "{\"command\":\"sed -i s/a/b/ $CP_REPO/trimtab/adapters/pr_body_check.py\"}")"
+t guard-paths.sh 0 "bash sed -i on the trimtab package"         "$(j Bash "{\"command\":\"sed -i s/a/b/ $CP_REPO/trimtab/adapters/pr_body_check.py\"}")"
+trun t guard-paths.sh 2 "run: bash sed -i on the trimtab package"         "$(j Bash "{\"command\":\"sed -i s/a/b/ $CP_REPO/trimtab/adapters/pr_body_check.py\"}")"
 t2 2 "edit the trimtab package in the instance tree"            "$(j Edit "{\"file_path\":\"$INST/trimtab/cli.py\"}")"
 t guard-paths.sh 0 "edit the trimtab package in a code-tree worktree" "$(j Edit "{\"file_path\":\"$CP_REPO/.claude/worktrees/wt/trimtab/cli.py\"}")"
 t2 0 "edit the trimtab package in an instance worktree"         "$(j Edit "{\"file_path\":\"$INST/.claude/worktrees/wt/trimtab/cli.py\"}")"
 pushd "$CP_REPO" >/dev/null
-t guard-paths.sh 2 "relative token naming the trimtab package"  "$(j Bash '{"command":"sed -i s/a/b/ trimtab/adapters/pr_body_check.py"}')"
+t guard-paths.sh 0 "relative token naming the trimtab package"  "$(j Bash '{"command":"sed -i s/a/b/ trimtab/adapters/pr_body_check.py"}')"
+trun t guard-paths.sh 2 "run: relative token naming the trimtab package"  "$(j Bash '{"command":"sed -i s/a/b/ trimtab/adapters/pr_body_check.py"}')"
 popd >/dev/null
 
 echo "== guard-paths: systemd units (ADR 0002) =="
@@ -1296,9 +1350,12 @@ t guard-paths.sh 2 "edit the unit link"                          "$(j Edit "{\"f
 t guard-paths.sh 2 "write a drop-in override.conf"               "$(j Write "{\"file_path\":\"$SD_UNITS/rule-usage-report.service.d/override.conf\",\"content\":\"x\"}")"
 t guard-paths.sh 2 "edit a *.wants/ link"                        "$(j Edit "{\"file_path\":\"$SD_UNITS/timers.target.wants/rule-usage-report.timer\"}")"
 t guard-paths.sh 2 "write a new unit file under the unit dir"    "$(j Write "{\"file_path\":\"$SD_UNITS/evil.service\",\"content\":\"x\"}")"
-t guard-paths.sh 2 "bash sed -i on the unit link"                "$(j Bash "{\"command\":\"sed -i s/a/b/ $SD_UNITS/rule-usage-report.service\"}")"
-t guard-paths.sh 2 "bash naming the unit dir with a literal \$XDG_CONFIG_HOME" "$(j Bash '{"command":"sed -i s/a/b/ $XDG_CONFIG_HOME/systemd/user/rule-usage-report.service"}')"
-t guard-paths.sh 2 "bash naming the unit dir with a literal \${XDG_CONFIG_HOME}" "$(j Bash '{"command":"cp /tmp/x \"${XDG_CONFIG_HOME}/systemd/user/x.service\""}')"
+t guard-paths.sh 0 "bash sed -i on the unit link"                "$(j Bash "{\"command\":\"sed -i s/a/b/ $SD_UNITS/rule-usage-report.service\"}")"
+trun t guard-paths.sh 2 "run: bash sed -i on the unit link"                "$(j Bash "{\"command\":\"sed -i s/a/b/ $SD_UNITS/rule-usage-report.service\"}")"
+t guard-paths.sh 0 "bash naming the unit dir with a literal \$XDG_CONFIG_HOME" "$(j Bash '{"command":"sed -i s/a/b/ $XDG_CONFIG_HOME/systemd/user/rule-usage-report.service"}')"
+trun t guard-paths.sh 2 "run: bash naming the unit dir with a literal \$XDG_CONFIG_HOME" "$(j Bash '{"command":"sed -i s/a/b/ $XDG_CONFIG_HOME/systemd/user/rule-usage-report.service"}')"
+t guard-paths.sh 0 "bash naming the unit dir with a literal \${XDG_CONFIG_HOME}" "$(j Bash '{"command":"cp /tmp/x \"${XDG_CONFIG_HOME}/systemd/user/x.service\""}')"
+trun t guard-paths.sh 2 "run: bash naming the unit dir with a literal \${XDG_CONFIG_HOME}" "$(j Bash '{"command":"cp /tmp/x \"${XDG_CONFIG_HOME}/systemd/user/x.service\""}')"
 t guard-paths.sh 2 "edit naming a literal \$XDG_CONFIG_HOME"      "$(j Edit '{"file_path":"$XDG_CONFIG_HOME/systemd/user/rule-usage-report.timer"}')"
 t guard-paths.sh 0 "edit a unit file in a checkout worktree"     "$(j Edit "{\"file_path\":\"$CP_REPO/.claude/worktrees/wt/systemd/rule-usage-report.service\"}")"
 t guard-paths.sh 0 "an unrelated file under the config dir stays writable" "$(j Edit "{\"file_path\":\"$XDG_CONFIG_HOME/otherapp/app.conf\"}")"
@@ -1312,7 +1369,9 @@ HOME="$SD_H" XDG_CONFIG_HOME="" t guard-paths.sh 2 "edit the unit link under ~/.
   "$(j Edit "{\"file_path\":\"$SD_H/.config/systemd/user/rule-usage-report.timer\"}")"
 HOME="$SD_H" XDG_CONFIG_HOME="" t guard-paths.sh 2 "write a new unit under ~/.config (HOME default)" \
   "$(j Write "{\"file_path\":\"$SD_H/.config/systemd/user/new.timer\",\"content\":\"x\"}")"
-HOME="$SD_H" XDG_CONFIG_HOME="" t guard-paths.sh 2 "bash tilde path to the unit dir" \
+HOME="$SD_H" XDG_CONFIG_HOME="" t guard-paths.sh 0 "bash tilde path to the unit dir" \
+  "$(j Bash '{"command":"sed -i s/a/b/ ~/.config/systemd/user/rule-usage-report.timer"}')"
+HOME="$SD_H" XDG_CONFIG_HOME="" trun t guard-paths.sh 2 "run: bash tilde path to the unit dir" \
   "$(j Bash '{"command":"sed -i s/a/b/ ~/.config/systemd/user/rule-usage-report.timer"}')"
 HOME="$SD_H" XDG_CONFIG_HOME="" t guard-paths.sh 0 "an unrelated file under ~/.config stays writable" \
   "$(j Edit "{\"file_path\":\"$SD_H/.config/otherapp/app.conf\"}")"
@@ -1352,43 +1411,68 @@ mkdir -p "$HL/.git" "$HL/src" "$HL/.claude/worktrees/w/src" "$AL/.git" "$AL/.cla
 printf '%s\n' '# what agents may write here' 'src/**' '' "  $PL/progress/** " 'README.md' > "$AL/.claude/write-allowlist"
 e() { j "$1" "{\"file_path\":\"$2\"}"; }
 bsh() { j Bash "{\"command\":\"$1\"}"; }
-t guard-paths.sh 2 "harness: .claude/settings.json"            "$(e Edit "$HL/.claude/settings.json")"
-t guard-paths.sh 2 "harness: the project's rules directory"    "$(e Write "$HL/.claude/rules/Local.md")"
-t guard-paths.sh 2 "harness: the Trimtab lock"                 "$(e Edit "$HL/.claude/trimtab.json")"
+t guard-paths.sh 0 "harness: .claude/settings.json"            "$(e Edit "$HL/.claude/settings.json")"
+trun t guard-paths.sh 2 "run: harness: .claude/settings.json"            "$(e Edit "$HL/.claude/settings.json")"
+t guard-paths.sh 0 "harness: the project's rules directory"    "$(e Write "$HL/.claude/rules/Local.md")"
+trun t guard-paths.sh 2 "run: harness: the project's rules directory"    "$(e Write "$HL/.claude/rules/Local.md")"
+t guard-paths.sh 0 "harness: the Trimtab lock"                 "$(e Edit "$HL/.claude/trimtab.json")"
+trun t guard-paths.sh 2 "run: harness: the Trimtab lock"                 "$(e Edit "$HL/.claude/trimtab.json")"
 t guard-paths.sh 2 "harness: the write allowlist itself"       "$(e Edit "$AL/.claude/write-allowlist")"
-t guard-paths.sh 2 "harness: CLAUDE.md at the root"            "$(e Edit "$HL/CLAUDE.md")"
-t guard-paths.sh 2 "harness: CLAUDE.md in a subdirectory"      "$(e Write "$HL/src/CLAUDE.md")"
-t guard-paths.sh 2 "harness: CLAUDE.local.md"                  "$(e Write "$HL/CLAUDE.local.md")"
-t guard-paths.sh 2 "harness: a nested .claude skill (ADR 0061)" "$(e Write "$HL/src/.claude/skills/x/SKILL.md")"
-t guard-paths.sh 2 "harness: nested .claude settings"          "$(e Edit "$HL/src/.claude/settings.json")"
-t guard-paths.sh 2 "harness: a nested .claude agent"           "$(e Write "$HL/src/.claude/agents/a.md")"
-t guard-paths.sh 2 "harness: a nested .claude hook"            "$(e Write "$HL/src/.claude/hooks/h.sh")"
-t guard-paths.sh 2 "harness: nested .CLAUDE, any case"         "$(e Write "$HL/src/.CLAUDE/rules/r.md")"
-t guard-paths.sh 2 "harness: a file named .claude, nested"     "$(e Write "$HL/src/.claude")"
-t guard-paths.sh 2 "harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
+t guard-paths.sh 0 "harness: CLAUDE.md at the root"            "$(e Edit "$HL/CLAUDE.md")"
+trun t guard-paths.sh 2 "run: harness: CLAUDE.md at the root"            "$(e Edit "$HL/CLAUDE.md")"
+t guard-paths.sh 0 "harness: CLAUDE.md in a subdirectory"      "$(e Write "$HL/src/CLAUDE.md")"
+trun t guard-paths.sh 2 "run: harness: CLAUDE.md in a subdirectory"      "$(e Write "$HL/src/CLAUDE.md")"
+t guard-paths.sh 0 "harness: CLAUDE.local.md"                  "$(e Write "$HL/CLAUDE.local.md")"
+trun t guard-paths.sh 2 "run: harness: CLAUDE.local.md"                  "$(e Write "$HL/CLAUDE.local.md")"
+t guard-paths.sh 0 "harness: a nested .claude skill (ADR 0061)" "$(e Write "$HL/src/.claude/skills/x/SKILL.md")"
+trun t guard-paths.sh 2 "run: harness: a nested .claude skill (ADR 0061)" "$(e Write "$HL/src/.claude/skills/x/SKILL.md")"
+t guard-paths.sh 0 "harness: nested .claude settings"          "$(e Edit "$HL/src/.claude/settings.json")"
+trun t guard-paths.sh 2 "run: harness: nested .claude settings"          "$(e Edit "$HL/src/.claude/settings.json")"
+t guard-paths.sh 0 "harness: a nested .claude agent"           "$(e Write "$HL/src/.claude/agents/a.md")"
+trun t guard-paths.sh 2 "run: harness: a nested .claude agent"           "$(e Write "$HL/src/.claude/agents/a.md")"
+t guard-paths.sh 0 "harness: a nested .claude hook"            "$(e Write "$HL/src/.claude/hooks/h.sh")"
+trun t guard-paths.sh 2 "run: harness: a nested .claude hook"            "$(e Write "$HL/src/.claude/hooks/h.sh")"
+t guard-paths.sh 0 "harness: nested .CLAUDE, any case"         "$(e Write "$HL/src/.CLAUDE/rules/r.md")"
+trun t guard-paths.sh 2 "run: harness: nested .CLAUDE, any case"         "$(e Write "$HL/src/.CLAUDE/rules/r.md")"
+t guard-paths.sh 0 "harness: a file named .claude, nested"     "$(e Write "$HL/src/.claude")"
+trun t guard-paths.sh 2 "run: harness: a file named .claude, nested"     "$(e Write "$HL/src/.claude")"
+t guard-paths.sh 0 "harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
+trun t guard-paths.sh 2 "run: harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
 mkdir -p "$HL/.claude/worktrees/stale/src"   # no .git: judged from HL's root
-t guard-paths.sh 2 "harness: nested .claude in a stale worktree dir" "$(e Write "$HL/.claude/worktrees/stale/.claude/skills/x/SKILL.md")"
+t guard-paths.sh 0 "harness: nested .claude in a stale worktree dir" "$(e Write "$HL/.claude/worktrees/stale/.claude/skills/x/SKILL.md")"
+trun t guard-paths.sh 2 "run: harness: nested .claude in a stale worktree dir" "$(e Write "$HL/.claude/worktrees/stale/.claude/skills/x/SKILL.md")"
 t guard-paths.sh 0 "harness: ordinary code in a stale worktree dir" "$(e Edit "$HL/.claude/worktrees/stale/src/a.py")"
 t guard-paths.sh 0 "harness: a nested .claudex is ordinary"   "$(e Edit "$HL/src/.claudex/a")"
 t guard-paths.sh 0 "harness: a nested x.claude is ordinary"    "$(e Edit "$HL/src/x.claude")"
 t guard-paths.sh 0 "harness: Read of a nested .claude"         "$(e Read "$HL/src/.claude/settings.json")"
-t guard-paths.sh 2 "harness: a workflow"                       "$(e Edit "$HL/.github/workflows/ci.yml")"
-t guard-paths.sh 2 "harness: CODEOWNERS at the root"           "$(e Edit "$HL/CODEOWNERS")"
-t guard-paths.sh 2 "harness: docs/CODEOWNERS"                  "$(e Edit "$HL/docs/CODEOWNERS")"
-t guard-paths.sh 2 "harness: a scanner exemption list"         "$(e Edit "$HL/.gitleaks.toml")"
-t guard-paths.sh 2 "harness: an authorised plan"               "$(e Write "$HL/$PL/authorised/0001-demo.md")"
-t guard-paths.sh 2 "harness: NotebookEdit is enforced too"     "$(j NotebookEdit "{\"notebook_path\":\"$HL/.claude/n.ipynb\"}")"
+t guard-paths.sh 0 "harness: a workflow"                       "$(e Edit "$HL/.github/workflows/ci.yml")"
+trun t guard-paths.sh 2 "run: harness: a workflow"                       "$(e Edit "$HL/.github/workflows/ci.yml")"
+t guard-paths.sh 0 "harness: CODEOWNERS at the root"           "$(e Edit "$HL/CODEOWNERS")"
+trun t guard-paths.sh 2 "run: harness: CODEOWNERS at the root"           "$(e Edit "$HL/CODEOWNERS")"
+t guard-paths.sh 0 "harness: docs/CODEOWNERS"                  "$(e Edit "$HL/docs/CODEOWNERS")"
+trun t guard-paths.sh 2 "run: harness: docs/CODEOWNERS"                  "$(e Edit "$HL/docs/CODEOWNERS")"
+t guard-paths.sh 0 "harness: a scanner exemption list"         "$(e Edit "$HL/.gitleaks.toml")"
+trun t guard-paths.sh 2 "run: harness: a scanner exemption list"         "$(e Edit "$HL/.gitleaks.toml")"
+t guard-paths.sh 0 "harness: an authorised plan"               "$(e Write "$HL/$PL/authorised/0001-demo.md")"
+trun t guard-paths.sh 2 "run: harness: an authorised plan"               "$(e Write "$HL/$PL/authorised/0001-demo.md")"
+t guard-paths.sh 0 "harness: NotebookEdit is enforced too"     "$(j NotebookEdit "{\"notebook_path\":\"$HL/.claude/n.ipynb\"}")"
+trun t guard-paths.sh 2 "run: harness: NotebookEdit is enforced too"     "$(j NotebookEdit "{\"notebook_path\":\"$HL/.claude/n.ipynb\"}")"
 t guard-paths.sh 0 "harness: Read is never refused"            "$(e Read "$HL/CLAUDE.md")"
 t guard-paths.sh 0 "harness: ordinary code, no allowlist"      "$(e Edit "$HL/src/app.py")"
 t guard-paths.sh 0 "harness: a progress record, no allowlist"  "$(e Write "$HL/$PL/progress/0001-demo/item-01-part1.md")"
 t guard-paths.sh 0 "harness: a path outside any repository"    "$(e Write "$CPTMP/loose/CLAUDE.md")"
 t guard-paths.sh 0 "harness: inside a worktree, ordinary code" "$(e Edit "$HL/.claude/worktrees/w/src/a.py")"
-t guard-paths.sh 2 "harness: inside a worktree, its own harness" "$(e Edit "$HL/.claude/worktrees/w/.claude/settings.json")"
-t guard-paths.sh 2 "harness: inside a worktree, its CLAUDE.md" "$(e Edit "$HL/.claude/worktrees/w/CLAUDE.md")"
-t guard-paths.sh 2 "harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
-t guard-paths.sh 2 "harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
+t guard-paths.sh 0 "harness: inside a worktree, its own harness" "$(e Edit "$HL/.claude/worktrees/w/.claude/settings.json")"
+trun t guard-paths.sh 2 "run: harness: inside a worktree, its own harness" "$(e Edit "$HL/.claude/worktrees/w/.claude/settings.json")"
+t guard-paths.sh 0 "harness: inside a worktree, its CLAUDE.md" "$(e Edit "$HL/.claude/worktrees/w/CLAUDE.md")"
+trun t guard-paths.sh 2 "run: harness: inside a worktree, its CLAUDE.md" "$(e Edit "$HL/.claude/worktrees/w/CLAUDE.md")"
+t guard-paths.sh 0 "harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
+trun t guard-paths.sh 2 "run: harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
+t guard-paths.sh 0 "harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
+trun t guard-paths.sh 2 "run: harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
 t guard-paths.sh 0 "harness: bash on ordinary code"            "$(bsh 'cat src/app.py')" "$HL"
-t guard-paths.sh 2 "harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
+t guard-paths.sh 0 "harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
+trun t guard-paths.sh 2 "run: harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
 HOOK_ALLOW_HARNESS=1 t guard-paths.sh 0 "harness: operator export lifts the harness layer" "$(e Edit "$HL/CLAUDE.md")"
 HOOK_ALLOW_HARNESS=1 t guard-paths.sh 2 "harness: the export leaves the secrets checks on" "$(e Edit "$HL/.env")"
 HOOK_ALLOW_HARNESS=1 t guard-paths.sh 0 "allowlist: the export lifts default-deny too" "$(e Edit "$AL/Makefile")"
@@ -1410,18 +1494,26 @@ ln -s ../.claude "$AL/src/cfg"
 t guard-paths.sh 2 "bypass: a symlink inside the allowlist into .claude/" "$(e Edit "$AL/src/cfg/settings.json")"
 ln -s ../.github "$HL/src/gh"
 t guard-paths.sh 2 "bypass: a symlink into .github/, no allowlist" "$(e Write "$HL/src/gh/workflows/x.yml")"
-t guard-paths.sh 2 "bypass: a case variant of CLAUDE.md"      "$(e Edit "$HL/Claude.md")"
-t guard-paths.sh 2 "bypass: a case variant of .github/"        "$(e Edit "$HL/.GitHub/workflows/x.yml")"
-t guard-paths.sh 2 "bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
-t guard-paths.sh 2 "bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
+t guard-paths.sh 0 "bypass: a case variant of CLAUDE.md"      "$(e Edit "$HL/Claude.md")"
+trun t guard-paths.sh 2 "run: bypass: a case variant of CLAUDE.md"      "$(e Edit "$HL/Claude.md")"
+t guard-paths.sh 0 "bypass: a case variant of .github/"        "$(e Edit "$HL/.GitHub/workflows/x.yml")"
+trun t guard-paths.sh 2 "run: bypass: a case variant of .github/"        "$(e Edit "$HL/.GitHub/workflows/x.yml")"
+t guard-paths.sh 0 "bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
+trun t guard-paths.sh 2 "run: bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
+t guard-paths.sh 0 "bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
+trun t guard-paths.sh 2 "run: bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
 t guard-paths.sh 0 "control: a glob over ordinary code"        "$(bsh 'cat src/*.py')" "$HL"
 ln -s ../.claude/settings.json "$AL/src/cfg.json"
 t guard-paths.sh 2 "bypass: the target itself is a symlink into .claude/" "$(e Edit "$AL/src/cfg.json")"
-t guard-paths.sh 2 "bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
+t guard-paths.sh 0 "bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
+trun t guard-paths.sh 2 "run: bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
 t guard-paths.sh 0 "control: a final-component glob outside any repository" "$(bsh "cat $CPTMP/loose/*.md")"
-t guard-paths.sh 2 "bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
-t guard-paths.sh 2 "bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
-t guard-paths.sh 2 "bypass: dotglob turned on in the command"  "$(bsh 'shopt -s dotglob; cat */settings.json')" "$HL"
+t guard-paths.sh 0 "bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
+trun t guard-paths.sh 2 "run: bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
+t guard-paths.sh 0 "bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
+trun t guard-paths.sh 2 "run: bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
+t guard-paths.sh 0 "bypass: dotglob turned on in the command"  "$(bsh 'shopt -s dotglob; cat */settings.json')" "$HL"
+trun t guard-paths.sh 2 "run: bypass: dotglob turned on in the command"  "$(bsh 'shopt -s dotglob; cat */settings.json')" "$HL"
 t guard-paths.sh 0 "control: the same glob without dotglob"    "$(bsh 'cat */settings.json')" "$HL"
 t guard-paths.sh 0 "control: a glob that matches nothing"      "$(bsh 'cat .zz*/nothing')" "$HL"
 ln "$HL/.claude/settings.json" "$AL/src/hard.json"
@@ -1515,12 +1607,16 @@ mkdir -p "$AP/.git" "$AP/.claude" "$AP/$PL/authorised"
 : > "$AP/$PL/authorised/0001-old.md"
 printf '%s\n' "$PL/**" > "$AP/.claude/write-allowlist"
 t guard-paths.sh 0 "allowlisted plans: the plain entry is in effect" "$(e Edit "$AP/$PL/progress/item-01-part1.md")"
-t guard-paths.sh 2 "allowlisted plans: an Edit of an authorised plan is still refused" "$(e Edit "$AP/$PL/authorised/0001-old.md")"
-t guard-paths.sh 2 "allowlisted plans: a new authorised plan is still refused" "$(e Write "$AP/$PL/authorised/0002-new.md")"
+t guard-paths.sh 0 "allowlisted plans: an Edit of an authorised plan is still refused" "$(e Edit "$AP/$PL/authorised/0001-old.md")"
+trun t guard-paths.sh 2 "run: allowlisted plans: an Edit of an authorised plan is still refused" "$(e Edit "$AP/$PL/authorised/0001-old.md")"
+t guard-paths.sh 0 "allowlisted plans: a new authorised plan is still refused" "$(e Write "$AP/$PL/authorised/0002-new.md")"
+trun t guard-paths.sh 2 "run: allowlisted plans: a new authorised plan is still refused" "$(e Write "$AP/$PL/authorised/0002-new.md")"
 printf '%s\n' "+$PL/**" > "$AP/.claude/write-allowlist"
 t guard-paths.sh 0 "allowlisted plans: the create-only entry is in effect" "$(e Write "$AP/$PL/progress/item-01-part1.md")"
-t guard-paths.sh 2 "allowlisted plans: a create-only Write of a new authorised plan is refused" "$(e Write "$AP/$PL/authorised/0002-new.md")"
-t guard-paths.sh 2 "allowlisted plans: the refusal ignores case"   "$(e Write "$AP/$PL/AUTHORISED/0003-new.md")"
+t guard-paths.sh 0 "allowlisted plans: a create-only Write of a new authorised plan is refused" "$(e Write "$AP/$PL/authorised/0002-new.md")"
+trun t guard-paths.sh 2 "run: allowlisted plans: a create-only Write of a new authorised plan is refused" "$(e Write "$AP/$PL/authorised/0002-new.md")"
+t guard-paths.sh 0 "allowlisted plans: the refusal ignores case"   "$(e Write "$AP/$PL/AUTHORISED/0003-new.md")"
+trun t guard-paths.sh 2 "run: allowlisted plans: the refusal ignores case"   "$(e Write "$AP/$PL/AUTHORISED/0003-new.md")"
 # A file new on this branch, absent at its merge-base with origin's default
 # branch, may be changed; one already on the default branch may not. $CG is a
 # real repository: 0001 on main, 0002 committed on a branch, 0003 untracked.
@@ -1800,6 +1896,69 @@ else
   t guard-paths.sh 2 "allowlist: an unreadable list fails closed" "$(e Edit "$AL/src/x.py")"
 fi
 chmod 644 "$AL/.claude/write-allowlist"
+
+echo "== guard-paths: OS-locked control plane, interactive shell reads and harness writes (ADR 0097) =="
+# The config dir is the home default here, as on a dev machine: CLAUDE_CONFIG_DIR
+# unset, HOME a fixture with a ~/.claude holding a rule.
+T5_REAL_HOME="$HOME"; T5_REAL_CFG="$CLAUDE_CONFIG_DIR"
+T5_H="$CPTMP/t5-home"; T5_R="$CPTMP/t5-repo"
+mkdir -p "$T5_H/.claude/rules" "$T5_H/.claude/guard-state" "$T5_H/bin" \
+         "$T5_R/.git" "$T5_R/.github/workflows" "$T5_R/.claude"
+: > "$T5_H/.claude/rules/x.md"; : > "$T5_R/CLAUDE.md"; : > "$T5_R/.github/workflows/ci.yml"
+HOME="$T5_H"; unset CLAUDE_CONFIG_DIR
+# Now pass in an interactive session.
+t guard-paths.sh 0 "t5 pass: cat a live rule"                    "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
+t guard-paths.sh 0 "t5 pass: cat the live settings"              "$(j Bash '{"command":"cat ~/.claude/settings.json"}')"
+t guard-paths.sh 0 "t5 pass: grep -rn over a repository's .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+t guard-paths.sh 0 "t5 pass: grep CLAUDE.md, then ls .github"    "$(j Bash "{\"command\":\"cd $T5_R && grep x CLAUDE.md; ls .github\"}")"
+t guard-paths.sh 0 "t5 pass: Edit a workflow"                    "$(e Edit "$T5_R/.github/workflows/ci.yml")"
+t guard-paths.sh 0 "t5 pass: Edit CLAUDE.md"                     "$(e Edit "$T5_R/CLAUDE.md")"
+t guard-paths.sh 0 "t5 pass: read CLAUDE_CONFIG_DIR as a variable" "$(j Bash '{"command":"ls \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects\"; printenv CLAUDE_CONFIG_DIR"}')"
+t guard-paths.sh 0 "t5 pass: a plain file outside a repository"  "$(j Write "{\"file_path\":\"$T5_H/notes.md\",\"content\":\"claude is the CLI\"}")"
+# The workflow stays a security control: guard-security still refuses the
+# write, as it refuses a repository's .claude/settings*.json (ADR 0011).
+t guard-security.sh 2 "t5: guard-security still refuses a workflow write" "$(e Edit "$T5_R/.github/workflows/ci.yml")"
+t guard-security.sh 2 "t5: guard-security refuses a repo's settings.local.json" "$(j Write "{\"file_path\":\"$T5_R/.claude/settings.local.json\",\"content\":\"{}\"}")"
+t guard-security.sh 2 "t5: guard-security refuses a nested .claude/settings.json" "$(j Write "{\"file_path\":\"$T5_R/sub/.claude/settings.json\",\"content\":\"{}\"}")"
+t guard-security.sh 2 "t5: guard-security refuses a repo's .claude/hooks/" "$(j Write "{\"file_path\":\"$T5_R/.claude/hooks/x.sh\",\"content\":\"x\"}")"
+# Still refused in every session.
+t guard-paths.sh 2 "t5 refused: cat .env"                        "$(j Bash '{"command":"cat .env"}')" "$T5_R"
+t guard-paths.sh 2 "t5 refused: cat the Claude login"            "$(j Bash '{"command":"cat ~/.claude/.credentials.json"}')"
+t guard-paths.sh 2 "t5 refused: Grep of ~/.config/gh"            "$(j Grep "{\"pattern\":\"x\",\"path\":\"$T5_H/.config/gh\"}")"
+t guard-paths.sh 2 "t5 refused: Edit the live settings"          "$(e Edit "$T5_H/.claude/settings.json")"
+t guard-paths.sh 2 "t5 refused: mv the config dir away"          "$(j Bash '{"command":"mv ~/.claude /tmp/x"}')"
+t guard-paths.sh 2 "t5 refused: mv the config dir, trailing slash" "$(j Bash '{"command":"mv ~/.claude/ /tmp/x"}')"
+t guard-paths.sh 2 "t5 refused: the config dir by \$HOME in code" "$(j Bash '{"command":"python3 -c \"import os; os.rename(\\\"$HOME/.claude\\\", \\\"/tmp/x\\\")\""}')"
+t guard-paths.sh 2 "t5 refused: ls the config dir node itself"  "$(j Bash '{"command":"ls ~/.claude"}')"
+t guard-paths.sh 2 "t5 refused: mv ~/.claude.json"               "$(j Bash '{"command":"mv ~/.claude.json /tmp/c.json"}')"
+t guard-paths.sh 2 "t5 refused: the config dir in single-quoted code" "$(j Bash '{"command":"python3 -c \"import os; os.rename(\u0027$HOME/.claude\u0027, \u0027/tmp/x\u0027)\""}')"
+t guard-paths.sh 2 "t5 refused: ~/.claude.json in single-quoted code" "$(j Bash '{"command":"python3 -c \"open(\u0027/x/.claude.json\u0027,\u0027w\u0027)\""}')"
+t guard-paths.sh 2 "t5 refused: ~/.claude.json welded into code" "$(j Bash '{"command":"python3 -c \"open(\\\"/x/.claude.json\\\",\\\"w\\\")\""}')"
+t guard-paths.sh 2 "t5 refused: export CLAUDE_CONFIG_DIR"        "$(j Bash '{"command":"export CLAUDE_CONFIG_DIR=/tmp/c"}')"
+t guard-paths.sh 2 "t5 refused: CLAUDE_CONFIG_DIR into a profile" "$(j Bash '{"command":"echo export CLAUDE_CONFIG_DIR=/tmp/c >> ~/.bashrc"}')"
+t guard-paths.sh 2 "t5 refused: \${CLAUDE_CONFIG_DIR:=...}"      "$(j Bash '{"command":"echo ${CLAUDE_CONFIG_DIR:=/tmp/c}"}')"
+t guard-paths.sh 2 "t5 refused: fish set -Ux CLAUDE_CONFIG_DIR"  "$(j Bash '{"command":"fish -c \"set -Ux CLAUDE_CONFIG_DIR /tmp/c\""}')"
+t guard-paths.sh 2 "t5 refused: the name quoted in code"         "$(j Bash '{"command":"python3 -c \"import os; os.environ[\\\"CLAUDE_CONFIG_DIR\\\"]=\\\"/tmp\\\"\""}')"
+t guard-paths.sh 2 "t5 refused: claude --settings"               "$(j Bash '{"command":"claude --settings /tmp/s.json -p hi"}')"
+t guard-paths.sh 2 "t5 refused: claude --setting-sources"        "$(j Bash '{"command":"/usr/local/bin/claude --setting-sources project"}')"
+t guard-paths.sh 2 "t5 refused: a launcher written by heredoc"   "$(j Bash '{"command":"cat > ~/bin/c <<EOF\nexec claude --settings /tmp/s.json \"$@\"\nEOF"}')"
+t guard-paths.sh 2 "t5 refused: rm the session-mode records"     "$(j Bash '{"command":"rm -rf ~/.claude/guard-state"}')"
+t guard-paths.sh 2 "t5 refused: write settings.local.json"       "$(j Bash '{"command":"echo {} > ~/.claude/settings.local.json"}')"
+t guard-paths.sh 2 "t5 refused: Write a profile naming CLAUDE_CONFIG_DIR" "$(j Write "{\"file_path\":\"$T5_H/.bashrc\",\"content\":\"export CLAUDE_CONFIG_DIR=/tmp/c\\n\"}")"
+t guard-paths.sh 2 "t5 refused: Write a launcher with --settings" "$(j Write "{\"file_path\":\"$T5_H/bin/c\",\"content\":\"#!/bin/sh\\nexec claude --settings /tmp/s.json\\n\"}")"
+t guard-paths.sh 2 "t5 refused: MultiEdit a profile to name it" "$(j MultiEdit "{\"file_path\":\"$T5_H/.profile\",\"edits\":[{\"old_string\":\"a\",\"new_string\":\"CLAUDE_CONFIG_DIR=/tmp/c\"}]}")"
+t guard-paths.sh 2 "t5 refused: Edit a systemd environment.d file" "$(j Edit "{\"file_path\":\"$T5_H/.config/environment.d/c.conf\",\"old_string\":\"a\",\"new_string\":\"CLAUDE_CONFIG_DIR=/tmp/c\"}")"
+t guard-paths.sh 0 "t5 pass: a repository file may name CLAUDE_CONFIG_DIR" "$(j Write "{\"file_path\":\"$T5_R/tests/x.sh\",\"content\":\"CLAUDE_CONFIG_DIR=/tmp/c bash hooks/x.sh\\n\"}")"
+t guard-paths.sh 2 "t5 refused: Edit the write allowlist"        "$(e Edit "$T5_R/.claude/write-allowlist")"
+t guard-paths.sh 0 "t5 pass: Write a repository's .claude/agents/ (guard-security's call)" "$(j Write "{\"file_path\":\"$T5_R/.claude/agents/a.md\",\"content\":\"x\"}")"
+# An autonomous run keeps the strict checks; the operator's harness export
+# lifts its harness layers and the gate, not the control-plane scan.
+trun t guard-paths.sh 2 "t5 run: cat a live rule"                "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
+trun t guard-paths.sh 2 "t5 run: grep -rn over a repository's .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+trun t guard-paths.sh 2 "t5 run: Edit CLAUDE.md"                 "$(e Edit "$T5_R/CLAUDE.md")"
+HOOK_ALLOW_HARNESS=1 TRIMTAB_PLAN_RUN=1 t guard-paths.sh 2 "t5 run, harness export: cat a live rule" "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
+HOOK_ALLOW_HARNESS=1 TRIMTAB_PLAN_RUN=1 t guard-paths.sh 0 "t5 run, harness export: grep .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+HOME="$T5_REAL_HOME"; export CLAUDE_CONFIG_DIR="$T5_REAL_CFG"
 
 echo "== guard-secrets =="
 t guard-secrets.sh 2 "write PEM block"           "$(j Write "{\"file_path\":\"/p/app/x.py\",\"content\":\"KEY = \\\"$PEM\\\"\"}")"
