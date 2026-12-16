@@ -244,6 +244,14 @@ adp 2 "ALLOW_DESTRUCTIVE=1 bash -c \$'true\\nterraform destroy'" "bash -c of an 
 adp 2 "ALLOW_DESTRUCTIVE=1 sh -c 'terraform destroy'"      "a shell's -c"
 adp 0 'ALLOW_DESTRUCTIVE=1 rm -rf /srv/x-$((1+1))'          "arithmetic is no substitution"
 adp 2 'ALLOW_DESTRUCTIVE=1 echo $((terraform destroy) )'   "\$(( ) ) is a substitution"
+# A command that runs other commands from its words or input (review of #223).
+adp 2 "ALLOW_DESTRUCTIVE=1 bash <<< 'terraform destroy'"                    "a here-string to a shell"
+adp 2 "ALLOW_DESTRUCTIVE=1 xargs sh -c 'terraform destroy' </dev/null"       "xargs running a shell"
+adp 2 "ALLOW_DESTRUCTIVE=1 find . -exec sh -c 'terraform destroy' {} +"      "find -exec running a shell"
+adp 2 "ALLOW_DESTRUCTIVE=1 sudo xargs -a f terraform destroy"                "xargs behind sudo"
+adp 2 "ALLOW_DESTRUCTIVE=1 python3 -c 'import os; os.system(\"terraform destroy\")'" "an interpreter"
+adp 2 "ALLOW_DESTRUCTIVE=1 . ./run.sh terraform destroy"                     "a sourced script"
+adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete -f ."                              "a lone dot operand is no source"
 t guard-bash.sh 0 "empty command, valid JSON"    "$(j Bash '{}')"
 t guard-bash.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
 

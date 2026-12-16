@@ -765,9 +765,13 @@ BACKSTOP='git[[:space:]]+((-C|-c)[[:space:]]*[^[:space:]]+[[:space:]]+)*push([[:
 # every rule for the command after the `;`. The model can type the prefix
 # itself, which is why it lifts nothing that must hold (the push rules above).
 # ANSI-C quoting ($'\x3b', $'\n') spells a separator without one in the text,
-# and eval or a shell's -c runs that text as more commands, so the prefix
-# lifts nothing for either.
-AD_INTERP='^([[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)*[[:space:]]+((env|command|exec|nohup|sudo|time)[[:space:]]+)*(eval|([^[:space:]]*/)?(ba|da|z|k|fi)?sh([[:space:]]+[^[:space:]]+)*[[:space:]]+-[a-zA-Z]*c)([[:space:]]|$)'
+# so the prefix lifts nothing for it. Nor for a command that runs other
+# commands from its words or its input: a shell or interpreter, eval, source
+# or `.`, xargs, find -exec, a here-doc or here-string (`bash <<< '…'`). Any
+# such word anywhere in the rest counts, wherever it stands: a list of where
+# a runner may sit kept leaking (`xargs sh -c`, `find -exec sh -c`).
+AD_RUNNER='(^|[[:space:]/"'"'"'])(eval|source|xargs|parallel|busybox|watch|su|script|ssh|(ba|da|z|k|fi|c|tc|mk)?sh|python[0-9.]*|perl|ruby|node|deno|bun|php|lua|[gmn]?awk|-exec|-execdir|-ok|-okdir)([[:space:]"'"'"']|$)'
+AD_DOT='^([[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)*[[:space:]]+((env|command|exec|nohup|sudo|doas|time|nice)[[:space:]]+)*\.[[:space:]]'
 # Arithmetic `$(( ))` is no substitution: one with no parens or `$` inside
 # is dropped before the `$(` test. `$((cmd) )` is a substitution in bash, and
 # keeps its `$(`.
@@ -781,8 +785,9 @@ if [[ "$cmd" =~ ^[[:space:]]*ALLOW_DESTRUCTIVE=1[[:space:]] ]]; then
   done
   if [[ "$ad_rest" != *[\;\&\|\`$'\n'$'\r']* && "$ad_rest" != *'$('* \
         && "$ad_rest" != *"\$'"* \
+        && "$ad_rest" != *'<<'* \
         && "$ad_rest" != *'<('* && "$ad_rest" != *'>('* ]] \
-     && ! [[ "$ad_rest" =~ $AD_INTERP ]]; then
+     && ! [[ "$ad_rest" =~ $AD_RUNNER ]] && ! [[ "$ad_rest" =~ $AD_DOT ]]; then
     exit 0
   fi
 fi
