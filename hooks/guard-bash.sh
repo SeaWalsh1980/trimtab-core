@@ -767,14 +767,17 @@ BACKSTOP='git[[:space:]]+((-C|-c)[[:space:]]*[^[:space:]]+[[:space:]]+)*push([[:
 # ending -rm, so "Terraform from", "perform full" and `git commit -m "platform
 # fixes"` were all blocked as a recursive delete. Same class for mkfs/dropdb.
 CMD_START='(^|[[:space:];&|(])'
-RM_CMD="${CMD_START}rm[[:space:]]+"
-# A quote or backtick before rm starts a code string (`bash -c 'rm -rf ~'`),
-# which CMD_START alone missed; the judge refuses rm in a code string (ADR 0093).
-RM_ANY="(^|[[:space:];&|(\"'\`])rm[[:space:]]+"
+# The rm trigger only decides whether trimtab.rmtargets judges the command, so
+# it errs wide (ADR 0093). It reads the command with quotes and backslashes
+# removed, so `\rm`, `r''m` and `rm -\rf` are seen as rm. It takes rm after a
+# quote, backtick, `/` or `=` too (`bash -c 'rm …'`, `/bin/rm`, `x=rm; $x`),
+# and any later word that is a short flag holding r, R or f, or a long flag
+# starting --r or --f: options may follow operands (`rm ~ -rf`).
+rm_flat=${cmd//[\"\'\\]/}
+RM_ANY="(^|[[:space:];&|(\`/=])rm([[:space:];&|)].*)?[[:space:]]-([a-zA-Z]*[rRfF]|-[rf])"
 
-# Recursive force-delete outside obviously-scratch paths
-if [[ "$cmd" =~ ${RM_ANY}(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+)*-?[a-zA-Z]*[fF] ]] ||
-   [[ "$cmd" =~ ${RM_ANY}-[a-zA-Z]*[rR] ]]; then
+# Recursive or forced rm: every target is judged
+if [[ "$rm_flat" =~ $RM_ANY ]]; then
   # Same catch, accurate reason: `docker rm -f` is a container removal, not a
   # recursive unlink. Narrowed to what the rm rule already caught -- a
   # top-level docker rule would also take `docker volume rm`, and widening the
