@@ -96,7 +96,7 @@ there can drop the operator's or another session's commits silently.
 
 ## Consequences
 
-- Now allowed: `rm -rf ~/x`, `rm -rf /home/x/project`, `docker rm -f api`,
+- Now allowed: `rm -rf ~/x`, `rm -rf /srv/x/project`, `docker rm -f api`,
   `gsutil -m rm -r gs://b/**`, `gcloud storage rm --recursive …`,
   `git push origin main`, `git push --force-with-lease origin main`, a bare
   `git push` on `main`, `git push --delete origin main`, `--all`, `--prune`.
