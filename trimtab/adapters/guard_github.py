@@ -12,6 +12,8 @@ Refused, in every spelling read below:
 - an approving review: `gh pr review --approve`; a REST review or review event whose `event` is
   APPROVE; a GraphQL `addPullRequestReview` / `submitPullRequestReview` that names APPROVE;
 - resolving a review thread: GraphQL `resolveReviewThread`;
+- a GraphQL mutation of the repository's protection: branch protection rules, rulesets and
+  collaborator or team access (guard-security refuses the REST spellings by endpoint);
 - a write to the default branch (named `main` or `master`) through the API: a ref update or
   delete, a merge, a contents write, a fork sync, and the GraphQL ref and commit mutations;
   and `gh repo sync --force`;
@@ -816,6 +818,12 @@ _EVENT_APPROVE = re.compile(r"(?<![A-Za-z0-9_])event\s*:\s*\"?APPROVE(?![A-Za-z0
 _CREATE_PR = re.compile(r"(?<![A-Za-z0-9_])createPullRequest(?![A-Za-z0-9_])", re.I)
 _REF_MUTATION = re.compile(r"(?<![A-Za-z0-9_])(?:updateRefs?|deleteRef)(?![A-Za-z0-9_])", re.I)
 _BRANCH_MUTATION = re.compile(r"(?<![A-Za-z0-9_])(?:createCommitOnBranch|mergeBranch)(?![A-Za-z0-9_])", re.I)
+# The GraphQL spellings of what guard-security refuses by REST endpoint: branch protection,
+# rulesets, and who may write to the repository. A read names these fields without the verb
+# (`branchProtectionRules`, `rulesets`, `collaborators`), so it is not matched.
+_PROTECTION_MUTATION = re.compile(
+    r"(?<![A-Za-z0-9_])(?:(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset)"
+    r"|(?:add|remove|update)[A-Za-z]*Collaborators?|updateTeamsRepository)(?![A-Za-z0-9_])", re.I)
 _DEFAULT_NAME = re.compile(r"(?<![A-Za-z0-9_./-])(?:refs/heads/)?(?:main|master)(?![A-Za-z0-9_./-])", re.I)
 # GraphQL strings (block and plain) and comments: what is said there sets nothing.
 _GQL_NOISE = re.compile(r'"""[\s\S]*?(?:"""|$)|"(?:[^"\\\n]|\\.)*"?|#[^\n]*')
@@ -861,6 +869,8 @@ def check_graphql(req: Request, ctx: Ctx) -> None:
     unknown = _has_unknown(variables)
     text = "\n".join([query, *_strings(variables)]) if not unknown else query
     check_plan_graphql(query, text, unknown, ctx, variables)
+    if _PROTECTION_MUTATION.search(query):
+        raise Refused("a change to branch protection, rulesets or collaborators through GraphQL")
     if _RESOLVE.search(query):
         raise Refused("resolving a review thread is the code owner's, never the session's")
     if _REVIEW_MUTATION.search(query):

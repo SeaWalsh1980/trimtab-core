@@ -11,7 +11,9 @@
 # See docs/adr/0001-guards-fail-closed-on-missing-dependencies.md.
 #
 # Override for a single command by prefixing it with:  ALLOW_DESTRUCTIVE=1
-#   — except the push rules, which the prefix does not lift: the model can
+#   — only when the rest is one simple command: no ; & | newline, backtick,
+#   $( $' or process substitution anywhere, and no eval or shell -c.
+#   The prefix never lifts the push rules: the model can
 #   type a prefix itself, so it is no override for a rule that must hold
 #   (docs/adr/0036-guard-bash-refuses-force-pushes-and-pushes-to-the-default-branch.md).
 # Override for a whole session:  export HOOK_ALLOW_DESTRUCTIVE=1
@@ -192,7 +194,8 @@ This hook refuses destructive infrastructure commands. Do not retry the same
 command or look for an unguarded route. If this operation is genuinely
 required, stop and ask the operator to run it themselves in a terminal, or to
 re-issue it prefixed with ALLOW_DESTRUCTIVE=1 — do not add that prefix on
-your own initiative.
+your own initiative. The prefix lifts one simple command only: a chained,
+piped or substituted command must be split, or run in a terminal.
 EOF
   exit 2
 }
@@ -757,7 +760,39 @@ BACKSTOP='git[[:space:]]+((-C|-c)[[:space:]]*[^[:space:]]+[[:space:]]+)*push([[:
   && block_push "git push --force (use --force-with-lease on a pull-request branch)"
 
 # --- escape hatch: one command ------------------------------------------
-[[ "$cmd" =~ ^[[:space:]]*ALLOW_DESTRUCTIVE=1[[:space:]] ]] && exit 0
+# The prefix lifts the rules below for the one simple command it stands
+# before, and only when nothing else rides along: no separator, pipe,
+# background job or line break, and no substitution, anywhere in the text,
+# quoted or not. `ALLOW_DESTRUCTIVE=1 true; terraform destroy` used to lift
+# every rule for the command after the `;`. The model can type the prefix
+# itself, which is why it lifts nothing that must hold (the push rules above).
+# ANSI-C quoting ($'\x3b', $'\n') spells a separator without one in the text,
+# so the prefix lifts nothing for it. Nor for a command that runs other
+# commands from its words or its input: a shell or interpreter, eval, source
+# or `.`, xargs, find -exec, a here-doc or here-string (`bash <<< '…'`). Any
+# such word anywhere in the rest counts, wherever it stands: a list of where
+# a runner may sit kept leaking (`xargs sh -c`, `find -exec sh -c`).
+AD_RUNNER='(^|[[:space:]/"'"'"'])(eval|source|xargs|parallel|busybox|watch|su|script|ssh|(ba|da|z|k|fi|c|tc|mk)?sh|python[0-9.]*|perl|ruby|node|deno|bun|php|lua|[gmn]?awk|-exec|-execdir|-ok|-okdir)([[:space:]"'"'"']|$)'
+AD_DOT='^([[:space:]]+[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)*[[:space:]]+((env|command|exec|nohup|sudo|doas|time|nice)[[:space:]]+)*\.[[:space:]]'
+# Arithmetic `$(( ))` is no substitution: one with no parens or `$` inside
+# is dropped before the `$(` test. `$((cmd) )` is a substitution in bash, and
+# keeps its `$(`.
+AD_ARITH='\$\(\([[:alnum:]_ 	+*/%<>=!~^?:,.-]*\)\)'
+if [[ "$cmd" =~ ^[[:space:]]*ALLOW_DESTRUCTIVE=1[[:space:]] ]]; then
+  ad_rest=${cmd#*ALLOW_DESTRUCTIVE=1}
+  # A redirect that names a descriptor (`2>&1`, `&>f`, `>&2`) is no separator.
+  ad_rest=${ad_rest//'&>'/}; ad_rest=${ad_rest//'>&'/}; ad_rest=${ad_rest//'<&'/}
+  while [[ "$ad_rest" =~ $AD_ARITH ]]; do
+    ad_rest=${ad_rest/"${BASH_REMATCH[0]}"/}
+  done
+  if [[ "$ad_rest" != *[\;\&\|\`$'\n'$'\r']* && "$ad_rest" != *'$('* \
+        && "$ad_rest" != *"\$'"* \
+        && "$ad_rest" != *'<<'* \
+        && "$ad_rest" != *'<('* && "$ad_rest" != *'>('* ]] \
+     && ! [[ "$ad_rest" =~ $AD_RUNNER ]] && ! [[ "$ad_rest" =~ $AD_DOT ]]; then
+    exit 0
+  fi
+fi
 
 # --- rules --------------------------------------------------------------
 # Ordered roughly by blast radius.
@@ -821,10 +856,32 @@ fi
 [[ "$cmd" =~ gcloud[[:space:]]+projects[[:space:]]+(delete|set-iam-policy) ]] \
   && block "project deletion or IAM policy replacement"
 
-# GCS bulk delete
-[[ "$cmd" =~ (gsutil|gcloud[[:space:]]+storage)[[:space:]].*[[:space:]]rm[[:space:]] ]] \
-  && [[ "$cmd" =~ (-r|--recursive|\*) ]] \
-  && block "recursive or wildcard object delete"
+# GCS bulk delete. `rm` may follow the tool directly (`gsutil rm`,
+# `gcloud storage rm`) or after options (`gsutil -m rm`); the pattern used to
+# need a word between them, so the direct forms passed.
+# A recursive flag must be a whole word: `-r` inside `gs://my-reports/a.txt`
+# is no flag.
+# The tool may also follow `/` (`/usr/bin/gsutil`), a backtick or a quote
+# (`sh -c "gsutil -m rm gs://b/*"`), and `gcloud alpha|beta storage` is the
+# same command. Flags and wildcards are judged in the tool's own command only,
+# up to the next separator or comment, so `gsutil rm gs://b/a.txt && ls *.log`
+# is no bulk delete. A `#` is only taken as a comment when no quote comes
+# before it: in `gsutil rm "gs://b/a #x" -r` it is part of an argument.
+# `-I` (`--read-paths-from-stdin`) reads the delete list from stdin, so it is
+# a bulk delete like `-r`. Wildcards are `*`, `?` and a `[...]` class.
+GCS_START=$'(^|[[:space:];&|(`/"\'])'
+GCS_WORD=$'[^[:space:];&|\n]'
+GCS_SEG=$'[^;&|\n]*'
+GCS_FLAG_END=$'([[:space:];&|)`"\']|$)'
+GCS_BULK_FLAG='(-[A-Za-z]*[rRI][A-Za-z]*|--recursive|--read-paths-from-stdin)'
+GCS_WILD='[*?]|\[[^]]+\]'
+if [[ "$cmd" =~ ${GCS_START}(gsutil|gcloud[[:space:]]+((alpha|beta)[[:space:]]+)?storage)([[:space:]]+${GCS_WORD}+)*[[:space:]]+rm[[:space:]]${GCS_SEG} ]]; then
+  gcs_seg="${BASH_REMATCH[0]}"
+  gcs_pre="${gcs_seg%%[[:space:]]#*}"
+  [[ "$gcs_pre" == *[\"\']* ]] || gcs_seg="$gcs_pre"
+  [[ "$gcs_seg" =~ [[:space:]]${GCS_BULK_FLAG}${GCS_FLAG_END}|${GCS_WILD} ]] \
+    && block "recursive or wildcard object delete"
+fi
 
 # Terraform
 [[ "$cmd" =~ terraform[[:space:]]+destroy ]]              && block "terraform destroy"

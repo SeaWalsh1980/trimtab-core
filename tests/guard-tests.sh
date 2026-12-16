@@ -209,6 +209,33 @@ t guard-bash.sh 2 "gcloud secrets destroy"       "$(j Bash '{"command":"gcloud s
 t guard-bash.sh 2 "gcloud run services delete"   "$(j Bash '{"command":"gcloud run services delete api"}')"
 t guard-bash.sh 2 "gcloud sql instances patch"   "$(j Bash '{"command":"gcloud sql instances patch ct-db --tier=db-f1-micro"}')"
 t guard-bash.sh 2 "kubectl delete"               "$(j Bash '{"command":"kubectl delete pod x"}')"
+# GCS bulk delete: `rm` straight after the tool used to pass (B5).
+t guard-bash.sh 2 "gcloud storage rm with **"        "$(j Bash '{"command":"gcloud storage rm \"gs://b/**\""}')"
+t guard-bash.sh 2 "gsutil rm with a wildcard, no -m" "$(j Bash '{"command":"gsutil rm gs://p/*"}')"
+t guard-bash.sh 2 "gsutil rm -r"                     "$(j Bash '{"command":"gsutil rm -r gs://p/dir"}')"
+t guard-bash.sh 2 "gsutil rm -R"                     "$(j Bash '{"command":"gsutil rm -R gs://p/dir"}')"
+t guard-bash.sh 2 "gcloud storage rm --recursive"    "$(j Bash '{"command":"gcloud storage rm --recursive gs://b/d"}')"
+t guard-bash.sh 2 "gsutil -m rm with a wildcard"     "$(j Bash '{"command":"gsutil -m rm gs://p/*"}')"
+t guard-bash.sh 0 "gsutil rm of one object"          "$(j Bash '{"command":"gsutil rm gs://p/a.txt"}')"
+t guard-bash.sh 0 "gcloud storage rm of one object"  "$(j Bash '{"command":"gcloud storage rm gs://b/a.txt"}')"
+t guard-bash.sh 0 "gcloud storage ls with a wildcard" "$(j Bash '{"command":"gcloud storage ls gs://b/*"}')"
+t guard-bash.sh 2 "gsutil rm -rf"                    "$(j Bash '{"command":"gsutil rm -rf gs://p/dir"}')"
+t guard-bash.sh 0 "-r inside a bucket name is no flag" "$(j Bash '{"command":"gsutil rm gs://my-reports/a.txt"}')"
+t guard-bash.sh 0 "-R inside an object name is no flag" "$(j Bash '{"command":"gcloud storage rm gs://b/x-README.md"}')"
+t guard-bash.sh 2 "gsutil by full path"              "$(j Bash '{"command":"/usr/bin/gsutil -m rm gs://b/*"}')"
+t guard-bash.sh 2 "gsutil in backticks"              "$(j Bash '{"command":"echo `gsutil -m rm gs://b/*`"}')"
+t guard-bash.sh 2 "gsutil rm -r before &&"           "$(j Bash '{"command":"gsutil -m rm gs://b/d -r&& echo ok"}')"
+t guard-bash.sh 2 "gcloud alpha storage rm"          "$(j Bash '{"command":"gcloud alpha storage rm gs://b/*"}')"
+t guard-bash.sh 0 "wildcard in the next command"     "$(j Bash '{"command":"gsutil rm gs://b/a.txt && ls *.log"}')"
+t guard-bash.sh 0 "-r in the next command"           "$(j Bash '{"command":"gsutil rm gs://b/a.txt && grep -ri foo ."}')"
+t guard-bash.sh 0 "-r in a comment"                  "$(j Bash '{"command":"gsutil rm gs://b/a.txt # see -r docs"}')"
+t guard-bash.sh 2 "gsutil in a double-quoted sh -c"  "$(j Bash '{"command":"sh -c \"gsutil -m rm gs://b/*\""}')"
+t guard-bash.sh 2 "gsutil in a single-quoted sh -c"  "$(j Bash '{"command":"bash -c '"'"'gsutil rm gs://b/d -r'"'"'"}')"
+t guard-bash.sh 2 "# inside a quoted object name"    "$(j Bash '{"command":"gsutil rm \"gs://b/a #x\" -r"}')"
+t guard-bash.sh 2 "gsutil rm -I from stdin"          "$(j Bash '{"command":"gsutil ls gs://b | gsutil -m rm -I"}')"
+t guard-bash.sh 2 "gcloud storage rm from stdin"     "$(j Bash '{"command":"cat list | gcloud storage rm --read-paths-from-stdin"}')"
+t guard-bash.sh 2 "gsutil rm with a ? wildcard"      "$(j Bash '{"command":"gsutil rm gs://b/?"}')"
+t guard-bash.sh 2 "gsutil rm with a [a-z] wildcard"  "$(j Bash '{"command":"gsutil rm gs://b/log-[a-z].txt"}')"
 t guard-bash.sh 2 "rm -rf outside scratch"       "$(j Bash '{"command":"rm -rf /home/x/project"}')"
 t guard-bash.sh 0 "rm -rf inside /tmp"           "$(j Bash '{"command":"rm -rf /tmp/scratch/x"}')"
 t guard-bash.sh 2 "git push --force"             "$(j Bash '{"command":"git push --force origin main"}')"
@@ -220,6 +247,38 @@ t guard-bash.sh 2 "curl pipe to shell"           "$(j Bash '{"command":"curl -fs
 t guard-bash.sh 2 "dropdb"                       "$(j Bash '{"command":"dropdb appdb"}')"
 t guard-bash.sh 0 "plain ls"                     "$(j Bash '{"command":"ls -la"}')"
 t guard-bash.sh 0 "ALLOW_DESTRUCTIVE prefix"     "$(j Bash '{"command":"ALLOW_DESTRUCTIVE=1 terraform destroy"}')"
+# The prefix lifts the rules for one simple command only: anything chained,
+# piped, backgrounded, on a later line or substituted after it is judged.
+# JSON-escaped in bash (\ " newline), not python3: see the j() note above.
+adp() { local s=${2//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}
+  t guard-bash.sh "$1" "ALLOW_DESTRUCTIVE: $3" "$(j Bash "{\"command\":\"$s\"}")"; }
+adp 2 "ALLOW_DESTRUCTIVE=1 true; terraform destroy"      "a ; carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 true && terraform destroy"    "&& carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 true || terraform destroy"    "|| carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 echo x | dropdb appdb"        "a pipe carries a second command"
+adp 2 "ALLOW_DESTRUCTIVE=1 sleep 1 & terraform destroy"  "a background job carries a second command"
+adp 2 $'ALLOW_DESTRUCTIVE=1 true\nterraform destroy'      "a second line"
+adp 2 'ALLOW_DESTRUCTIVE=1 echo $(terraform destroy)'    "a command substitution"
+adp 2 'ALLOW_DESTRUCTIVE=1 echo `terraform destroy`'     "backticks"
+adp 2 'ALLOW_DESTRUCTIVE=1 cat <(terraform destroy)'     "a process substitution"
+adp 2 "true; ALLOW_DESTRUCTIVE=1 terraform destroy"      "the prefix not at the start"
+adp 0 "ALLOW_DESTRUCTIVE=1 rm -rf /srv/state"            "one rm, alone"
+adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x 2>&1"    "a redirect is no second command"
+adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x &>/dev/null" "&> is no background job"
+adp 2 "ALLOW_DESTRUCTIVE=1 kubectl delete pod x |& tee log"  "|& is a pipe"
+adp 2 "ALLOW_DESTRUCTIVE=1 eval \$'true\\x3b terraform destroy'" "eval of an ANSI-C escaped ;"
+adp 2 "ALLOW_DESTRUCTIVE=1 bash -c \$'true\\nterraform destroy'" "bash -c of an ANSI-C escaped newline"
+adp 2 "ALLOW_DESTRUCTIVE=1 sh -c 'terraform destroy'"      "a shell's -c"
+adp 0 'ALLOW_DESTRUCTIVE=1 rm -rf /srv/x-$((1+1))'          "arithmetic is no substitution"
+adp 2 'ALLOW_DESTRUCTIVE=1 echo $((terraform destroy) )'   "\$(( ) ) is a substitution"
+# A command that runs other commands from its words or input (review of #223).
+adp 2 "ALLOW_DESTRUCTIVE=1 bash <<< 'terraform destroy'"                    "a here-string to a shell"
+adp 2 "ALLOW_DESTRUCTIVE=1 xargs sh -c 'terraform destroy' </dev/null"       "xargs running a shell"
+adp 2 "ALLOW_DESTRUCTIVE=1 find . -exec sh -c 'terraform destroy' {} +"      "find -exec running a shell"
+adp 2 "ALLOW_DESTRUCTIVE=1 sudo xargs -a f terraform destroy"                "xargs behind sudo"
+adp 2 "ALLOW_DESTRUCTIVE=1 python3 -c 'import os; os.system(\"terraform destroy\")'" "an interpreter"
+adp 2 "ALLOW_DESTRUCTIVE=1 . ./run.sh terraform destroy"                     "a sourced script"
+adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete -f ."                              "a lone dot operand is no source"
 t guard-bash.sh 0 "empty command, valid JSON"    "$(j Bash '{}')"
 t guard-bash.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
 
@@ -1755,6 +1814,26 @@ t guard-secrets.sh 0 "localhost dev DSN anywhere" "$(j Write "{\"file_path\":\"/
 t guard-secrets.sh 2 "prod DSN even in tests (non-local host)" "$(j Write "{\"file_path\":\"/p/tests/test_db.py\",\"content\":\"DSN = \\\"$DSN_PROD\\\"\"}")"
 t guard-secrets.sh 0 "secret-name assignment outside tests still blocks? no – this one is a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"changeme-changeme-changeme\""}')"
 t guard-secrets.sh 2 "secret-name long literal outside tests" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+# Fake secret-shaped values, assembled at run time so a secret scanner reading
+# this file sees no literal (GitGuardian flagged them on PR #226).
+FAKE_HEX=$(printf '%s' 9f8e 7d6c 5b4a 3928 1706 f5e4 d3c2 b1a0)
+FAKE_MIX=$(printf '%s' Zq8v N3kL p0Rt 5sW2 yX7a B4cD)
+# A placeholder exempts only its own assignment: one elsewhere in the content
+# used to let every real secret beside it through (B6).
+t guard-secrets.sh 2 "real secret on a line after a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"# set API_KEY=<your-key>\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 2 "real secret on the same line as a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"changeme-changeme-changeme\"; client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 2 "real secret beside a name: example line" "$(j Write '{"file_path":"/p/app/cfg.py","content":"name: example-app\npassword = \"Zq8vN3kLp0Rt5sW2yX7aB4cD\""}')"
+t guard-secrets.sh 0 "two placeholder assignments" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your-api-key-goes-here-please\"\nclient_secret = \"changeme-changeme-changeme\""}')"
+t guard-secrets.sh 2 "real secret on a line before a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"'"$FAKE_HEX"'\"\napi_key = \"changeme-changeme-changeme\""}')"
+t guard-secrets.sh 2 "placeholder and real secret on one line, no space" "$(j Write '{"file_path":"/p/app/cfg.py","content":"secret=changeme_changeme_changeme;secret='"$FAKE_MIX"'"}')"
+t guard-secrets.sh 2 "real value behind a dummy prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"password = \"dummy9f8e7d6c5b4a39281706f5e4d3\""}')"
+t guard-secrets.sh 2 "real value behind an Example prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"Example'"${FAKE_HEX:0:26}"'\""}')"
+t guard-secrets.sh 2 "real value behind a your_ prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your_'"${FAKE_HEX:0:26}"'\""}')"
+t guard-secrets.sh 2 "quoted JSON key with a real value" "$(j Write '{"file_path":"/p/app/cfg.json","content":"{\"api_key\": \"Zq8vN3kLp0Rt5sW2yX7aB4cD\"}"}')"
+t guard-secrets.sh 0 "quoted JSON key with a placeholder" "$(j Write '{"file_path":"/p/app/cfg.json","content":"{\"api_key\": \"your-api-key-goes-here-please\"}"}')"
+t guard-secrets.sh 0 "upper-case CHANGEME placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"PASSWORD=CHANGEME_CHANGEME_CHANGEME"}')"
+t guard-secrets.sh 0 "real secret beside a placeholder, relaxed in tests" "$(j Write '{"file_path":"/p/tests/test_cfg.py","content":"api_key = \"changeme-changeme-changeme\"\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 0 "placeholder beside a short value" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"<your-key>\"\ntimeout = 30"}')"
 t guard-secrets.sh 0 "hook:allow-secret marker"  "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"  # hook:allow-secret"}')"
 t guard-secrets.sh 0 "benign code"               "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
 t guard-secrets.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
@@ -3293,6 +3372,8 @@ printf 'mutation { resolveReviewThread(input:{threadId:"x"}) { thread { id } } }
 # r is r: the mutation's name is spelled with a JSON escape.
 printf '{"query":"mutation { \\u0072esolveReviewThread(input:{threadId:\\"x\\"}) { thread { id } } }"}' > "$GG/resolve-esc.json"
 printf 'query { viewer { login } }' > "$GG/read.graphql"
+printf 'mutation { updateBranchProtectionRule(input:{branchProtectionRuleId:"x",requiresApprovingReviews:false}) { clientMutationId } }' > "$GG/protect.graphql"
+printf '{"query":"mutation { \\u0064eleteRepositoryRuleset(input:{repositoryRulesetId:\\"x\\"}) { clientMutationId } }"}' > "$GG/ruleset-esc.json"
 mkfifo "$GG/fifo"
 # Valid JSON with draft true, so only the size limit refuses it.
 python3 -c 'import json,sys; json.dump({"draft": True, "pad": "x" * 1100000}, open(sys.argv[1], "w"))' "$GG/big.json"
@@ -3529,6 +3610,20 @@ tg 0 "gh api graphql -f query='mutation { unresolveReviewThread(input:{threadId:
 tg 2 "gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: APPROVE}) { clientMutationId } }'"
 tg 2 "gh api graphql -f query='mutation(\$e: PullRequestReviewEvent!) { submitPullRequestReview(input:{pullRequestReviewId:\"x\", event: \$e}) { clientMutationId } }' -f e=APPROVE" 'APPROVE in a variable'
 tg 0 "gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: COMMENT, body:\"approve?\"}) { clientMutationId } }'"
+# Branch protection, rulesets and collaborators: guard-security refuses the
+# REST spellings by endpoint, and the GraphQL ones passed both guards (B4).
+tg 2 "gh api graphql -f query='mutation{updateBranchProtectionRule(input:{branchProtectionRuleId:\"x\",requiresApprovingReviews:false}){clientMutationId}}'"
+tg 2 "gh api graphql -f query='mutation { deleteBranchProtectionRule(input:{branchProtectionRuleId:\"x\"}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { createBranchProtectionRule(input:{repositoryId:\"x\",pattern:\"main\"}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { updateRepositoryRuleset(input:{repositoryRulesetId:\"x\",enforcement:DISABLED}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { createRepositoryRuleset(input:{sourceId:\"x\",name:\"n\",target:BRANCH,enforcement:DISABLED,rules:[]}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { removeOutsideCollaborator(input:{organizationId:\"x\",userId:\"u\"}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { addRepositoryCollaborator(input:{repositoryId:\"x\",userId:\"u\",permission:ADMIN}) { clientMutationId } }'"
+tg 2 "gh api graphql -f query='mutation { updateTeamsRepository(input:{repositoryId:\"x\",teamIds:[\"t\"],permission:ADMIN}) { clientMutationId } }'"
+tg 2 'gh api graphql -F query=@protect.graphql'              'a protection mutation in a query file'
+tg 2 'gh api graphql --input ruleset-esc.json'              'deleteRepositoryRuleset spelled with a JSON escape'
+tg 2 "printf '%s' '{\"query\":\"mutation{updateBranchProtectionRule(input:{branchProtectionRuleId:1}){clientMutationId}}\"}' | gh api graphql --input -" 'a protection mutation on stdin'
+tg 0 "gh api graphql -f query='query { repository(owner:\"o\",name:\"r\") { branchProtectionRules(first:10) { nodes { pattern } } rulesets(first:10) { nodes { name } } collaborators(first:10) { nodes { login } } } }'" 'a read of protection, rulesets and collaborators'
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } }'"
 tg 0 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\",draft:true}) { clientMutationId } }'"
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } } # draft: true'" 'draft: true in a GraphQL comment sets nothing'
