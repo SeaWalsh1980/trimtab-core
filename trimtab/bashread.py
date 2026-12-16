@@ -279,7 +279,11 @@ def rule_tree(args: list[str]) -> None:
 
 
 def rule_uniq(args: list[str]) -> None:
-    operands = [a for a in args if not a.startswith("-") or a == "-"]
+    if "--" in args:  # after `--` every word is an operand, `-x` included
+        k = args.index("--")
+        operands = [a for a in args[:k] if not a.startswith("-") or a == "-"] + args[k + 1:]
+    else:
+        operands = [a for a in args if not a.startswith("-") or a == "-"]
     if len(operands) > 1:
         raise Unsure("uniq writes its second operand")
 
@@ -414,7 +418,11 @@ def sed_script_ok(sc: str) -> None:
                 raise Unsure(f"sed: flag {sc[i]!r}")  # w, e and anything else
             continue
         if c in "btT:":
-            while i < n and sc[i] not in ";":
+            # GNU sed ends a label at a blank or `;`; what follows is a command (`:a w f`).
+            # `}` ends it here too: reading more as commands only refuses more.
+            while i < n and sc[i] in " \t":
+                i += 1
+            while i < n and sc[i] not in " \t;}":
                 i += 1
             continue
         if c in "aic":
@@ -529,7 +537,8 @@ GH_BODY = ("-f", "-F", "--field", "--raw-field", "--input")
 
 
 def rule_gh(args: list[str]) -> None:
-    if any(a in ("-w", "--web") for a in args):
+    # pflag clusters short flags, so `-cw` is `-c -w`.
+    if any(a.split("=", 1)[0] == "--web" or (a.startswith("-") and not a.startswith("--") and "w" in a) for a in args):
         raise Unsure("gh --web")
     pos = positionals(args)
     if not pos:
@@ -550,6 +559,10 @@ def rule_gh_api(args: list[str]) -> None:
     while i < len(args):
         a = args[i]
         name, eq, val = a.partition("=")
+        # pflag clusters short flags (`-iXDELETE`, `-ifk=v`): only the stuck value forms
+        # of -X, -H, -f and -F below are understood; any other short word longer than a flag is not.
+        if a.startswith("-") and not a.startswith("--") and len(a) > 2 and a[1] not in "XHfF":
+            raise Unsure(f"gh api short flag cluster {a}")
         if a.startswith(GH_BODY) and (a in GH_BODY or name in GH_BODY or a[:2] in ("-f", "-F")):
             raise Unsure("gh api with a body (POST)")
         if name in ("-X", "--method") or a.startswith("-X"):
@@ -619,6 +632,13 @@ def classify(command: str, cwd: str, home: str) -> list[str]:
         raise Unsure("working directory with glob characters")
     prefix = cwd
     records: list[str] = []
+    # A cd moves the base only for what runs after it succeeded. Refuse any `||`, which can
+    # skip a cd, and a `;` anywhere after one: `cd nope && true; cat *` globs the old cwd.
+    cd_at = [k for k, sc in enumerate(cmds) if sc.words[0].text == "cd"]
+    if cd_at and any(sc.sep_after == "||" for sc in cmds):
+        raise Unsure("cd in a list with ||")
+    if cd_at and any(sc.sep_after == ";" for sc in cmds[cd_at[0]:]):
+        raise Unsure("a ; after a cd")
     for sc in cmds:
         head, args = sc.words[0], sc.words[1:]
         if head.quoted or head.glob or head.tilde or "/" in head.text or "=" in head.text:
@@ -626,6 +646,8 @@ def classify(command: str, cwd: str, home: str) -> list[str]:
         if head.text == "cd":
             if sc.sep_before in ("|", "|&") or sc.sep_after in ("|", "|&"):
                 raise Unsure("cd in a pipeline")
+            if sc.sep_after not in ("&&", ""):
+                raise Unsure("cd not followed by &&")  # `;` is refused above, a pipe below
             if len(args) != 1 or args[0].glob or args[0].text in ("-", "") or args[0].text.startswith("-"):
                 raise Unsure("cd without one plain directory")
             target = candidates(args[0], home)[0]

@@ -84,7 +84,7 @@ class ProvedReads(unittest.TestCase):
 
     def test_cd_moves_the_base(self):
         self.assertIn("P/h/.ssh/config", records("cd ~/.ssh && cat config"))
-        self.assertIn("G/w/x/*", records("cd x; cat *"))
+        self.assertIn("G/w/x/*", records("cd x && cat *"))
 
     def test_tilde_expands(self):
         self.assertIn("P/h/.claude/.credentials.json", records("cat ~/.claude/.credentials.json"))
@@ -136,6 +136,13 @@ class NotProved(unittest.TestCase):
             "source x", ". x", "bash -c ls", "env ls", "command ls", "timeout 1 ls",
             "cat x | cd y", "cd", "cd -", "cd a b", "cd *", "cat 'a'*", "rm -rf x", "cp a b",
             "mv a b", "tee x", "touch x", "mkdir x", "awk '{print}' x", "python3 -c x", "date",
+            # review of PR 221: label ends at a blank; clustered short flags; uniq after --; cd
+            "sed -n ':a w out' f", "sed -n ':a e ls' f", "sed -n 'p;:a s/x/y/w out' f",
+            "sed -n 'bx w out;:x' f", "sed -n ':a}w out' f",
+            "gh api -iXDELETE x", "gh api -ifk=v x", "gh api -iH 'X-HTTP-Method-Override: PUT' x",
+            "gh pr view -cw 1", "uniq -- -x out", "cd nope; cat *", "cd x || cat *",
+            "true || cd x && cat *", "cd nope && true; cat *", "cd a && cd b; cat *",
+            "gh pr view --web=true 1", "gh pr view --web=1 1",
         ):
             with self.subTest(cmd=cmd):
                 with self.assertRaises(Unsure):
