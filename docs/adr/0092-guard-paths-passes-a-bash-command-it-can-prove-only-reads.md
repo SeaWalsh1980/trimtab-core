@@ -114,6 +114,12 @@ read only when all of the following hold:
 
 A quoted word is never a glob. `grep 'C*' f` names no `CLAUDE.md`.
 
+A recursive read is judged by what it reaches, not only by what it names.
+`grep -r tok ~/.claude` names no secret, but prints
+`~/.claude/.credentials.json`. So `rg`, `diff`, `git grep` and a recursive
+`grep` (`-r`, `-R`, `-d`) are not proved when a directory operand, a glob, or
+the working directory is `~/.claude` or holds it.
+
 The strict scan runs first, in a subshell, so a command it passes costs no
 Python start. Only a refusal reaches the classifier. If the classifier
 cannot prove the read, or fails in any way (no `python3`, a crash, a timeout,

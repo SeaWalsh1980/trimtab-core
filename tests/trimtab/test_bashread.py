@@ -27,6 +27,7 @@ class ProvedReads(unittest.TestCase):
             "grep -rn 'C*' .",
             "grep -c REQUIRE *.md",
             "rg -n foo .claude 2>/dev/null",
+            "grep -r tok ~/.claude/rules", "diff a b", "git grep -n x .github",
             "sed -n 1,5p f",
             "sed -E 's/a/b/g; /x/d' f",
             "sed -n '/start/,/end/p' f",
@@ -143,6 +144,12 @@ class NotProved(unittest.TestCase):
             "gh pr view -cw 1", "uniq -- -x out", "cd nope; cat *", "cd x || cat *",
             "true || cd x && cat *", "cd nope && true; cat *", "cd a && cd b; cat *",
             "gh pr view --web=true 1", "gh pr view --web=1 1",
+            # a recursive read of ~/.claude prints .credentials.json, which no word names
+            "grep -r tok ~/.claude", "grep -Rn tok ~/.claude", "grep --recursive tok ~/.claude",
+            "grep --rec tok ~/.claude", "grep -d recurse tok ~/.claude", "grep -r tok ~",
+            "grep -r tok /", "rg -uu tok ~/.claude", "rg tok ~/.c*", "diff -r ~/.claude x",
+            "diff ~/.claude x", "git grep --no-index tok ~/.claude", "cd ~/.claude && rg tok",
+            "cd ~ && grep -r tok .claude",
         ):
             with self.subTest(cmd=cmd):
                 with self.assertRaises(Unsure):

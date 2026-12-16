@@ -609,6 +609,37 @@ RULES = {
 
 # ---- classify -------------------------------------------------------------
 
+def reads_trees(cmd: str, args: list[str]) -> bool:
+    """Whether the command reads the content of files inside a directory operand.
+
+    check_path judges the words a command names, so `grep -r x ~/.claude` names no secret yet
+    prints `~/.claude/.credentials.json`. rg always recurses; diff compares same-named files in
+    two directories even without -r; git grep reads a tree (`--no-index`, `--untracked`).
+    grep recurses by -r, -R or -d (any cluster holding one) or a long flag of that family.
+    """
+    if cmd in ("rg", "diff"):
+        return True
+    if cmd == "git":
+        return "grep" in args
+    if cmd in ("grep", "egrep", "fgrep"):
+        for a in args:
+            if a == "--":
+                break
+            if a.startswith("--"):
+                flag = a.split("=", 1)[0]
+                if any(n.startswith(flag) for n in ("--recursive", "--dereference-recursive", "--directories")) \
+                        and len(flag) > 2:
+                    return True
+            elif a.startswith("-") and any(ch in a for ch in "rRd"):
+                return True
+    return False
+
+
+def tree_reaches(target: str, protected: str) -> bool:
+    """Whether a recursive read of `target` may reach `protected`: it is it, or holds it."""
+    t = os.path.realpath(target)
+    return t == protected or protected.startswith(t.rstrip("/") + "/")
+
 def candidates(w: Word, home: str) -> list[str]:
     """Strings in a literal word that may name a path: the word, a flag's value, and after a `:`."""
     t = w.text
@@ -660,6 +691,17 @@ def classify(command: str, cwd: str, home: str) -> list[str]:
         if rule is None:
             raise Unsure(f"command {head.text!r}")
         rule([w.text for w in args])
+        if home and reads_trees(head.text, [w.text for w in args]):
+            # A recursive read of the control plane, or of a directory holding it, would print
+            # .credentials.json, which check_path never sees: not proved. The base counts too,
+            # since `rg x` and `grep -r x` with no operand read the working directory.
+            control = os.path.realpath(os.path.join(home, ".claude"))
+            if any(w.glob for w in args):
+                raise Unsure("a glob given to a recursive reader")
+            trees = [prefix] + [os.path.join(prefix, candidates(w, home)[0]) for w in args
+                                if not w.text.startswith("-")]
+            if any(tree_reaches(t, control) for t in trees):
+                raise Unsure("a recursive read that reaches ~/.claude")
         for w in args + sc.reads:
             if w.glob:
                 t = home + w.text[1:] if w.tilde else w.text
