@@ -8,6 +8,9 @@ guard-secrets gap that ADR 0030
 (`docs/adr/0030-guard-paths-is-registered-for-and-reads-notebookedit.md`)
 lists among its remaining gaps. The rest of 0030 stands.
 
+Superseded (2026-12-16) by ADR 0095
+(`docs/adr/0095-drop-guard-secrets.md`), which removes guard-secrets.
+
 ## Context
 
 ADR 0030 found that guard-paths never checked a NotebookEdit, for two

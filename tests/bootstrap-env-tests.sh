@@ -1272,9 +1272,9 @@ check_instance_without_claude_md_keeps_a_link_it_did_not_make() {
   fi
 }
 
-# The checks that read the generated settings back (pack switch, private
-# pattern file, the relative-path note) must not turn an unreadable file into an
-# empty value: that would skip a probe, or widen "none" to every pack, silently.
+# The checks that read the generated settings back (the relative-path note,
+# the liveness probe) must not turn an unreadable file into an empty value:
+# that would skip a check silently.
 check_unreadable_live_settings_are_reported() {
   local h inst first
   h=$(new_home); inst=$(inst_of "$h")
@@ -1284,18 +1284,17 @@ check_unreadable_live_settings_are_reported() {
   first=$out
   echo '{"env": 5}' > "$h/.claude/settings.json"
   boot "$h" "$live" --instance "$inst" --check
-  # Reported once, and the probes that depend on the file are skipped rather
-  # than run against "every pack" (which a switch of "none" never asked for).
+  # Reported once, and the probes that depend on the file are skipped.
   if [[ "$(grep -c 'cannot be read as settings' <<<"$first")" -eq 1 \
-     && "$(grep -c 'cannot be read as settings' <<<"$out")" -eq 1 \
-     && "$first" != *"sample through the symlink"* && "$out" != *"sample through the symlink"* ]]; then
+     && "$(grep -c 'cannot be read as settings' <<<"$out")" -eq 1 ]]; then
     pass "an unreadable live settings.json is reported once, and its dependent probes are skipped"
   else
     fail "an unreadable live settings.json is reported once, and its dependent probes are skipped"
   fi
 }
 
-# When bootstrap clears an owned key it must say so, not that it "wrote None".
+# TRIMTAB_SECRET_PACKS is retired with guard-secrets (ADR 0095). A layer that
+# still sets it has it removed, and bootstrap says so, not that it "wrote None".
 check_clearing_an_owned_key_is_reported_as_removal() {
   local h inst
   h=$(new_home); inst=$(inst_of "$h")
@@ -1303,9 +1302,9 @@ check_clearing_an_owned_key_is_reported_as_removal() {
   boot "$h" "$live" --instance "$inst"
   if [[ $rc -eq 0 && "$out" == *"TRIMTAB_SECRET_PACKS"*"removed"* && "$out" != *"wrote None"* \
      && "$(settings_get "$h" env.TRIMTAB_SECRET_PACKS)" == "<absent>" ]]; then
-    pass "clearing an owned key is reported as a removal"
+    pass "a retired key a layer sets is removed, and the removal reported"
   else
-    fail "clearing an owned key is reported as a removal" "rc=$rc"; echo "$out" | grep TRIMTAB_SECRET_PACKS
+    fail "a retired key a layer sets is removed, and the removal reported" "rc=$rc"; echo "$out" | grep TRIMTAB_SECRET_PACKS
   fi
 }
 

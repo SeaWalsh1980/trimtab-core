@@ -20,11 +20,12 @@ FILE = "instance.json"
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
-PACK = re.compile(r"^[a-z0-9-]+$")
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$")  # a user's: an App's `[bot]` can't match
 APP_LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,33}\[bot\]$")  # an App's name stops at 34 characters
 TOP = {"schema_version", "repo", "base", "guards", "accounts", "enforcement", "secret_scan", "review", "fix_limits"}
 BASE = {"repo", "sha"}
+# secrets_packs is accepted and ignored, whatever its value: guard-secrets read it and is gone
+# (ADR 0095). It stays a known key so an instance.json that still lists it loads.
 GUARDS = {"secrets_packs", "secrets_patterns"}
 ACCOUNTS = {"admin", "agent", "approver"}
 NO_ID_FIELDS = {"cloud", "routines"}
@@ -94,7 +95,6 @@ class InstanceFile:
     repo: str
     base_repo: str
     base_sha: str
-    secrets_packs: tuple[str, ...] | None  # None: every shipped pack; (): "none"
     secrets_patterns: str | None  # relative to the instance root
     admin: str | None = None  # None: the file names none, and whatever needs one fails (ADR 0056)
     agent: str | None = None  # the same
@@ -122,16 +122,6 @@ def _repo(value: object, key: str) -> str:
     if not isinstance(value, str) or not REPO.fullmatch(value) or {".", ".."} & set(value.split("/")):
         raise InstanceFileError(f"{key} must be owner/name, never a URL, and no part may be . or ..")
     return value
-
-
-def _packs(value: object) -> tuple[str, ...]:
-    if value == "none":
-        return ()
-    if not isinstance(value, list) or not value:
-        raise InstanceFileError('guards.secrets_packs must be a non-empty list of pack names, or "none"')
-    if not all(isinstance(p, str) and PACK.fullmatch(p) and p != "none" for p in value):
-        raise InstanceFileError("guards.secrets_packs: each pack name is lower-case letters, digits and hyphens")
-    return tuple(value)
 
 
 def _patterns(value: object) -> str:
@@ -317,7 +307,6 @@ def parse(data: object) -> InstanceFile:
         repo=_repo(data.get("repo"), "repo"),
         base_repo=_repo(base.get("repo"), "base.repo"),
         base_sha=sha,
-        secrets_packs=_packs(guards["secrets_packs"]) if "secrets_packs" in guards else None,
         secrets_patterns=_patterns(guards["secrets_patterns"]) if "secrets_patterns" in guards else None,
         admin=admin,
         agent=agent,
@@ -365,13 +354,6 @@ def at_commit(root: Path, sha: str, timeout: float = 30) -> InstanceFile:
     except json.JSONDecodeError as err:
         raise InstanceFileError(f"{FILE} at {sha[:12]} is not valid JSON") from err
     return parse(data)
-
-
-def packs_env(f: InstanceFile) -> str | None:
-    """The TRIMTAB_SECRET_PACKS value bootstrap writes, or None to write none (every pack, ADR 0008)."""
-    if f.secrets_packs is None:
-        return None
-    return ",".join(f.secrets_packs) or "none"
 
 
 def patterns_path(f: InstanceFile, root: Path) -> Path | None:

@@ -32,10 +32,9 @@ class Parse(unittest.TestCase):
             instance.parse(data)
         self.assertIn(word, str(ctx.exception))
 
-    def test_a_minimal_file_parses_with_every_pack_and_no_private_file(self):
+    def test_a_minimal_file_parses_with_no_private_file(self):
         f = instance.parse(VALID)
         self.assertEqual((f.repo, f.base_repo, f.base_sha), ("owner/inst", "owner/base", SHA))
-        self.assertIsNone(f.secrets_packs)
         self.assertIsNone(f.secrets_patterns)
 
     def test_a_short_sha_is_refused(self):
@@ -78,18 +77,14 @@ class Parse(unittest.TestCase):
             with self.subTest(version=version):
                 self.refuses(with_(schema_version=version), "schema_version")
 
-    def test_a_pack_list_is_kept_in_order(self):
-        f = instance.parse(with_(guards={"secrets_packs": ["zoho", "google"]}))
-        self.assertEqual(instance.packs_env(f), "zoho,google")
-
-    def test_none_turns_every_pack_off(self):
-        self.assertEqual(instance.packs_env(instance.parse(with_(guards={"secrets_packs": "none"}))), "none")
-
-    def test_an_empty_pack_list_is_refused_as_ambiguous(self):
-        self.refuses(with_(guards={"secrets_packs": []}), "secrets_packs")
-
-    def test_an_invalid_pack_name_is_refused(self):
-        self.refuses(with_(guards={"secrets_packs": ["Bad_Name"]}), "secrets_packs")
+    def test_secrets_packs_is_accepted_and_ignored_whatever_its_value(self):
+        # guard-secrets, its only reader, is gone (ADR 0095): an instance that still lists the
+        # key loads, and nothing of it reaches the parsed file.
+        for value in (["zoho", "google"], "none", [], ["Bad_Name"], 5):
+            with self.subTest(value=value):
+                f = instance.parse(with_(guards={"secrets_packs": value}))
+                self.assertEqual(f, instance.parse(VALID))
+                self.assertFalse(hasattr(f, "secrets_packs"))
 
     def test_an_absolute_patterns_path_is_refused(self):
         self.refuses(with_(guards={"secrets_patterns": "/etc/x.patterns"}), "secrets_patterns")
@@ -319,8 +314,7 @@ class CliInstanceJson(unittest.TestCase):
             "schema_version": 1, "root": str(self.inst), "repo": REPO_NAME,
             "base": {"repo": "owner/base", "sha": "0" * 40},
             "accounts": {"admin": None, "agent": None, "approver": None},
-            "env": {"TRIMTAB_SECRET_PACKS": None,
-                    "TRIMTAB_SECRET_PATTERNS": str(self.inst / "guards" / "secrets.patterns")},
+            "env": {"TRIMTAB_SECRET_PATTERNS": str(self.inst / "guards" / "secrets.patterns")},
         })
 
     def test_prints_the_logins_the_file_names(self):
