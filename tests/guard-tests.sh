@@ -1676,6 +1676,26 @@ t guard-secrets.sh 0 "localhost dev DSN anywhere" "$(j Write "{\"file_path\":\"/
 t guard-secrets.sh 2 "prod DSN even in tests (non-local host)" "$(j Write "{\"file_path\":\"/p/tests/test_db.py\",\"content\":\"DSN = \\\"$DSN_PROD\\\"\"}")"
 t guard-secrets.sh 0 "secret-name assignment outside tests still blocks? no – this one is a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"changeme-changeme-changeme\""}')"
 t guard-secrets.sh 2 "secret-name long literal outside tests" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+# Fake secret-shaped values, assembled at run time so a secret scanner reading
+# this file sees no literal (GitGuardian flagged them on PR #226).
+FAKE_HEX=$(printf '%s' 9f8e 7d6c 5b4a 3928 1706 f5e4 d3c2 b1a0)
+FAKE_MIX=$(printf '%s' Zq8v N3kL p0Rt 5sW2 yX7a B4cD)
+# A placeholder exempts only its own assignment: one elsewhere in the content
+# used to let every real secret beside it through (B6).
+t guard-secrets.sh 2 "real secret on a line after a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"# set API_KEY=<your-key>\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 2 "real secret on the same line as a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"changeme-changeme-changeme\"; client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 2 "real secret beside a name: example line" "$(j Write '{"file_path":"/p/app/cfg.py","content":"name: example-app\npassword = \"Zq8vN3kLp0Rt5sW2yX7aB4cD\""}')"
+t guard-secrets.sh 0 "two placeholder assignments" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your-api-key-goes-here-please\"\nclient_secret = \"changeme-changeme-changeme\""}')"
+t guard-secrets.sh 2 "real secret on a line before a placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"'"$FAKE_HEX"'\"\napi_key = \"changeme-changeme-changeme\""}')"
+t guard-secrets.sh 2 "placeholder and real secret on one line, no space" "$(j Write '{"file_path":"/p/app/cfg.py","content":"secret=changeme_changeme_changeme;secret='"$FAKE_MIX"'"}')"
+t guard-secrets.sh 2 "real value behind a dummy prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"password = \"dummy9f8e7d6c5b4a39281706f5e4d3\""}')"
+t guard-secrets.sh 2 "real value behind an Example prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"Example'"${FAKE_HEX:0:26}"'\""}')"
+t guard-secrets.sh 2 "real value behind a your_ prefix" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"your_'"${FAKE_HEX:0:26}"'\""}')"
+t guard-secrets.sh 2 "quoted JSON key with a real value" "$(j Write '{"file_path":"/p/app/cfg.json","content":"{\"api_key\": \"Zq8vN3kLp0Rt5sW2yX7aB4cD\"}"}')"
+t guard-secrets.sh 0 "quoted JSON key with a placeholder" "$(j Write '{"file_path":"/p/app/cfg.json","content":"{\"api_key\": \"your-api-key-goes-here-please\"}"}')"
+t guard-secrets.sh 0 "upper-case CHANGEME placeholder" "$(j Write '{"file_path":"/p/app/cfg.py","content":"PASSWORD=CHANGEME_CHANGEME_CHANGEME"}')"
+t guard-secrets.sh 0 "real secret beside a placeholder, relaxed in tests" "$(j Write '{"file_path":"/p/tests/test_cfg.py","content":"api_key = \"changeme-changeme-changeme\"\nclient_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\""}')"
+t guard-secrets.sh 0 "placeholder beside a short value" "$(j Write '{"file_path":"/p/app/cfg.py","content":"api_key = \"<your-key>\"\ntimeout = 30"}')"
 t guard-secrets.sh 0 "hook:allow-secret marker"  "$(j Write '{"file_path":"/p/app/cfg.py","content":"client_secret = \"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"  # hook:allow-secret"}')"
 t guard-secrets.sh 0 "benign code"               "$(j Write '{"file_path":"/p/app/x.py","content":"print(42)"}')"
 t guard-secrets.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
