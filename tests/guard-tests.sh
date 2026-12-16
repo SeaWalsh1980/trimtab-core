@@ -717,6 +717,24 @@ t guard-paths.sh 2 "Grep rooted at /"                     "$(j Grep '{"pattern":
 t guard-paths.sh 2 "Grep spelt with a tilde root"         "$(j Grep '{"pattern":"token","path":"~"}')"
 t guard-paths.sh 0 "Grep rooted at ~/Documents"           "$(j Grep "{\"pattern\":\"token\",\"path\":\"$GUARD_HOME/Documents\"}")"
 t guard-paths.sh 0 "Grep rooted at side-session-notes"    "$(j Grep "{\"pattern\":\"x\",\"path\":\"$GUARD_HOME/.config/Claude/side-session-notes\"}")"
+# Review of #228: the desktop-dir check matches in any case; a link planted in
+# side-session-notes is followed even when the leaf does not exist yet; a
+# Grep root is judged after links, after a relative path is joined to the
+# cwd, and fails closed without HOME.
+t guard-paths.sh 2 "read the desktop dir in upper case"   "$(j Read '{"file_path":"/home/x/.config/CLAUDE/Cookies"}')"
+t guard-paths.sh 2 "read Side-Session-Notes via dot path" "$(j Read '{"file_path":"/home/x/.config/Claude/Side-Session-Notes/../Cookies"}')"
+SSN="$GUARD_HOME/.config/Claude/side-session-notes"
+mkdir -p "$SSN" && ln -sfn "$GUARD_HOME/.config/Claude" "$SSN/planted"
+t guard-paths.sh 2 "write a new file through a planted link" "$(j Write "{\"file_path\":\"$SSN/planted/new.json\",\"content\":\"x\"}")"
+t guard-paths.sh 0 "write a new note beside the planted link" "$(j Write "{\"file_path\":\"$SSN/local_1/new.md\",\"content\":\"x\"}")"
+rm -f "$SSN/planted"
+t guard-paths.sh 2 "Grep rooted at the desktop dir"       "$(j Grep "{\"pattern\":\"x\",\"path\":\"$GUARD_HOME/.config/Claude\"}")"
+ln -sfn "$GUARD_HOME" "$CPTMP/home-link"
+t guard-paths.sh 2 "Grep rooted at a link to HOME"        "$(j Grep "{\"pattern\":\"x\",\"path\":\"$CPTMP/home-link\"}")"
+rm -f "$CPTMP/home-link"
+t guard-paths.sh 2 "Grep with a relative root from HOME"  "$(python3 -c 'import json,sys;print(json.dumps({"tool_name":"Grep","cwd":sys.argv[1],"tool_input":{"pattern":"x","path":".config"}}))' "$GUARD_HOME")"
+t guard-paths.sh 0 "Grep with a relative root in a repo"  "$(python3 -c 'import json,sys;print(json.dumps({"tool_name":"Grep","cwd":sys.argv[1],"tool_input":{"pattern":"x","path":"src"}}))' "$GUARD_HOME/Documents/p")"
+HOME="" CLAUDE_CONFIG_DIR="$GUARD_HOME/.claude" t guard-paths.sh 2 "Grep fails closed without HOME" "$(j Grep '{"pattern":"x","path":"/p/app"}')"
 # NotebookEdit names its target notebook_path, not file_path. A guard that read
 # only file_path saw an empty path and passed every deny list (ADR 0030).
 t guard-paths.sh 2 "NotebookEdit a dotenv"       "$(j NotebookEdit '{"notebook_path":"/home/x/dev/ct/.env","new_source":"x"}')"

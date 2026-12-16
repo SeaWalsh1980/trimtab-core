@@ -626,18 +626,20 @@ deny_dirs=(
 # other. Checked apart from deny_dirs so the exception cannot reach any other
 # list (ADR 0094).
 desktop_dir_refused() {   # $1 = a path
-  local p="$1" r
-  [[ "$p" == */.config/[Cc]laude || "$p" == */.config/[Cc]laude/* ]] || return 1
+  # Compared lower-cased, as the other lists are: on a case-insensitive
+  # filesystem `.config/CLAUDE` names the same directory.
+  local p="${1,,}" r
+  [[ "$p" == */.config/claude || "$p" == */.config/claude/* ]] || return 1
   case "$p" in
-    */.config/[Cc]laude/side-session-notes|*/.config/[Cc]laude/side-session-notes/*)
-      # No `..` or `.` component, and a path that exists must resolve inside
-      # side-session-notes too, so neither a dot path nor a link planted there
-      # reaches the rest of the directory.
+    */.config/claude/side-session-notes|*/.config/claude/side-session-notes/*)
+      # No `..` or `.` component, and the path must resolve inside
+      # side-session-notes too. readlink -m resolves every component that
+      # exists and tolerates a missing leaf, so a link planted there is
+      # followed even when the file it would create does not exist yet.
       [[ "/$p/" == */../* || "/$p/" == */./* ]] && return 0
-      if [[ -e "$p" || -L "$p" ]]; then
-        r=$(readlink -f -- "$p" 2>/dev/null) || return 0
-        [[ "$r" == */.config/[Cc]laude/side-session-notes || "$r" == */.config/[Cc]laude/side-session-notes/* ]] || return 0
-      fi
+      r=$(readlink -m -- "$1" 2>/dev/null) || return 0
+      r="${r,,}"
+      [[ "$r" == */.config/claude/side-session-notes || "$r" == */.config/claude/side-session-notes/* ]] || return 0
       return 1 ;;
   esac
   return 0
@@ -712,7 +714,11 @@ check_path "$file" "file access"
 # (`path: ~` or no path from the home directory). Refuse a Grep whose root is
 # a store or holds one (ADR 0094). Glob is not registered: it lists names and
 # reads no file.
-if [[ "$tool" == Grep && -n "${HOME:-}" ]]; then
+if [[ "$tool" == Grep && -z "${HOME:-}" ]]; then
+  # Without HOME the stores cannot be located, so no root can be judged.
+  deny "HOME is not set, so a search root cannot be checked for credential stores (fail closed)" "${file:-$cwd}"
+fi
+if [[ "$tool" == Grep ]]; then
   g_root="$file"
   [[ -n "$g_root" ]] || g_root="$cwd"
   [[ -n "$g_root" ]] || g_root="$PWD"
