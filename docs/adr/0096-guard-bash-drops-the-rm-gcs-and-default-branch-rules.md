@@ -1,4 +1,4 @@
-# 0094. guard-bash drops the rm, GCS bulk-delete and default-branch rules
+# 0096. guard-bash drops the rm, GCS bulk-delete and default-branch rules
 
 ## Status
 

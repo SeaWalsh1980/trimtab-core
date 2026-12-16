@@ -17,7 +17,7 @@
 #   itself, so it is no override for a rule that must hold
 #   (docs/adr/0036-guard-bash-refuses-force-pushes-and-pushes-to-the-default-branch.md).
 #
-# Not guarded here (docs/adr/0094-guard-bash-drops-the-rm-gcs-and-default-branch-rules.md):
+# Not guarded here (docs/adr/0096-guard-bash-drops-the-rm-gcs-and-default-branch-rules.md):
 # recursive rm, GCS bulk deletes and pushes to the default branch. The
 # machines hold no keys, the cloud account is read-only, and the server's
 # ruleset refuses a push to the default branch.
@@ -104,7 +104,7 @@ EOF
 # BEFORE the ALLOW_DESTRUCTIVE prefix is honoured: the model can type that
 # prefix itself. Only an exported HOOK_ALLOW_DESTRUCTIVE lifts it.
 # A push to the default branch is not judged here: the server's ruleset
-# refuses it (docs/adr/0094-guard-bash-drops-the-rm-gcs-and-default-branch-rules.md).
+# refuses it (docs/adr/0096-guard-bash-drops-the-rm-gcs-and-default-branch-rules.md).
 # One regex over the whole command, backslash-newlines joined: `git`, its
 # global options and their values, `push`, then the flag before the next
 # separator or line, so a later command's -f is not read as the push's.

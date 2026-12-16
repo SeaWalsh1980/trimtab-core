@@ -209,16 +209,16 @@ t guard-bash.sh 2 "gcloud secrets destroy"       "$(j Bash '{"command":"gcloud s
 t guard-bash.sh 2 "gcloud run services delete"   "$(j Bash '{"command":"gcloud run services delete api"}')"
 t guard-bash.sh 2 "gcloud sql instances patch"   "$(j Bash '{"command":"gcloud sql instances patch ct-db --tier=db-f1-micro"}')"
 t guard-bash.sh 2 "kubectl delete"               "$(j Bash '{"command":"kubectl delete pod x"}')"
-# Dropped by ADR 0094: recursive rm, GCS bulk deletes and pushes to the
+# Dropped by ADR 0096: recursive rm, GCS bulk deletes and pushes to the
 # default branch are no longer this guard's (no keys on the machine, a
 # read-only cloud account, and the server's ruleset refuses a push to main).
-t guard-bash.sh 0 "ADR 0094: rm -rf ~/x passes"          "$(j Bash '{"command":"rm -rf ~/x"}')"
-t guard-bash.sh 0 "ADR 0094: rm -rf outside scratch"     "$(j Bash '{"command":"rm -rf /home/x/project"}')"
-t guard-bash.sh 0 "ADR 0094: gsutil -m rm -r gs://b/**"  "$(j Bash '{"command":"gsutil -m rm -r gs://b/**"}')"
-t guard-bash.sh 0 "ADR 0094: gcloud storage rm --recursive" "$(j Bash '{"command":"gcloud storage rm --recursive gs://b/d"}')"
-t guard-bash.sh 0 "ADR 0094: git push origin main"       "$(j Bash '{"command":"git push origin main"}')"
-t guard-bash.sh 0 "ADR 0094: git push --force-with-lease origin main" "$(j Bash '{"command":"git push --force-with-lease origin main"}')"
-t guard-bash.sh 0 "ADR 0094: docker rm -f"               "$(j Bash '{"command":"docker rm -f api"}')"
+t guard-bash.sh 0 "ADR 0096: rm -rf ~/x passes"          "$(j Bash '{"command":"rm -rf ~/x"}')"
+t guard-bash.sh 0 "ADR 0096: rm -rf outside scratch"     "$(j Bash '{"command":"rm -rf /home/x/project"}')"
+t guard-bash.sh 0 "ADR 0096: gsutil -m rm -r gs://b/**"  "$(j Bash '{"command":"gsutil -m rm -r gs://b/**"}')"
+t guard-bash.sh 0 "ADR 0096: gcloud storage rm --recursive" "$(j Bash '{"command":"gcloud storage rm --recursive gs://b/d"}')"
+t guard-bash.sh 0 "ADR 0096: git push origin main"       "$(j Bash '{"command":"git push origin main"}')"
+t guard-bash.sh 0 "ADR 0096: git push --force-with-lease origin main" "$(j Bash '{"command":"git push --force-with-lease origin main"}')"
+t guard-bash.sh 0 "ADR 0096: docker rm -f"               "$(j Bash '{"command":"docker rm -f api"}')"
 # The rules that stay.
 t guard-bash.sh 2 "gcloud storage buckets delete"        "$(j Bash '{"command":"gcloud storage buckets delete gs://b"}')"
 t guard-bash.sh 2 "git push --force"                     "$(j Bash '{"command":"git push --force origin x"}')"
@@ -262,7 +262,7 @@ adp 0 "ALLOW_DESTRUCTIVE=1 kubectl delete -f ."                              "a 
 t guard-bash.sh 0 "empty command, valid JSON"    "$(j Bash '{}')"
 t guard-bash.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
 
-# --- force push (ADR 0036, narrowed by ADR 0094) ------------------------
+# --- force push (ADR 0036, narrowed by ADR 0096) ------------------------
 pb() { # pb <expected-exit> <command>: one guard-bash push case
   t guard-bash.sh "$1" "push: $2" "$(j Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")")"
 }
@@ -318,7 +318,7 @@ t guard-bash.sh 0 "push: 40 KB PR body mentioning git push origin main" \
 # --- word-boundary regressions ------------------------------------------
 # Every keyword below must begin a command word. Unanchored, `mkfs` and
 # `dropdb` matched inside any longer identifier, and the rm rule (dropped by
-# ADR 0094) inside any word ending -rm. These blocked ordinary commands with
+# ADR 0096) inside any word ending -rm. These blocked ordinary commands with
 # a message describing a destruction never requested.
 t guard-bash.sh 0 "prose: Terraform from"        "$(j Bash '{"command":"echo derived in Terraform from var.custom_domain"}')"
 t guard-bash.sh 0 "prose: perform full"          "$(j Bash '{"command":"echo we perform full reconciliation nightly"}')"
@@ -2840,12 +2840,12 @@ tp "$STUB" guard-bash.sh    2 "no jq and no python3"     "$DESTRUCTIVE_PAYLOAD"
 PUSH_MAIN_PAYLOAD="$(j Bash '{"command":"git push origin main"}')"
 PUSH_FORCE_PAYLOAD="$(j Bash '{"command":"git push --force origin feat"}')"
 stub_bin bash cat python3
-tp "$STUB" guard-bash.sh    0 "python3 only: push to main passes (ADR 0094)" "$PUSH_MAIN_PAYLOAD"
+tp "$STUB" guard-bash.sh    0 "python3 only: push to main passes (ADR 0096)" "$PUSH_MAIN_PAYLOAD"
 tp "$STUB" guard-bash.sh    2 "python3 only: force push"              "$PUSH_FORCE_PAYLOAD"
 tp "$STUB" guard-bash.sh    2 "python3 only: kubectl delete"          "$DESTRUCTIVE_PAYLOAD"
 if command -v jq >/dev/null 2>&1; then
   stub_bin bash cat jq
-  tp "$STUB" guard-bash.sh  0 "jq only: push to main passes (ADR 0094)" "$PUSH_MAIN_PAYLOAD"
+  tp "$STUB" guard-bash.sh  0 "jq only: push to main passes (ADR 0096)" "$PUSH_MAIN_PAYLOAD"
   tp "$STUB" guard-bash.sh  2 "jq only: force push"                   "$PUSH_FORCE_PAYLOAD"
   tp "$STUB" guard-bash.sh  2 "jq only: kubectl delete"               "$DESTRUCTIVE_PAYLOAD"
 fi
