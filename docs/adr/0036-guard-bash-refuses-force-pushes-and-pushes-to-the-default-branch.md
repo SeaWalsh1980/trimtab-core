@@ -8,6 +8,9 @@ matrix (`git push --force-with-lease origin main` now blocks), so the CI step
 that runs the base branch's matrix against this change is red by design and
 the change is merged over it.
 
+Narrowed by ADR 0096 (2026-12-16): the force-push rule stays, as one regex;
+the default-branch rule, its tokeniser and the substitution pass are removed.
+
 ## Context
 
 A consuming project forbids pushing to its default branch and any force-push
