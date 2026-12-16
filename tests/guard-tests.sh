@@ -681,6 +681,60 @@ t guard-paths.sh 2 "mention w/ protected path still blocked" "$(j Bash '{"comman
 t guard-paths.sh 0 "bash git status"             "$(j Bash '{"command":"git status --short"}')"
 t guard-paths.sh 2 "bash touch .git internals"   "$(j Bash '{"command":"cat .git/config"}')"
 t guard-paths.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
+# Credential and token stores in the home directory (ADR 0094): refused for
+# every tool, and the bare directory too, so a recursive reader given it is
+# refused as well as a file inside it.
+t guard-paths.sh 2 "read ~/.claude.json"                  "$(j Read '{"file_path":"/home/x/.claude.json"}')"
+t guard-paths.sh 2 "read a ~/.claude.json backup"         "$(j Read '{"file_path":"/home/x/.claude.json.backup.1734"}')"
+t guard-paths.sh 2 "bash cat ~/.claude.json"              "$(j Bash '{"command":"cat /home/x/.claude.json | jq .mcpServers"}')"
+t guard-paths.sh 2 "read the gh hosts file"               "$(j Read '{"file_path":"/home/x/.config/gh/hosts.yml"}')"
+t guard-paths.sh 2 "bash copy the gh config dir"          "$(j Bash '{"command":"cp -r /home/x/.config/gh /tmp/g"}')"
+t guard-paths.sh 2 "read git-credentials"                 "$(j Read '{"file_path":"/home/x/.git-credentials"}')"
+t guard-paths.sh 2 "read gcloud ADC"                      "$(j Read '{"file_path":"/home/x/.config/gcloud/application_default_credentials.json"}')"
+t guard-paths.sh 2 "bash grep -r over the bare ~/.ssh"    "$(j Bash '{"command":"grep -r k /home/x/.ssh"}')"
+t guard-paths.sh 2 "bash tar the bare gcloud dir"         "$(j Bash '{"command":"tar czf /tmp/g.tgz /home/x/.config/gcloud"}')"
+t guard-paths.sh 2 "read aws credentials"                 "$(j Read '{"file_path":"/home/x/.aws/credentials"}')"
+t guard-paths.sh 2 "read kube config"                     "$(j Read '{"file_path":"/home/x/.kube/config"}')"
+t guard-paths.sh 2 "read docker config.json"              "$(j Read '{"file_path":"/home/x/.docker/config.json"}')"
+t guard-paths.sh 2 "read a keyring"                       "$(j Read '{"file_path":"/home/x/.local/share/keyrings/login.keyring"}')"
+t guard-paths.sh 2 "read the desktop app's tokens"        "$(j Read '{"file_path":"/home/x/.config/Claude/buddy-tokens.json"}')"
+t guard-paths.sh 2 "bash ls the desktop app's dir"        "$(j Bash '{"command":"ls /home/x/.config/Claude"}')"
+t guard-paths.sh 2 "a dot path out of side-session-notes" "$(j Read '{"file_path":"/home/x/.config/Claude/side-session-notes/../Cookies"}')"
+t guard-paths.sh 2 "Grep the gh hosts file"               "$(j Grep '{"pattern":"oauth","path":"/home/x/.config/gh/hosts.yml"}')"
+t guard-paths.sh 2 "Edit ~/.claude.json"                  "$(j Edit '{"file_path":"/home/x/.claude.json","old_string":"a","new_string":"b"}')"
+t guard-paths.sh 0 "read a side-session note"             "$(j Read '{"file_path":"/home/x/.config/Claude/side-session-notes/local_1/plan.md"}')"
+t guard-paths.sh 0 "write a side-session note"            "$(j Write '{"file_path":"/home/x/.config/Claude/side-session-notes/local_1/n.txt","content":"x"}')"
+t guard-paths.sh 0 "read a repo claude.json (no dot)"     "$(j Read '{"file_path":"/p/app/claude.json"}')"
+t guard-paths.sh 0 "read a repo .github dir name gh"      "$(j Read '{"file_path":"/p/tools/gh/README.txt"}')"
+t guard-paths.sh 0 "read an ordinary .config file"        "$(j Read '{"file_path":"/home/x/.config/htop/htoprc"}')"
+t guard-paths.sh 0 "Grep in a repository"                 "$(j Grep '{"pattern":"def ","path":"/p/app"}')"
+t guard-paths.sh 0 "Grep with no path in a repository"    "$(j Grep '{"pattern":"def "}')"
+# A Grep rooted above a store reads it although no path names it. GUARD_HOME
+# is the guard's HOME here, so the roots are spelt under it.
+t guard-paths.sh 2 "Grep rooted at HOME"                  "$(j Grep "{\"pattern\":\"token\",\"path\":\"$GUARD_HOME\"}")"
+t guard-paths.sh 2 "Grep rooted at ~/.config"             "$(j Grep "{\"pattern\":\"token\",\"path\":\"$GUARD_HOME/.config\"}")"
+t guard-paths.sh 2 "Grep rooted at /"                     "$(j Grep '{"pattern":"token","path":"/"}')"
+t guard-paths.sh 2 "Grep spelt with a tilde root"         "$(j Grep '{"pattern":"token","path":"~"}')"
+t guard-paths.sh 0 "Grep rooted at ~/Documents"           "$(j Grep "{\"pattern\":\"token\",\"path\":\"$GUARD_HOME/Documents\"}")"
+t guard-paths.sh 0 "Grep rooted at side-session-notes"    "$(j Grep "{\"pattern\":\"x\",\"path\":\"$GUARD_HOME/.config/Claude/side-session-notes\"}")"
+# Review of #228: the desktop-dir check matches in any case; a link planted in
+# side-session-notes is followed even when the leaf does not exist yet; a
+# Grep root is judged after links, after a relative path is joined to the
+# cwd, and fails closed without HOME.
+t guard-paths.sh 2 "read the desktop dir in upper case"   "$(j Read '{"file_path":"/home/x/.config/CLAUDE/Cookies"}')"
+t guard-paths.sh 2 "read Side-Session-Notes via dot path" "$(j Read '{"file_path":"/home/x/.config/Claude/Side-Session-Notes/../Cookies"}')"
+SSN="$GUARD_HOME/.config/Claude/side-session-notes"
+mkdir -p "$SSN" && ln -sfn "$GUARD_HOME/.config/Claude" "$SSN/planted"
+t guard-paths.sh 2 "write a new file through a planted link" "$(j Write "{\"file_path\":\"$SSN/planted/new.json\",\"content\":\"x\"}")"
+t guard-paths.sh 0 "write a new note beside the planted link" "$(j Write "{\"file_path\":\"$SSN/local_1/new.md\",\"content\":\"x\"}")"
+rm -f "$SSN/planted"
+t guard-paths.sh 2 "Grep rooted at the desktop dir"       "$(j Grep "{\"pattern\":\"x\",\"path\":\"$GUARD_HOME/.config/Claude\"}")"
+ln -sfn "$GUARD_HOME" "$CPTMP/home-link"
+t guard-paths.sh 2 "Grep rooted at a link to HOME"        "$(j Grep "{\"pattern\":\"x\",\"path\":\"$CPTMP/home-link\"}")"
+rm -f "$CPTMP/home-link"
+t guard-paths.sh 2 "Grep with a relative root from HOME"  "$(python3 -c 'import json,sys;print(json.dumps({"tool_name":"Grep","cwd":sys.argv[1],"tool_input":{"pattern":"x","path":".config"}}))' "$GUARD_HOME")"
+t guard-paths.sh 0 "Grep with a relative root in a repo"  "$(python3 -c 'import json,sys;print(json.dumps({"tool_name":"Grep","cwd":sys.argv[1],"tool_input":{"pattern":"x","path":"src"}}))' "$GUARD_HOME/Documents/p")"
+HOME="" CLAUDE_CONFIG_DIR="$GUARD_HOME/.claude" t guard-paths.sh 2 "Grep fails closed without HOME" "$(j Grep '{"pattern":"x","path":"/p/app"}')"
 # NotebookEdit names its target notebook_path, not file_path. A guard that read
 # only file_path saw an empty path and passed every deny list (ADR 0030).
 t guard-paths.sh 2 "NotebookEdit a dotenv"       "$(j NotebookEdit '{"notebook_path":"/home/x/dev/ct/.env","new_source":"x"}')"
@@ -4147,7 +4201,7 @@ if len(found) == 1:
     matcher, hook = found[0]
     fails += case(hook.get("timeout") == 10, "guard-paths has the 10 s timeout")
     m = re.compile(matcher or "")
-    for tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"):
+    for tool in ("Read", "Grep", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"):
         fails += case(bool(m.fullmatch(tool)), "its matcher catches %s" % tool)
 sys.exit(fails)
 PY
