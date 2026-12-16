@@ -798,9 +798,11 @@ fi
 [[ "$cmd" =~ gcloud[[:space:]]+projects[[:space:]]+(delete|set-iam-policy) ]] \
   && block "project deletion or IAM policy replacement"
 
-# GCS bulk delete
-[[ "$cmd" =~ (gsutil|gcloud[[:space:]]+storage)[[:space:]].*[[:space:]]rm[[:space:]] ]] \
-  && [[ "$cmd" =~ (-r|--recursive|\*) ]] \
+# GCS bulk delete. `rm` may follow the tool directly (`gsutil rm`,
+# `gcloud storage rm`) or after options (`gsutil -m rm`); the pattern used to
+# need a word between them, so the direct forms passed.
+[[ "$cmd" =~ (gsutil|gcloud[[:space:]]+storage)([[:space:]]+[^[:space:]]+)*[[:space:]]+rm[[:space:]] ]] \
+  && [[ "$cmd" =~ (-[rR]|--recursive|\*) ]] \
   && block "recursive or wildcard object delete"
 
 # Terraform
