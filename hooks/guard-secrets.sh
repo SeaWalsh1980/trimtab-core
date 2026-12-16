@@ -286,18 +286,21 @@ done
 
 # Tier 2: fuzzy heuristics — skipped in test/fixture files.
 if [[ $relaxed -eq 0 ]]; then
-  # An assignment of a long opaque value to a secret-ish name.
-  # A placeholder value (<...>, ${...}, x's, CHANGEME, your-...) is allowed
-  # through. Each assignment is judged on its own value: a placeholder
-  # anywhere else in the content used to exempt every real secret beside it.
+  # An assignment of a long opaque value to a secret-ish name. The name may be
+  # quoted ("api_key": "...") as in JSON. <...> and ${...} values never match:
+  # their first character is outside the value's character class.
+  # Each assignment is judged on its own value: a placeholder anywhere else in
+  # the content used to exempt every real secret beside it.
   assigns=$(grep -Eio \
-    '(secret|password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+_-]{20,}' \
+    '(secret|password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[A-Za-z0-9/+_-]{20,}' \
     <<<"$scan")
   st=$?
   (( st > 1 )) && fail_closed "grep exited $st while scanning for secret-named assignments"
   if [[ -n "$assigns" ]]; then
+    # A placeholder value starts with a placeholder word and has no digit
+    # anywhere after it: "dummy9f8e7d..." is a real value with a dummy prefix.
     grep -Eivq \
-      '[:=][[:space:]]*["'"'"']?(\$\{|<|xxx|placeholder|changeme|your[_-]|dummy|example|redacted|\.\.\.)' \
+      '[:=][[:space:]]*["'"'"']?(xxx|placeholder|changeme|your[_-]|dummy|example|redacted)[^0-9]*$' \
       <<<"$assigns"
     st=$?
     (( st > 1 )) && fail_closed "grep exited $st while checking secret-named assignments"
