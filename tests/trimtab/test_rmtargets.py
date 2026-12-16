@@ -66,6 +66,17 @@ class Scratch(unittest.TestCase):
             judge("cd /tmp && cd sub && rm -rf x", "/w", ENV)
         judge("cd /tmp && cd ./sub && rm -rf x", "/w", ENV)
 
+    def test_gcs_rm_is_no_file_rm(self):
+        judge("gsutil rm gs://b/a.txt && grep -ri foo .", "/w", ENV)
+        judge("gcloud storage rm gs://b/a.txt # see -r docs", "/w", ENV)
+        with self.assertRaises(Refuse):
+            judge("gsutil ls && xargs rm -rf ~", "/w", ENV)
+        judge("gsutil -m rm -r gs://b/d", "/w", ENV)
+        judge("gcloud alpha storage rm gs://b/a.txt && ls -r", "/w", ENV)
+        for cmd in ("gcloud compute ssh storage -- rm -rf ~", "gsutil cp a rm -rf ~"):
+            with self.subTest(cmd=cmd), self.assertRaises(Refuse):
+                judge(cmd, "/w", ENV)
+
     def test_cd_tilde_user_not_followed(self):
         with self.assertRaises(Refuse):
             judge("cd ~root && rm -rf x", "/w", ENV)

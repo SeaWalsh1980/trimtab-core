@@ -513,7 +513,26 @@ def judge(command: str, cwd: str, env: dict[str, str]) -> None:
         rest = words[k + 1:]
         if base(head.text) == "rm":
             judged |= judge_rm(rest, here, env)
-        for w in words[:k] + rest:
+        # `gsutil rm` and `gcloud storage rm` delete objects, not files: guard-bash's GCS rule
+        # judges those, so their bare `rm` subcommand is no file rm.
+        # Only the subcommand position counts: right after `storage` in gcloud, or after gsutil and
+        # its options. `gcloud compute ssh storage -- rm -rf ~` is a remote rm, still refused.
+        texts = [w.text for w in words]
+        gcs_rm = -1
+        if base(head.text) == "gsutil":
+            j = k + 1
+            while j < len(texts) and texts[j].startswith("-"):
+                j += 1
+            gcs_rm = j
+        elif base(head.text) == "gcloud" and "storage" in texts:
+            j = texts.index("storage") + 1
+            if all(t in ("alpha", "beta") or t.startswith("-") for t in texts[k + 1:j - 1]):
+                gcs_rm = j
+        for idx, w in enumerate(words):
+            if idx == k:
+                continue
+            if idx == gcs_rm and w.text == "rm":
+                continue
             if base(w.text) == "rm" or RM_TEXT.search(w.text):
                 raise Refuse("rm outside command position (xargs, git rm, a code string or quoted text)")
         if any(w.text in ("cd", "pushd", "popd") for w in words):
