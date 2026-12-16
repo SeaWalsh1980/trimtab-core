@@ -332,7 +332,7 @@ note_assignment() {
 TK=()
 judge() {
   local -a tk=( "${TK[@]}" ); local i=0 j w a dir n v
-  local wrapped=0 wrap_cd=0 xa=0 env_dir=0 env_cfg="" cont="${1:-0}"
+  local wrapped=0 wrap_cd=0 xa=0 env_dir=0 env_cfg="" cont="${1:-0}" cdyn=0
   n=${#tk[@]}
   last_cd=0
 
@@ -440,9 +440,11 @@ judge() {
     a=${tk[i]}
     case "$a" in
       -C)
+        built_from_subst "${tk[i+1]:-}" && cdyn=1
         if [[ -n "$dir" ]]; then dir=$(resolve_dir "$dir" "${tk[i+1]:-}") || dir=""; fi
         (( i+=2 )); continue ;;
       -C?*)
+        built_from_subst "${a#-C}" && cdyn=1
         if [[ -n "$dir" ]]; then dir=$(resolve_dir "$dir" "${a#-C}") || dir=""; fi ;;
       --git-dir|--work-tree)
         dir=""; (( i+=2 )); continue ;;
@@ -479,6 +481,7 @@ judge() {
   [[ "$v" == push ]] || return 0
   (( i++ ))
   (( cont )) && block_push "git push with a command substitution in its operands (fail closed)"
+  (( cdyn )) && block_push "git push with a -C directory built by a command substitution (fail closed)"
   (( xa ))   && block_push "git push under xargs (its operands arrive at run time; fail closed)"
   [[ -n "$env_cfg" ]] \
     && block_push "git push with $env_cfg set (configuration in the environment can redirect a push)"
@@ -520,7 +523,13 @@ judge() {
           v=${v:1}
         done ;;
       *)
-        if (( seen_remote )); then refs+=( "$a" ); else seen_remote=1; fi ;;
+        if (( seen_remote )); then
+          refs+=( "$a" )
+        else
+          seen_remote=1
+          built_from_subst "$a" \
+            && block_push "git push to a repository built by a command substitution ($a; fail closed)"
+        fi ;;
     esac
     (( i++ ))
   done
@@ -709,6 +718,58 @@ quote_pass() {
   done
 }
 
+# A word built by a command substitution: `$(…)` or backticks, or the
+# placeholder subst_split leaves where one stood.
+built_from_subst() {
+  [[ "$1" == *'$('* || "$1" == *'`'* || "$1" == *'$SUBST'* ]]
+}
+
+# subst_split <command>: OUTER is the command with each top-level `$(…)` and
+# `…` replaced by the word $SUBST, and INNER holds their bodies. The split
+# respects quotes: single quotes are literal, a substitution inside double
+# quotes still runs. Returns 1 when a substitution is not closed. Both the
+# naive and the quote-aware pass split a word at `(` and at a backtick, so
+# `git -C $(pwd)/. push origin main` reached neither as one command; this
+# pass judges it whole (B2).
+subst_split() {
+  local s=$1 out="" c d j depth isq idq sq=0 dq=0 k=0 n=${#1}
+  INNER=()
+  while (( k < n )); do
+    c=${s:k:1}
+    if (( sq )); then out+=$c; [[ "$c" == "'" ]] && sq=0; (( k++ )); continue; fi
+    if [[ "$c" == '\' ]]; then out+=${s:k:2}; (( k+=2 )); continue; fi
+    if [[ "$c" == "'" ]] && (( ! dq )); then sq=1; out+=$c; (( k++ )); continue; fi
+    if [[ "$c" == '"' ]]; then dq=$(( 1 - dq )); out+=$c; (( k++ )); continue; fi
+    if [[ "${s:k:2}" == '$(' ]]; then
+      depth=1; j=$(( k + 2 )); isq=0; idq=0
+      while (( j < n && depth > 0 )); do
+        d=${s:j:1}
+        if (( isq )); then [[ "$d" == "'" ]] && isq=0
+        elif [[ "$d" == '\' ]]; then (( j++ ))
+        elif [[ "$d" == "'" ]] && (( ! idq )); then isq=1
+        elif [[ "$d" == '"' ]]; then idq=$(( 1 - idq ))
+        elif (( ! idq )) && [[ "$d" == '(' ]]; then (( depth++ ))
+        elif (( ! idq )) && [[ "$d" == ')' ]]; then (( depth-- ))
+        fi
+        (( j++ ))
+      done
+      (( depth == 0 )) || return 1
+      INNER+=( "${s:k+2:j-k-3}" ); out+='$SUBST'; k=$j; continue
+    fi
+    if [[ "$c" == '`' ]]; then
+      j=$(( k + 1 ))
+      while (( j < n )) && [[ "${s:j:1}" != '`' ]]; do
+        [[ "${s:j:1}" == '\' ]] && (( j++ ))
+        (( j++ ))
+      done
+      (( j < n )) || return 1
+      INNER+=( "${s:k+1:j-k-1}" ); out+='$SUBST'; k=$(( j + 1 )); continue
+    fi
+    out+=$c; (( k++ ))
+  done
+  OUTER=$out
+}
+
 # What makes a command worth judging, once quotes are removed: it names push,
 # or it runs git with a subcommand the shell builds (an expansion in the first
 # word after git's options and their values), which could be push
@@ -738,6 +799,19 @@ scan_command() {
   QT=( "${qt[@]}" )
   quote_pass
   vcwd=$start; sub=$s0; last_cd=$l0
+  # A third pass, only adding refusals: each substitution is judged as a
+  # command of its own, and the command around it with the substitution as
+  # one word.
+  if [[ "$1" == *'$('* || "$1" == *'`'* ]]; then
+    local outer x
+    local -a inner=()
+    subst_split "$1" \
+      || block_push "git push beside a command substitution the guard cannot parse (fail closed)"
+    outer=$OUTER; inner=( ${INNER[@]+"${INNER[@]}"} )
+    scan_command "$outer" 0
+    for x in ${inner[@]+"${inner[@]}"}; do scan_command "$x" 0; done
+    vcwd=$start; sub=$s0; last_cd=$l0
+  fi
 }
 
 # A backslash-newline continues the line, as the shell would join it. The

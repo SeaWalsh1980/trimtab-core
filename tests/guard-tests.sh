@@ -254,6 +254,21 @@ pb 2 "$GP/onfeat" 'git push --prune origin'
 # The inline prefix the model can type itself no longer lifts a push rule.
 pb 2 "$GP/onfeat" 'ALLOW_DESTRUCTIVE=1 git push --force origin feat'
 pb 2 "$GP/onfeat" 'ALLOW_DESTRUCTIVE=1 git push origin main'
+# A command substitution used to split the command at `(` or a backtick in
+# both passes, so the push after it was never judged (B2). It is judged whole
+# now, with the substitution as one word, and each substitution on its own.
+pb 2 "$GP/onfeat" 'git -C $(pwd)/. push origin main'
+pb 2 "$GP/onfeat" 'git -C `pwd`/. push origin main'
+pb 2 "$GP/onfeat" 'git -C $(pwd) push origin feat'
+pb 2 "$GP/onfeat" 'git -C "$(pwd)" push origin feat'
+pb 2 "$GP/onfeat" 'git push $(echo origin) feat'
+pb 2 "$GP/onfeat" 'git push origin $(echo main)'
+pb 2 "$GP/onfeat" 'git -C "$(pwd" push origin feat'
+pb 2 "$GP/onfeat" 'echo "$(git -C $(pwd)/. push origin main)"'
+pb 0 "$GP/onfeat" 'git commit -m "$(cat msg)" && git push origin feat'
+pb 0 "$GP/onfeat" 'X=$(date) && git push origin feat'
+pb 0 "$GP/onfeat" 'git log $(git merge-base HEAD main)..HEAD'
+pb 0 "$GP/onfeat" 'git push origin feat'
 
 # Writing or deleting the default branch, by every destination spelling.
 pb 2 "$GP/onfeat" 'git push origin main'
