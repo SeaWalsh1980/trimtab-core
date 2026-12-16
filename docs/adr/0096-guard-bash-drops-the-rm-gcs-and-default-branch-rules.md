@@ -65,7 +65,10 @@ Keep the force-push rule, as one regex over the command (backslash-newlines
 joined): `git`, its global options and their values, `push`, then, before the
 next separator or line, `--force` or a prefix git accepts for it (`--for`,
 `--forc`), a short cluster with `f` before any `o`, a `+refspec`, or `--mirror`
-or a prefix of it. `--force-with-lease` and `--force-if-includes` pass. As
+or a prefix of it. The flag may be quoted whole (`"--force"`, `'-f'`), and a
+global option's value may be quoted and hold spaces (`-C "my dir"`): the
+shell strips those quotes before git reads the word. Both were bypasses the
+review of #229 found in the first draft. `--force-with-lease` and `--force-if-includes` pass. As
 before, the inline prefix does not lift it; only an exported
 `HOOK_ALLOW_DESTRUCTIVE` does.
 
@@ -100,9 +103,11 @@ there can drop the operator's or another session's commits silently.
   The server refuses each push to `main`; the GCP identity cannot delete.
 - `gcloud storage buckets delete` still blocks, under the gcloud delete rule.
 - The force rule reads text, not shell words, so it inherits the hook's known
-  limitation both ways: a quoted `"--force"` or a force flag behind a variable
-  (`git push $F`) passes, and a commit message that contains `git push -f x`
-  unquoted at its end blocks. Accepted: the server still refuses a force push
+  limitation both ways. A flag the shell builds passes: `git push $F`,
+  `git push $(echo -f)`, or a flag split across quotes (`-"f"`). The matrix
+  holds the first two as known-gap cases that pass. Refusing any `$` word
+  after `push` would also refuse `git push origin $BRANCH`. And a commit
+  message that contains `git push -f x` unquoted at its end blocks. Accepted: the server still refuses a force push
   to `main`, and the cost of a miss is a lost PR-branch commit.
 - guard-bash runs one jq or python3 process per call again, with no second
   tokeniser run, and is about 220 lines.

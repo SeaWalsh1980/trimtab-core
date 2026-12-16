@@ -108,6 +108,10 @@ EOF
 # One regex over the whole command, backslash-newlines joined: `git`, its
 # global options and their values, `push`, then the flag before the next
 # separator or line, so a later command's -f is not read as the push's.
+# A global option's value may be quoted and hold spaces (`-C "my dir"`), and
+# the flag itself may be quoted whole (`"--force"`, `'-f'`): the shell strips
+# those quotes before git reads the word (review of #229). A flag the shell
+# builds (`$F`, `$(echo -f)`) is not seen: ADR 0096 records the gap.
 block_push() {
   cat >&2 <<EOF
 BLOCKED by guard-bash: $1
@@ -122,7 +126,12 @@ EOF
   exit 2
 }
 pcmd=${cmd//$'\\\n'/ }
-FORCE_PUSH='(^|[^[:alnum:]_.-])git([[:space:]]+-[^[:space:];&|]*([[:space:]]+[^-[:space:];&|][^[:space:];&|]*)?)*[[:space:]]+push([[:space:]][^;&|'$'\n'']*)?[[:space:]](--forc?e?|--mirr?o?r?|-[a-np-zA-Z]*f[a-zA-Z]*|\+[^[:space:];&|]+)([[:space:];&|]|$)'
+FP_SQ="'[^']*'"
+FP_DQ='"[^"]*"'
+FP_VAL="($FP_DQ|$FP_SQ|[^-[:space:];&|\"'][^[:space:];&|]*)"
+FP_OPT="-[^[:space:];&|\"'=]*(=($FP_DQ|$FP_SQ|[^[:space:];&|]*))?"
+FP_FLAG="--forc?e?|--mirr?o?r?|-[a-np-zA-Z]*f[a-zA-Z]*|\\+[^[:space:];&|\"']+"
+FORCE_PUSH="(^|[^[:alnum:]_.-])git([[:space:]]+$FP_OPT([[:space:]]+$FP_VAL)?)*[[:space:]]+push([[:space:]][^;&|"$'\n'"]*)?[[:space:]]($FP_FLAG|\"($FP_FLAG)\"|'($FP_FLAG)')([[:space:];&|]|$)"
 [[ "$pcmd" =~ $FORCE_PUSH ]] \
   && block_push "git push that forces without a lease (use --force-with-lease on a pull-request branch)"
 

@@ -288,6 +288,19 @@ pb 2 "bash -c 'git push --force origin feat'"
 pb 2 $'git push \\\n  --force origin feat'
 # The inline prefix the model can type itself does not lift it.
 pb 2 'ALLOW_DESTRUCTIVE=1 git push --force origin feat'
+# A flag quoted whole, and a quoted global-option value holding a space: the
+# shell strips the quotes before git reads them (review of #229).
+pb 2 'git push "--force" origin feat'
+pb 2 "git push '-f' origin feat"
+pb 2 'git push origin "+feat"'
+pb 2 'git -C "my dir" push -f origin feat'
+pb 2 'git -C "$REPO" push -f origin feat'
+pb 2 "git -C 'a b' -c x=y push --force origin feat"
+pb 2 'git --git-dir="a b/.git" push -f origin feat'
+# Known gap (ADR 0096): a flag the shell builds is not seen. These pass; a
+# fix that catches them flips these cases.
+pb 0 'git push $(echo -f) origin feat'
+pb 0 'git push origin feat $FORCE'
 
 # Pushes that do not force, and text that only mentions a force push.
 pb 0 'git push'
@@ -307,6 +320,11 @@ pb 0 'git push origin feat 2>&1 | tail -5'
 pb 0 'git push origin feat && rm -f /tmp/x'
 pb 0 $'git push origin feat\nsed -f script.sed notes.txt'
 pb 0 'git commit -m "docs: never git push --force"'
+pb 0 "git commit -m \"never git push '-f'\""
+pb 0 'git push "--force-with-lease" origin feat'
+pb 0 'git push origin "$BRANCH"'
+pb 0 'git -C "my dir" push origin feat'
+pb 0 'git push -o "a b" origin feat'
 pb 0 'git log --grep=force'
 pb 0 'git -C "$(pwd)" push origin feat'
 # A long command that only mentions a push stays well inside the timeout.
