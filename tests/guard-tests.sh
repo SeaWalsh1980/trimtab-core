@@ -548,8 +548,72 @@ t guard-bash.sh 2 "rm -rf after ;"               "$(j Bash '{"command":"x; rm -r
 t guard-bash.sh 2 "rm -rf after a pipe"          "$(j Bash '{"command":"cat f | xargs rm -rf"}')"
 t guard-bash.sh 2 "rm -rf inside a subshell"     "$(j Bash '{"command":"(rm -rf /opt)"}')"
 t guard-bash.sh 2 "rm -r with no -f"             "$(j Bash '{"command":"rm -r /srv/state"}')"
-t guard-bash.sh 0 "rm -rf inside ./build"        "$(j Bash '{"command":"rm -rf ./build"}')"
+# Flipped by ADR 0093: ./build is judged by what it is, not by its name. Here
+# it is not git-ignored, so it is refused; an ignored build/ passes below.
+t guard-bash.sh 2 "rm -rf ./build, not git-ignored" "$(j Bash '{"command":"rm -rf ./build"}')"
 t guard-bash.sh 2 "mkfs as a command"            "$(j Bash '{"command":"mkfs.ext4 /dev/sdb1"}')"
+
+# --- recursive rm targets (ADR 0093) ------------------------------------
+# Each target is judged: strictly under /tmp, /var/tmp or $TMPDIR, or
+# git-ignored with nothing tracked under it. Anything else refuses, as does a
+# variable it cannot resolve.
+rmc() { # rmc <expected-exit> <command> <label> [cwd]
+  t guard-bash.sh "$1" "rm: $3" \
+    "$(j Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")")" "${4:-.}"
+}
+# Bypasses a substring test let through:
+rmc 2 "rm -rf ~/Documents /tmp/x"            "a /tmp target beside a home target"
+rmc 2 "rm -rf / # /tmp/"                     "a /tmp/ comment after /"
+rmc 2 "rm -rf /home/x/tmp/a"                 "tmp in the middle of a path"
+rmc 2 "rm -rf /tmp/../home/x"                "dotdot out of /tmp"
+rmc 2 "rm -rf /tmp"                          "/tmp itself"
+rmc 2 'rm -rf "$FOO/x"'                      "an unresolvable variable"
+rmc 2 'rm -rf $(pwd)/x'                      "a command substitution"
+rmc 2 'rm -rf `pwd`/x'                       "backticks"
+rmc 2 "cat f | xargs rm -rf"                 "xargs rm"
+rmc 2 "bash -c 'rm -rf /home/x'"             "rm in a code string"
+rmc 2 "rm -rf /tmp/{a,b} /home/x"            "brace expansion"
+rmc 2 "rm -rf --unknown /tmp/x"              "an unknown rm flag"
+TMPDIR="$CPTMP/rm-tmpdir" rmc 2 'TMPDIR=/; rm -rf $TMPDIR/x' "\$TMPDIR reassigned before the rm"
+rmc 2 'cd / && rm -rf $PWD/x'               "\$PWD is not resolved"
+rmc 2 $'cd /tmp\nrm -rf /home/x'             "a second line"
+ln -s / "$CPTMP/rm-root-link"
+rmc 2 "rm -rf $CPTMP/rm-root-link/"          "a /tmp link to / with a trailing slash"
+rmc 0 "rm -rf $CPTMP/rm-root-link"           "a /tmp link without the slash removes the link"
+# False positives that now pass:
+rmc 0 "rm -rf /tmp/a /var/tmp/b"             "two scratch targets"
+TMPDIR="$CPTMP/rm-tmpdir" rmc 0 'rm -rf "$TMPDIR/x"' "a quoted \$TMPDIR target"
+TMPDIR="$CPTMP/rm-tmpdir" rmc 0 'rm -rf ${TMPDIR}/x' "a braced \$TMPDIR target"
+TMPDIR="" rmc 2 'rm -rf "$TMPDIR/x"'         "an empty \$TMPDIR refuses"
+rmc 0 "cd /tmp && rm -rf x"                  "a relative target after cd /tmp"
+rmc 0 "rm config.txt"                        "a plain rm is not judged"
+# Git-ignored targets need a repository outside every scratch root.
+RMFX=$(mktemp -d "$HOOKS/../.claude/rm-fixture.XXXXXX" 2>/dev/null) || RMFX=""
+case "$RMFX" in
+  ''|/tmp/*|/var/tmp/*|"${TMPDIR:-/tmp}"/*)
+    printf 'SKIP  guard-bash.sh          rm: git-ignored cases (no checkout outside scratch)\n' ;;
+  *)
+    RMR="$RMFX/repo"
+    mkdir -p "$RMR/build/x" "$RMR/dist" "$RMR/src" "$RMR/out/.claude/worktrees/w" "$RMR/node_modules/a/b"
+    : > "$RMR/out/.claude/worktrees/w/.git"
+    printf 'build/\ndist/\nout/\nnode_modules/\n*.log\n' > "$RMR/.gitignore"
+    echo kept > "$RMR/dist/kept"; : > "$RMR/src/a.py"
+    git -C "$RMR" init -q && git -C "$RMR" add -f .gitignore dist/kept src/a.py
+    rmc 0 "rm -rf build"                         "a git-ignored directory"             "$RMR"
+    rmc 0 "rm -rf ./build/ node_modules"         "two git-ignored directories"         "$RMR"
+    rmc 0 "rm -rf build/*"                       "a glob inside an ignored directory"  "$RMR"
+    rmc 0 "rm -f debug.log"                      "an ignored file pattern"             "$RMR"
+    rmc 0 "cd src && rm -rf ../build"            "an ignored target after cd"          "$RMR"
+    rmc 2 "rm -rf src"                           "a tracked, unignored directory"      "$RMR"
+    rmc 2 "rm -rf dist"                          "an ignored directory with a tracked file" "$RMR"
+    rmc 2 "rm -rf out"                           "an ignored directory holding a worktree" "$RMR"
+    rmc 2 "rm -rf ."                             "the repository root"                 "$RMR"
+    rmc 2 "rm -rf .git"                          "the repository's .git"               "$RMR"
+    rmc 2 "rm -rf build src"                     "an ignored target beside a tracked one" "$RMR"
+    rmc 2 "rm -rf build \$HOME"                  "an ignored target beside \$HOME"     "$RMR"
+    ;;
+esac
+[[ -n "$RMFX" ]] && rm -rf "$RMFX"
 
 # `docker rm -f` blocked, but reported itself as a recursive rm. It must keep
 # blocking, and name a container removal.

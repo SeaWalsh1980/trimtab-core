@@ -41,8 +41,10 @@ payload=$(cat)
 # both land here. Everything after the parse is a bash builtin, except that
 # the push rules' tokeniser runs python3 (or jq) again for a command the parse
 # did not tokenise: a `bash -c` code string, a jq-parsed command over
-# TOK_JQ_MAX, or a push spelled only across quotes. jq/python3 and cat are
-# still this guard's whole external surface.
+# TOK_JQ_MAX, or a push spelled only across quotes. A recursive or forced rm
+# runs python3 (trimtab.rmtargets, which runs git to read ignore status) and
+# refuses without it (ADR 0093). Beyond those, jq/python3 and cat are this
+# guard's whole external surface.
 if [[ -z "$payload" ]]; then
   echo "guard-bash: empty hook payload. Blocking (fail closed)." >&2
   exit 2
@@ -766,10 +768,13 @@ BACKSTOP='git[[:space:]]+((-C|-c)[[:space:]]*[^[:space:]]+[[:space:]]+)*push([[:
 # fixes"` were all blocked as a recursive delete. Same class for mkfs/dropdb.
 CMD_START='(^|[[:space:];&|(])'
 RM_CMD="${CMD_START}rm[[:space:]]+"
+# A quote or backtick before rm starts a code string (`bash -c 'rm -rf ~'`),
+# which CMD_START alone missed; the judge refuses rm in a code string (ADR 0093).
+RM_ANY="(^|[[:space:];&|(\"'\`])rm[[:space:]]+"
 
 # Recursive force-delete outside obviously-scratch paths
-if [[ "$cmd" =~ ${RM_CMD}(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+)*-?[a-zA-Z]*[fF] ]] ||
-   [[ "$cmd" =~ ${RM_CMD}-[a-zA-Z]*[rR] ]]; then
+if [[ "$cmd" =~ ${RM_ANY}(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+)*-?[a-zA-Z]*[fF] ]] ||
+   [[ "$cmd" =~ ${RM_ANY}-[a-zA-Z]*[rR] ]]; then
   # Same catch, accurate reason: `docker rm -f` is a container removal, not a
   # recursive unlink. Narrowed to what the rm rule already caught -- a
   # top-level docker rule would also take `docker volume rm`, and widening the
@@ -777,8 +782,23 @@ if [[ "$cmd" =~ ${RM_CMD}(-[a-zA-Z]*[rR][a-zA-Z]*[[:space:]]+)*-?[a-zA-Z]*[fF] ]
   if [[ "$cmd" =~ ${CMD_START}(docker|podman)([[:space:]]+[a-z]+)*[[:space:]]+rm([[:space:]]|$) ]]; then
     block "docker/podman container removal"
   fi
-  if ! [[ "$cmd" =~ (/tmp/|/var/tmp/|\./(build|dist|node_modules|__pycache__|\.venv|target)) ]]; then
-    block "recursive rm outside a scratch path"
+  # The targets are judged one by one (ADR 0093): each must be strictly under
+  # /tmp, /var/tmp or $TMPDIR, or git-ignored with nothing tracked under it.
+  # A substring test passed `rm -rf ~/Documents /tmp/x` and `rm -rf / # /tmp/`,
+  # and refused `rm -rf build` and `rm -rf "$TMPDIR/x"`. Any fault refuses.
+  rm_here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")" 2>/dev/null) || rm_here=""
+  [[ -n "$rm_here" && -r "$rm_here/run_module.py" ]] \
+    || block "recursive rm: hooks/run_module.py is missing, so the targets cannot be judged (fail closed)"
+  command -v python3 >/dev/null 2>&1 \
+    || block "recursive rm: python3 is not available, so the targets cannot be judged (fail closed)"
+  rm_bound=()
+  command -v timeout >/dev/null 2>&1 && rm_bound=(timeout -k 1 8)
+  # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
+  rm_why=$(${rm_bound[@]+"${rm_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
+             "$rm_here/run_module.py" "$rm_here/.." trimtab.rmtargets <<<"$payload" 2>/dev/null)
+  rm_rc=$?
+  if (( rm_rc != 0 )); then
+    block "recursive rm outside a scratch path: ${rm_why:-the targets could not be judged (exit $rm_rc; fail closed)}"
   fi
 fi
 
