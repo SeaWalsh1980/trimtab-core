@@ -391,6 +391,43 @@ jobs:
           XDG_DATA_HOME: ${{ steps.fixture.outputs.data_home }}
         run: env -u CLAUDE_CONFIG_DIR ./tests/bootstrap-env-tests.sh
 
+      # --- opt lock. scripts/opt/ makes the install root's and the config
+      # directory's ownership root's and sets the sticky bit; this is the only
+      # test of that logic. It runs the scripts in a private user namespace
+      # where the kernel itself checks ownership, so it needs a subordinate id
+      # range for the runner user, newuidmap, and unprivileged user namespaces,
+      # which AppArmor restricts on Ubuntu 24.04. OPT_TEST_REQUIRE=1 makes a
+      # missing piece fail the step rather than print SKIP.
+      #
+      # The scripts run with PATH=/usr/local/bin:/usr/bin:/bin, so the real base
+      # installer runs on the system python3, not the toolcache one above, and
+      # that needs PyYAML too (without it the test falls back to a stand-in,
+      # which OPT_TEST_REQUIRE=1 refuses). Pinned by hash, as above; the hashes
+      # are the 3.12 wheels (the runner's system python) for manylinux x86_64
+      # and aarch64. ---
+      - name: "opt lock: root ownership and sticky bit, in a user namespace"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          me=$(id -un)
+          if ! grep -q "^$me:" /etc/subuid; then sudo usermod --add-subuids 100000-165535 "$me"; fi
+          if ! grep -q "^$me:" /etc/subgid; then sudo usermod --add-subgids 100000-165535 "$me"; fi
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          command -v newuidmap >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq uidmap; }
+          req="$RUNNER_TEMP/opt-requirements.txt"
+          cat > "$req" <<'EOF'
+          pyyaml==6.0.3 \
+              --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc \
+              --hash=sha256:9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28
+          EOF
+          sudo /usr/bin/python3 -I -m pip install --require-hashes --only-binary=:all: \
+            --break-system-packages --root-user-action=ignore -r "$req"
+          /usr/bin/python3 --version
+          unshare --version
+          OPT_TEST_REQUIRE=1 ./tests/opt-lock-tests.sh
+
       # --- last: remove jq, then the python3 fallback runs. A fresh machine
       # won't have jq; every guard must fall back to python3 and still fail
       # closed. On a pull request that leaves the matrix file unchanged the base

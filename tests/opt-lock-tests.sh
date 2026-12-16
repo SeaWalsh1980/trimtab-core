@@ -22,17 +22,29 @@
 #
 # Needs unshare with --map-auto (util-linux 2.38+), newuidmap and a
 # /etc/subuid range for the caller. Without them it prints SKIP and exits 0.
+# Without PyYAML it runs against a stand-in for the base installer (NOTE below).
+#
+# OPT_TEST_REQUIRE=1 (CI sets it) turns both into failures: a missing user
+# namespace fails instead of printing SKIP, and a missing PyYAML fails instead
+# of falling back to the stand-in, so the run cannot pass without testing.
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+require=${OPT_TEST_REQUIRE:-0}
 
 if [[ "${1:-}" != --inner ]]; then
-  if ! unshare --map-auto --map-root-user --mount true 2>/dev/null; then
+  if ! err=$(unshare --map-auto --map-root-user --mount true 2>&1); then
+    if [[ "$require" == 1 ]]; then
+      echo "FAIL  opt-lock tests: no user namespace with subordinate ids here, and OPT_TEST_REQUIRE=1"
+      echo "      unshare said: $err"
+      exit 1
+    fi
     echo "SKIP  opt-lock tests: no user namespace with subordinate ids here"
     exit 0
   fi
   real_home=$HOME
   exec unshare --map-auto --map-root-user --mount \
     env OPT_TEST_REAL_HOME="$real_home" OPT_TEST_INSTANCE="${OPT_TEST_INSTANCE:-}" \
+        OPT_TEST_REQUIRE="$require" \
     "$repo/tests/opt-lock-tests.sh" --inner
 fi
 
@@ -97,9 +109,14 @@ else
   work=$SBX/build
   mkdir -p "$work" "$SBX/base"
   tar -C "$repo" --exclude=.git -cf - . | tar -C "$SBX/base" -xf -
-  if python3 -I -c 'import yaml' 2>/dev/null; then
-    inst=$(python3 -I "$repo/tests/trimtab/instance_fixture.py" "$work")
+  # The scripts run with the PATH in `common` below, so ask its python3.
+  syspy=$(PATH=/usr/local/bin:/usr/bin:/bin command -v python3 || true)
+  if [[ -n "$syspy" ]] && "$syspy" -I -c 'import yaml' 2>/dev/null; then
+    inst=$("$syspy" -I "$repo/tests/trimtab/instance_fixture.py" "$work")
     echo "using the fixture instance and the real base bootstrap.sh"
+  elif [[ "$OPT_TEST_REQUIRE" == 1 ]]; then
+    echo "FAIL  opt-lock tests: no PyYAML for ${syspy:-python3} (the scripts' PATH), and OPT_TEST_REQUIRE=1"
+    exit 1
   else
     echo "NOTE  no PyYAML here: the base bootstrap.sh is replaced by a stand-in that makes the same links"
     inst=$work/instance
