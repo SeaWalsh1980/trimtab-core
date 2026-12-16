@@ -402,9 +402,10 @@ jobs:
       # The scripts run with PATH=/usr/local/bin:/usr/bin:/bin, so the real base
       # installer runs on the system python3, not the toolcache one above, and
       # that needs PyYAML too (without it the test falls back to a stand-in,
-      # which OPT_TEST_REQUIRE=1 refuses). Pinned by hash, as above; the hashes
-      # are the 3.12 wheels (the runner's system python) for manylinux x86_64
-      # and aarch64. ---
+      # which OPT_TEST_REQUIRE=1 refuses). The image ships it as Ubuntu's
+      # python3-yaml; apt installs it if a later image drops it. Not pip by hash
+      # as above: pip finds the apt copy, reports it already satisfied and
+      # checks no hash, and the PyYAML pin stays in one place (the pin tests). ---
       - name: "opt lock: root ownership and sticky bit, in a user namespace"
         if: ${{ !cancelled() }}
         run: |
@@ -416,16 +417,11 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           command -v newuidmap >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq uidmap; }
-          req="$RUNNER_TEMP/opt-requirements.txt"
-          cat > "$req" <<'EOF'
-          pyyaml==6.0.3 \
-              --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc \
-              --hash=sha256:9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28
-          EOF
-          sudo /usr/bin/python3 -I -m pip install --require-hashes --only-binary=:all: \
-            --break-system-packages --root-user-action=ignore -r "$req"
-          /usr/bin/python3 --version
+          /usr/bin/python3 -I -c 'import yaml' 2>/dev/null \
+            || { sudo apt-get update -qq; sudo apt-get install -y -qq python3-yaml; }
+          /usr/bin/python3 -I -c 'import sys, yaml; print(sys.version.split()[0], "PyYAML", yaml.__version__)'
           unshare --version
+          ln --version | head -1
           OPT_TEST_REQUIRE=1 ./tests/opt-lock-tests.sh
 
       # --- last: remove jq, then the python3 fallback runs. A fresh machine
