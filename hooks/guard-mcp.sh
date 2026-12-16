@@ -77,6 +77,9 @@
 #                                                      ask otherwise
 #   a full name on the PR-workflow exact-name list
 #   (PR_WORKFLOW_ALLOW below, ADR 0034)             -> pass
+#   a <tool> part on the exact-name list of reads
+#   that ask, on any server (READ_NAMED_ASK below,
+#   ADR 0013 amendment 2026-12-16)                  -> ask
 #   a <tool> part on the exact-name read list, on any
 #   server (TOOL_READ_ALLOW below, ADR 0013)        -> pass
 #   <tool> starting gtm_                           -> ask: its verb is in an
@@ -87,6 +90,8 @@
 #   then _ or -)                                    -> pass, unless
 #   <tool> contains key, token, secret, password or credential, in any
 #   case                                            -> ask
+#   <tool> contains link or download, in any case
+#   (a URL that opens data to whoever holds it)     -> ask
 #   anything else                                   -> ask
 #
 # Fails CLOSED by asking: an empty or unparseable payload, a missing parser
@@ -514,6 +519,22 @@ if [[ "$rest" != *__* || -z "$server" || -z "$tool" || "$tool" == *__* ]]; then
   ask "$name does not split into one server and one tool, so it cannot be classified. Approve it only if you intended it."
 fi
 
+# Tools whose name reads but whose answer is not a plain read ask, by exact
+# <tool> part, on any server (ADR 0013, amendment 2026-12-16). Checked before
+# every read pass below, so listing a name on TOOL_READ_ALLOW as well cannot
+# make it pass. read_network_requests returns request and response bodies
+# from a browser the operator may be signed in to, so it can return a session
+# token that no name check sees. Never a pattern: browser_network_requests and
+# the other browser tools already ask.
+READ_NAMED_ASK=(
+  read_network_requests
+)
+for listed in "${READ_NAMED_ASK[@]}"; do
+  # Quoted right-hand side: a literal string comparison, never a pattern.
+  [[ "$tool" == "$listed" ]] \
+    && ask "$name reads by name but can return a browser's request bodies, session tokens included, so it asks (ADR 0013). Approve it only if you intended this call."
+done
+
 # Read-only tools that no read verb starts (mostly verb last) pass by exact
 # <tool> part, on any server, since a server's name is set per deployment
 # (ADR 0013, amendments 2026-10-16, 2026-11-30 and 2026-12-02; ADR 0091). Never a suffix
@@ -553,6 +574,14 @@ case "$verb" in
     case "$tool" in
       *[Kk][Ee][Yy]*|*[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]*|*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]*)
         ask "$name reads by name but may return secret material, so it asks (ADR 0013). Approve it only if you intended this call." ;;
+    esac
+    # A read whose tool part names a link or a download returns a URL that
+    # opens the data to whoever holds it (a share link, a bulk export), and a
+    # connector may make one when none exists. Matched anywhere in <tool>, in
+    # any case, as the secret words are (ADR 0013, amendment 2026-12-16).
+    case "$tool" in
+      *[Ll][Ii][Nn][Kk]*|*[Dd][Oo][Ww][Nn][Ll][Oo][Aa][Dd]*)
+        ask "$name reads by name but returns or may create a link that opens data to whoever holds it, so it asks (ADR 0013). Approve it only if you intended this call." ;;
     esac
     exit 0 ;;
 esac

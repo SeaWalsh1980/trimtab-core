@@ -2087,6 +2087,49 @@ tm ask  "a secret word in another case"       "$(j mcp__srv__Get_API_Token '{}')
 tm ask  "a secret word inside a longer word"  "$(j mcp__srv__get_keyword_report '{}')"
 tm pass "a secret word in the server part"    "$(j mcp__keystore__get_item '{}')"
 
+# A read by name whose tool part names a link or a download asks: it returns,
+# or may create, a URL that opens data to whoever holds it (ADR 0013,
+# amendment 2026-12-16). The real names, under both server ids the Zoho and
+# Klaviyo connectors were seen with, then the pattern's edges.
+for srv in 66d8102c-1282-45f8-b06b-f3408c77200c 2bd9221b-3381-475b-bed7-6f6ea04b236d; do
+  tm ask "WorkDrive share links ($srv)"       "$(j "mcp__${srv}__ZohoWorkdrive_Get_Shared_Links" '{"resource_id":"x"}')" "" . "link"
+  tm ask "WorkDrive team links ($srv)"        "$(j "mcp__${srv}__ZohoWorkdrive_Get_Team_Folder_Links" '{}')" "" . "link"
+  tm pass "WorkDrive file list ($srv)"        "$(j "mcp__${srv}__ZohoWorkdrive_Get_File_List" '{}')"
+  tm pass "WorkDrive file summary ($srv)"     "$(j "mcp__${srv}__ZohoWorkdrive_Get_File_Summary" '{}')"
+  tm pass "WorkDrive shared users ($srv)"     "$(j "mcp__${srv}__ZohoWorkdrive_Get_Shared_Users" '{}')"
+done
+KL=mcp__19554664-5302-40bb-8834-55b27ae8c4af
+tm ask  "Klaviyo profile export download"     "$(j "${KL}__get_download_for_profile_bulk_export_job" '{"id":"x"}')" "" . "link"
+tm ask  "Klaviyo event export download"       "$(j "${KL}__get_download_for_event_bulk_export_job" '{"id":"x"}')" "" . "link"
+tm pass "Klaviyo profile export job status"   "$(j "${KL}__get_profile_bulk_export_job" '{"id":"x"}')"
+tm pass "Klaviyo get_profiles"                "$(j "${KL}__get_profiles" '{}')"
+tm pass "Klaviyo get_lists"                   "$(j "${KL}__get_lists" '{}')"
+tm pass "Klaviyo query_metric_aggregates"     "$(j "${KL}__query_metric_aggregates" '{}')"
+tm ask  "Klaviyo ask_analytics_question"      "$(j "${KL}__ask_analytics_question" '{}')"
+tm ask  "Klaviyo render_email_template"       "$(j "${KL}__render_email_template" '{}')"
+tm ask  "a link word in another case"         "$(j mcp__srv__list_SHARE_LINKS '{}')" "" . "link"
+tm ask  "a download word in another case"     "$(j mcp__srv__Get_Download_Url '{}')" "" . "link"
+tm ask  "a link word inside a longer word"    "$(j mcp__srv__get_linked_items '{}')" "" . "link"
+tm pass "a link word in the server part"      "$(j mcp__linkstore__get_item '{}')"
+tm pass "a list is not a link"                "$(j mcp__srv__list_lists '{}')"
+
+# read_network_requests asks by exact tool part, on any server: it can return
+# a signed-in browser's request bodies (ADR 0013, amendment 2026-12-16).
+READ_ASK=( read_network_requests )
+for t in "${READ_ASK[@]}"; do
+  tm ask "browser request bodies: claude-in-chrome" "$(j "mcp__claude-in-chrome__$t" '{"tabId":1}')" "" . "session tokens"
+  tm ask "browser request bodies: Claude_Browser"   "$(j "mcp__Claude_Browser__$t" '{}')" "" . "session tokens"
+done
+tm ask  "read_network_requests is exact: on a third server" "$(j mcp__srv__read_network_requests '{}')" "" . "session tokens"
+tm pass "read_network_requests is exact: a suffix"  "$(j mcp__srv__read_network_requests_x '{}')"
+tm pass "other browser reads still pass: read_page" "$(j mcp__claude-in-chrome__read_page '{}')"
+tm pass "other browser reads still pass: get_page_text" "$(j mcp__claude-in-chrome__get_page_text '{}')"
+tm pass "other browser reads still pass: console"   "$(j mcp__Claude_Browser__read_console_messages '{}')"
+tm ask  "a browser action still asks: javascript_tool" "$(j mcp__claude-in-chrome__javascript_tool '{}')"
+tm ask  "a browser action still asks: navigate"     "$(j mcp__claude-in-chrome__navigate '{}')"
+tm ask  "Playwright evaluate still asks"            "$(j mcp__playwright__browser_evaluate '{}')"
+tm ask  "Playwright network log still asks"         "$(j mcp__playwright__browser_network_requests '{}')"
+
 # The desktop app's UI, read-only and PR-monitoring tools pass by exact full
 # name (ADR 0027).
 # Every other app tool falls through to the classification above, and the
@@ -2532,14 +2575,17 @@ for t in "${TOOL_READ_PASS[@]}"; do
   tm pass "verb-last read on another server: $t" "$(j "mcp__plugin_github_github__$t" '{}')"
 done
 pin_list TOOL_READ_ALLOW "${TOOL_READ_PASS[@]}"
+# READ_ASK is set in the link-word cases above (amendment 2026-12-16).
+pin_list READ_NAMED_ASK "${READ_ASK[@]}"
 read_guard=$(guard_list TOOL_READ_ALLOW)
 # The list passes before the secret-word check, so no listed name may carry
 # one of its words. Read from the shipped guard, so an addition is caught.
-read_secret=$(grep -iE 'key|token|secret|password|credential' <<<"$read_guard" || true)
+# Nor a link or download word (amendment 2026-12-16), which also asks there.
+read_secret=$(grep -iE 'key|token|secret|password|credential|link|download' <<<"$read_guard" || true)
 if [[ -n "$read_guard" && -z "$read_secret" ]]; then
-  printf 'PASS  %-14s %-4s  %s\n' guard-mcp.sh list "TOOL_READ_ALLOW names carry no secret word"
+  printf 'PASS  %-14s %-4s  %s\n' guard-mcp.sh list "TOOL_READ_ALLOW names carry no secret, link or download word"
 else
-  printf 'FAIL  %-14s %-4s  %s\n' guard-mcp.sh list "TOOL_READ_ALLOW lists a name with a secret word (or could not be read)"
+  printf 'FAIL  %-14s %-4s  %s\n' guard-mcp.sh list "TOOL_READ_ALLOW lists a name with a secret, link or download word (or could not be read)"
   printf '      %s\n' $read_secret
   fails=$((fails+1))
 fi

@@ -24,6 +24,9 @@ resolving a review thread are denied, on any server, before any pass. Amended by
 [ADR 0052](0052-guard-mcp-passes-draft-creates-and-comments-by-exact-name.md):
 a draft create, a comment, a reply and the ready toggle pass by exact full name
 and their arguments.
+Amended 2026-12-16 (proposed): a read by name asks when its tool part names a
+link or a download, and `read_network_requests` asks by exact tool name. See
+[Amendment (2026-12-16)](#amendment-2026-12-16-read-named-tools-that-return-a-link-or-a-browsers-request-bodies).
 
 ## Context
 
@@ -410,3 +413,93 @@ list's comment now says "no read verb starts" rather than "verb last".
 ### Measurements
 
 None. The behaviour is by name and is covered by `tests/guard-tests.sh`.
+
+## Amendment (2026-12-16): read-named tools that return a link or a browser's request bodies
+
+### Status
+
+Proposed (2026-12-16), under the operator's chat authorisation for "M1
+guard-mcp". Narrows the read pass; the rest of the Decision and the earlier
+amendments stand. Not in force until the operator merges it.
+
+### Context
+
+The machines hold no API keys, and the GitHub and GCP credentials belong to
+a read-only bot. The operator ranks MCP tools and prompt injection as the
+largest remaining risk. guard-mcp passes a tool whose name starts with a read
+verb, so the gap is a tool that reads by name but acts.
+
+An audit replayed 973 tool names in use on this machine through the guard
+(`docs/audits/2026-12-16-guard-mcp-read-named-tools.md`). Five tools pass by
+name although their answer is more than a read. Two of them are on two server
+ids, so seven names in all:
+
+- `ZohoWorkdrive_Get_Shared_Links` and `ZohoWorkdrive_Get_Team_Folder_Links`
+  return share links. A share link opens the file to whoever holds it, and
+  whether the connector creates one when none exists is not documented here.
+- Klaviyo's `get_download_for_profile_bulk_export_job` and
+  `get_download_for_event_bulk_export_job` return a download URL for a bulk
+  export of personal data.
+- `read_network_requests`, in Claude in Chrome and in the built-in browser,
+  returns a response body from a browser the operator may be signed in to.
+  Such a body can hold a session token that no name check sees.
+
+A link or a token in the context is one outward call from leaving the
+machine. Some outward tools pass this guard (`hearthbot__post_message`, ADR
+0089) or start work elsewhere (`start_session`, ADR 0084).
+
+### Decision
+
+- Inside the read-verb pass, after the secret-word check, a `<tool>` part
+  that contains `link` or `download`, in any case, asks. This works like the
+  secret words: a substring match on the tool part, never on the server part.
+- A new exact-name list, `READ_NAMED_ASK`, holds `read_network_requests`. It
+  asks on any server and is checked before `TOOL_READ_ALLOW`, so listing a
+  name there too cannot make it pass.
+- `TOOL_READ_ALLOW` must not hold a name with a link or download word,
+  because its pass skips the word checks. The tests refuse one, as they
+  already refuse a secret word.
+
+The read verbs and the namespace strip are unchanged.
+
+### Options considered
+
+- **Exact names only, for the four link tools.** Rejected. A renamed or new
+  link tool would pass. The words have no false positives among the 491
+  names that still pass, and a future false positive costs a prompt, never
+  a pass.
+- **A `share` word.** Rejected. It would make `ZohoWorkdrive_Get_Shared_Users`
+  ask, which only lists who has access. The link tools are already caught by
+  `link`.
+- **A `url` word.** Rejected. No name in use carries it, and as a substring
+  it would also match words such as "curl". Left for a real case.
+- **Make `get_page_text` and `read_page` ask.** Rejected. They take no URL;
+  the page is chosen by `navigate`, which asks. Every read can carry an
+  injection, and making reads ask undoes this ADR's Decision.
+- **Make `read_console_messages` ask.** Rejected. A page writes its own
+  console, and nothing it holds is the operator's credential by design.
+- **Deny instead of ask.** Rejected. A share link or an export is sometimes
+  what the operator wants, and an ask lets them say so per call.
+
+### Consequences
+
+- Seven names that passed now ask; every other name in use gets the same
+  answer as before (replay in the audit).
+- In auto mode the ask still prompts, and unattended it ends as a denial. An
+  unattended run that needs a share link or an export download stops there.
+- `ZohoWorkdrive_Get_File_Preview` still passes. Whether its answer is a
+  link that works without signing in is not known here (audit, open
+  questions).
+- `start_session` and `send_message` are not changed here. The audit finds
+  that `start_session` can be aimed at an SSH host, a folder, a saved
+  environment or the cloud under the operator's own GitHub connection. It
+  proposes an argument check as a separate change.
+
+### Measurements
+
+- Replay: 973 names, before 498 pass / 472 ask / 3 deny, after 491 / 479 / 3
+  (audit, Method).
+- `tests/guard-tests.sh` covers both directions: the seven real names ask,
+  `get_profiles`, `ZohoWorkdrive_Get_File_List` and the other plain reads
+  still pass, and the words' edges (case, inside a longer word, in the
+  server part) are tested.
