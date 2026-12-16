@@ -335,7 +335,7 @@ note_assignment() {
 TK=()
 judge() {
   local -a tk=( "${TK[@]}" ); local i=0 j w a dir n v
-  local wrapped=0 wrap_cd=0 xa=0 env_dir=0 env_cfg="" cont="${1:-0}"
+  local wrapped=0 wrap_cd=0 xa=0 env_dir=0 env_cfg="" cont="${1:-0}" cdyn=0
   n=${#tk[@]}
   last_cd=0
 
@@ -443,9 +443,11 @@ judge() {
     a=${tk[i]}
     case "$a" in
       -C)
+        built_from_subst "${tk[i+1]:-}" && cdyn=1
         if [[ -n "$dir" ]]; then dir=$(resolve_dir "$dir" "${tk[i+1]:-}") || dir=""; fi
         (( i+=2 )); continue ;;
       -C?*)
+        built_from_subst "${a#-C}" && cdyn=1
         if [[ -n "$dir" ]]; then dir=$(resolve_dir "$dir" "${a#-C}") || dir=""; fi ;;
       --git-dir|--work-tree)
         dir=""; (( i+=2 )); continue ;;
@@ -482,6 +484,7 @@ judge() {
   [[ "$v" == push ]] || return 0
   (( i++ ))
   (( cont )) && block_push "git push with a command substitution in its operands (fail closed)"
+  (( cdyn )) && block_push "git push with a -C directory built by a command substitution (fail closed)"
   (( xa ))   && block_push "git push under xargs (its operands arrive at run time; fail closed)"
   [[ -n "$env_cfg" ]] \
     && block_push "git push with $env_cfg set (configuration in the environment can redirect a push)"
@@ -523,7 +526,13 @@ judge() {
           v=${v:1}
         done ;;
       *)
-        if (( seen_remote )); then refs+=( "$a" ); else seen_remote=1; fi ;;
+        if (( seen_remote )); then
+          refs+=( "$a" )
+        else
+          seen_remote=1
+          built_from_subst "$a" \
+            && block_push "git push to a repository built by a command substitution ($a; fail closed)"
+        fi ;;
     esac
     (( i++ ))
   done
@@ -712,6 +721,188 @@ quote_pass() {
   done
 }
 
+# A word built by a command substitution: `$(…)` or backticks, or the
+# placeholder subst_split leaves where one stood.
+built_from_subst() {
+  [[ "$1" == *'$('* || "$1" == *'`'* || "$1" == *'$SUBST'* ]]
+}
+
+# subst_split <command>: OUTER is the command with each top-level `$(…)` and
+# `…` replaced by the word $SUBST, and INNER holds their bodies. The split
+# respects quotes: single quotes are literal, `$'…'` honours its backslash
+# escapes, and a substitution inside double quotes or an unquoted
+# here-document still runs. A here-document body inside a substitution is
+# skipped whole, so an apostrophe in a commit message is not read as a quote.
+# Returns 1 when a substitution is not closed. Both the naive and the
+# quote-aware pass split a word at `(` and at a backtick, so
+# `git -C $(pwd)/. push origin main` reached neither as one command; this
+# pass judges it whole (B2).
+# The walk jumps from one special character to the next on a shrinking copy,
+# in the C locale: indexing one character at a time copied the whole string
+# per step, and a long PR body then ran past the hook's timeout.
+subst_split() {
+  local LC_ALL=C
+  INNER=(); SS_OUT=""
+  ss_top "$1" n || return 1
+  OUTER=$SS_OUT
+}
+
+# ss_top <text> <state>: walks <text>, appending to SS_OUT and INNER. State
+# n is plain shell text; h is an unquoted here-document body, where quotes
+# are literal but substitutions run. Also s (single quotes), d (double
+# quotes) and a (`$'…'`) while walking.
+ss_top() {
+  local r=$1 q=$2 pre c set spec t b
+  local -a hd=()
+  while [[ -n "$r" ]]; do
+    case $q in
+      s) set="[']" ;;
+      a) set="[\\\\']" ;;
+      d) set='["\\$`]' ;;
+      h) set='[\\$`]' ;;
+      *) set=$'[\'"\\\\$`<\n]' ;;
+    esac
+    pre=${r%%$set*}; SS_OUT+=$pre; r=${r:${#pre}}
+    [[ -n "$r" ]] || break
+    c=${r:0:1}
+    case $q$c in
+      [adhn]'\') SS_OUT+=${r:0:2}; r=${r:2}; continue ;;
+      s"'"|a"'") q=n ;;
+      n"'") q=s ;;
+      n'"') q=d ;;
+      d'"') q=n ;;
+      [dhn]'$')
+        if [[ "${r:1:1}" == '(' ]]; then
+          r=${r:2}; ss_body || return 1
+          INNER+=( "$SS_S" ); SS_OUT+='$SUBST'; continue
+        elif [[ $q == n && "${r:1:1}" == "'" ]]; then
+          SS_OUT+="\$'"; r=${r:2}; q=a; continue
+        fi ;;
+      [dhn]'`')
+        r=${r:1}; ss_tick || return 1
+        INNER+=( "$SS_S" ); SS_OUT+='$SUBST'; continue ;;
+      n'<')
+        if [[ "$r" == '<<<'* ]]; then SS_OUT+='<<<'; r=${r:3}; continue
+        elif [[ "$r" == '<<'* ]]; then
+          ss_hd_op; SS_OUT+=$SS_T; hd+=( "$SS_HD" ); continue
+        fi ;;
+      n$'\n')
+        SS_OUT+=$c; r=${r:1}
+        for spec in ${hd[@]+"${hd[@]}"}; do
+          ss_hd_body "$spec"; t=$SS_T; b=$SS_B
+          if [[ "${spec:0:1}" == 0 ]]; then
+            ss_top "$b" h || return 1; SS_OUT+=${t:${#b}}
+          else
+            SS_OUT+=$t
+          fi
+        done
+        hd=(); continue ;;
+    esac
+    SS_OUT+=$c; r=${r:1}
+  done
+}
+
+# ss_body: the caller's r starts just after `$(`. SS_S is the body up to the
+# matching `)`, which is consumed. Returns 1 when it is not closed.
+ss_body() {
+  local depth=1 q=n pre c set spec
+  local -a hd=()
+  SS_S=""
+  while :; do
+    case $q in
+      s) set="[']" ;;
+      d) set='["\\]' ;;
+      a) set="[\\\\']" ;;
+      *) if (( ${#hd[@]} )); then set=$'[\'"\\\\()<$\n]'; else set=$'[\'"\\\\()<$]'; fi ;;
+    esac
+    pre=${r%%$set*}; SS_S+=$pre; r=${r:${#pre}}
+    [[ -n "$r" ]] || return 1
+    c=${r:0:1}
+    case $q$c in
+      [adn]'\') SS_S+=${r:0:2}; r=${r:2}; continue ;;
+      s"'"|a"'") q=n ;;
+      n"'") q=s ;;
+      n'"') q=d ;;
+      d'"') q=n ;;
+      n'(') (( depth++ )) ;;
+      n')') if (( --depth == 0 )); then r=${r:1}; return 0; fi ;;
+      n'$') if [[ "${r:1:1}" == "'" ]]; then SS_S+="\$'"; r=${r:2}; q=a; continue; fi ;;
+      n'<')
+        if [[ "$r" == '<<<'* ]]; then SS_S+='<<<'; r=${r:3}; continue
+        elif [[ "$r" == '<<'* ]] && (( depth == 1 )); then
+          ss_hd_op; SS_S+=$SS_T; hd+=( "$SS_HD" ); continue
+        fi ;;
+      n$'\n')
+        SS_S+=$c; r=${r:1}
+        for spec in ${hd[@]+"${hd[@]}"}; do ss_hd_body "$spec"; SS_S+=$SS_T; done
+        hd=(); continue ;;
+    esac
+    SS_S+=$c; r=${r:1}
+  done
+}
+
+# ss_tick: the caller's r starts just after a backtick. SS_S is the body up
+# to the closing backtick, which is consumed. Returns 1 when it is not closed.
+ss_tick() {
+  local pre
+  SS_S=""
+  while :; do
+    pre=${r%%[\\\`]*}; SS_S+=$pre; r=${r:${#pre}}
+    [[ -n "$r" ]] || return 1
+    if [[ "${r:0:1}" == '`' ]]; then r=${r:1}; return 0; fi
+    SS_S+=${r:0:2}; r=${r:2}
+  done
+}
+
+# ss_hd_op: the caller's r starts at `<<`. Consumes the operator and its
+# delimiter word into SS_T. SS_HD is <quoted 0|1><strip 0|1><delimiter>.
+ss_hd_op() {
+  local strip=0 qd=0 w="" c pre
+  SS_T='<<'; r=${r:2}
+  if [[ "$r" == -* ]]; then strip=1; SS_T+=-; r=${r:1}; fi
+  pre=${r%%[!$' \t']*}; SS_T+=$pre; r=${r:${#pre}}
+  while [[ -n "$r" ]]; do
+    c=${r:0:1}
+    case $c in
+      "'"|'"')
+        pre=${r:1}; pre=${pre%%"$c"*}; w+=$pre
+        SS_T+=${r:0:${#pre}+2}; r=${r:${#pre}+2}; qd=1 ;;
+      '\') w+=${r:1:1}; SS_T+=${r:0:2}; r=${r:2}; qd=1 ;;
+      [$' \t\n;&|<>()']) break ;;
+      *) w+=$c; SS_T+=$c; r=${r:1} ;;
+    esac
+  done
+  SS_HD=$qd$strip$w
+}
+
+# ss_hd_body <spec>: the caller's r starts at a here-document body. Consumes
+# it and its delimiter line: SS_B is the body, SS_T all that was consumed
+# (SS_B first). An unterminated body runs to the end.
+ss_hd_body() {
+  local strip=${1:1:1} w=${1:2} t line ln n
+  SS_B=""; SS_T=""
+  if (( ! strip )); then
+    t=$'\n'$r
+    if [[ "$t" == *$'\n'"$w"$'\n'* ]]; then
+      t=${t%%$'\n'"$w"$'\n'*}; SS_B=${t:1}
+      n=$(( ${#t} + ${#w} + 1 )); SS_T=${r:0:n}; r=${r:n}
+    elif [[ "$t" == *$'\n'"$w" ]]; then
+      t=${t%$'\n'"$w"}; SS_B=${t:1}; SS_T=$r; r=""
+    else
+      SS_B=$r; SS_T=$r; r=""
+    fi
+    return 0
+  fi
+  while [[ -n "$r" ]]; do
+    line=${r%%$'\n'*}; ln=$line
+    while [[ "$ln" == $'\t'* ]]; do ln=${ln:1}; done
+    SS_T+=$line; r=${r:${#line}}
+    if [[ -n "$r" ]]; then SS_T+=$'\n'; r=${r:1}; fi
+    [[ "$ln" == "$w" ]] && return 0
+    SS_B+=$line$'\n'
+  done
+}
+
 # What makes a command worth judging, once quotes are removed: it names push,
 # or it runs git with a subcommand the shell builds (an expansion in the first
 # word after git's options and their values), which could be push
@@ -741,6 +932,21 @@ scan_command() {
   QT=( "${qt[@]}" )
   quote_pass
   vcwd=$start; sub=$s0; last_cd=$l0
+  # A third pass, only adding refusals: each substitution is judged as a
+  # command of its own, and the command around it with the substitution as
+  # one word.
+  if [[ "$1" == *'$('* || "$1" == *'`'* ]]; then
+    local outer x
+    local -a inner=()
+    subst_split "$1" \
+      || block_push "git push beside a command substitution the guard cannot parse (fail closed)"
+    outer=$OUTER; inner=( ${INNER[@]+"${INNER[@]}"} )
+    # An unchanged command holds no substitution that runs (a `$(` in single
+    # quotes is literal); judging it again would recurse without end.
+    [[ "$outer" == "$1" ]] || scan_command "$outer" 0
+    for x in ${inner[@]+"${inner[@]}"}; do scan_command "$x" 0; done
+    vcwd=$start; sub=$s0; last_cd=$l0
+  fi
 }
 
 # A backslash-newline continues the line, as the shell would join it. The
