@@ -438,7 +438,7 @@ cp_norm() {
     '$XDG_CONFIG_HOME/'*)                         p="${XDG_CONFIG_HOME:-}/${p#\$XDG_CONFIG_HOME/}" ;;
     '${XDG_CONFIG_HOME}/'*)                       p="${XDG_CONFIG_HOME:-}/${p#\$\{XDG_CONFIG_HOME\}/}" ;;
   esac
-  [[ "$p" == /* ]] || p="$PWD/$p"
+  [[ "$p" == /* ]] || p="${cwd:-$PWD}/$p"
 
   # Splitting on / is an unquoted expansion, so globbing must be off or a path
   # containing * would expand against the filesystem. Restore the previous
@@ -631,23 +631,22 @@ EOF
   exit 2
 }
 
-# 0 when every mention of CLAUDE_CONFIG_DIR reads the variable: `$NAME`,
-# `${NAME}` or `${NAME:-...}`, or `printenv NAME`. Anything else, an
-# assignment, `export`, `${NAME:=...}`, `set -x NAME`, a quoted name in
-# interpreter code or a file written by a heredoc, is refused: a later shell
-# that sets it starts claude on a config dir without the guards.
+# 0 unless a mention of CLAUDE_CONFIG_DIR sets it: the name followed by `=`,
+# `+=` or `:=` (an assignment, `export NAME=`, `${NAME:=...}`, `NAME=...`
+# written to a profile, `environ["NAME"]=` in interpreter code), or preceded by
+# a command or call that sets a variable (`export`, `declare -x`, fish's
+# `set -Ux`, csh's `setenv`, `putenv(`, `setdefault(`). A later shell that sets
+# it starts claude on a config dir without the guards. Reading or searching for
+# the name (`$NAME`, `printenv NAME`, `grep -rn NAME`) passes.
+gd_ccd_set_re_pre='(^|[^A-Za-z0-9_])(export|declare|typeset|readonly|setenv|set)([[:space:]]+-[A-Za-z-]+)*[[:space:]]+[\"'"'"']*$|(putenv|setenv|Setenv|setdefault|set_var)\([[:space:]]*[\"'"'"']*$'
+gd_ccd_set_re_post='^[\"'"'"']*\]?[\"'"'"']*[[:space:]]*(\+=|:=|=[^=]|=$)'
 gd_ccd_reads_only() {
   local c="$1" pre post
   while [[ "$c" == *CLAUDE_CONFIG_DIR* ]]; do
     pre=${c%%CLAUDE_CONFIG_DIR*}
     post=${c#*CLAUDE_CONFIG_DIR}
-    case "$pre" in
-      *'${'|*'$'|*'printenv ') ;;
-      *) return 1 ;;
-    esac
-    case "$post" in
-      =*|:=*|+=*) return 1 ;;
-    esac
+    [[ "$pre" =~ $gd_ccd_set_re_pre ]] && return 1
+    [[ "$post" =~ $gd_ccd_set_re_post ]] && return 1
     c=$post
   done
   return 0
@@ -666,7 +665,7 @@ gd_hit() {   # $1 = a normalised absolute path
 
 gd_scan_cmd() {
   local c="$1" frag reset_f=1
-  gd_ccd_reads_only "$c" || gd_deny "a shell command that sets CLAUDE_CONFIG_DIR, or names it other than as \$CLAUDE_CONFIG_DIR" "$1"
+  gd_ccd_reads_only "$c" || gd_deny "a shell command that sets CLAUDE_CONFIG_DIR" "$1"
   [[ "$c" =~ $gd_launch_re ]] && gd_deny "a shell command with a claude launch naming --settings or --setting-sources" "$1"
   c="${c//\$\{HOME\}/${HOME:-}}";             c="${c//\$HOME/${HOME:-}}"
   c="${c//\$\{CLAUDE_CONFIG_DIR\}/$cp_home}"; c="${c//\$CLAUDE_CONFIG_DIR/$cp_home}"
@@ -1392,15 +1391,29 @@ esac
 # environment.d file or a launcher in ~/bin would start a later session on
 # other settings, outside every review. parse() raised the flag; anything but
 # 0 counts, so a parser that did not emit it refuses. A repository's files
-# reach a launch only through a merge (or, for .envrc, `direnv allow`). Not
-# lifted by HOOK_ALLOW_HARNESS (ADR 0097).
+# reach a launch only through a merge (or, for .envrc, `direnv allow`). Only
+# a file a shell, a session or a launch reads is judged (gd_launch_file):
+# notes, drafts and scratch files may name the variable. Not lifted by
+# HOOK_ALLOW_HARNESS (ADR 0097).
+gd_launch_file() {   # $1 = a normalised absolute path
+  local p="${1,,}"
+  case "${p##*/}" in
+    .bashrc|.bash_profile|.bash_login|.bash_logout|.profile|.zshrc|.zshenv|.zprofile|.zlogin|.kshrc|.cshrc|.tcshrc|.login|.xprofile|.xsessionrc|.xinitrc|.pam_environment|.envrc|.inputrc|*.sh|*.bash|*.zsh|*.fish|*.desktop|*.service|*.conf)
+      return 0 ;;
+  esac
+  case "$p" in
+    */bin/*|*/environment.d/*|*/profile.d/*|*/.config/fish/*|*/systemd/*|*/autostart/*|*/plasma-workspace/env/*)
+      return 0 ;;
+  esac
+  return 1
+}
 case "$tool" in
   Read|Grep) ;;
   *)
     if [[ -n "$file" && "$wflag" != 0 ]]; then
       cp_norm "$file"
-      if ! hl_find_root "$cp_n" \
-         || [[ -n "${HOME:-}" && ( "${HOME%/}" == "$hl_root" || "${HOME%/}" == "$hl_root"/* ) ]]; then
+      if gd_launch_file "$cp_n" && { ! hl_find_root "$cp_n" \
+         || [[ -n "${HOME:-}" && ( "${HOME%/}" == "$hl_root" || "${HOME%/}" == "$hl_root"/* ) ]]; }; then
         gd_deny "a file written outside a repository that names CLAUDE_CONFIG_DIR or launches claude with --settings or --setting-sources" "$file"
       fi
     fi ;;
@@ -1418,15 +1431,27 @@ esac
 # hl_glob_max_parts and hl_glob_max_hits, failing closed, for the reason
 # given there: a hook killed at its timeout does not block.
 dl_glob_check() {   # $1 = a Bash word containing * ? or [
-  local w="$1" m n=0 restore_f=0 restore_dot=0 restore_null=0
-  local -a hits=() parts=()
+  local w="$1" m b n=0 restore_f=0 restore_dot=0 restore_null=0
+  local -a hits=() parts=() pats=()
+  # The shell joins quoted pieces into one word, so drop the quotes:
+  # `"$HOME"/.claude/.cred*` is the same word as `$HOME/.claude/.cred*`.
+  w="${w//[\"\']/}"
   case "$w" in
     '~')                w="${HOME:-}" ;;
     '~/'*)              w="${HOME:-}/${w#\~/}" ;;
     '$HOME/'*)          w="${HOME:-}/${w#\$HOME/}" ;;
     '${HOME}/'*)        w="${HOME:-}/${w#\$\{HOME\}/}" ;;
+    '$CLAUDE_CONFIG_DIR/'*)   w="$cp_home/${w#\$CLAUDE_CONFIG_DIR/}" ;;
+    '${CLAUDE_CONFIG_DIR}/'*) w="$cp_home/${w#\$\{CLAUDE_CONFIG_DIR\}/}" ;;
   esac
-  [[ "$w" == /* ]] || w="${cwd:-$PWD}/$w"
+  # A relative word is expanded against the call's cwd and against every
+  # directory a `cd` or `pushd` in the command moves to (dl_bases), since the
+  # hook cannot tell which one the word runs in.
+  if [[ "$w" == /* ]]; then
+    pats=( "$w" )
+  else
+    for b in "${dl_bases[@]}"; do pats+=( "${b%/}/$w" ); done
+  fi
   [[ -o noglob ]] && restore_f=1
   set -f
   local IFS=/
@@ -1445,8 +1470,10 @@ dl_glob_check() {   # $1 = a Bash word containing * ? or [
   set +f
   shopt -s nullglob
   (( hl_dotglob )) && shopt -s dotglob
-  # shellcheck disable=SC2206
-  hits=( $w )
+  for b in "${pats[@]}"; do
+    # shellcheck disable=SC2206
+    hits+=( $b )
+  done
   (( restore_f )) && set -f
   (( restore_dot )) && shopt -u dotglob
   (( restore_null )) && shopt -u nullglob
@@ -1454,6 +1481,36 @@ dl_glob_check() {   # $1 = a Bash word containing * ? or [
     && deny "shell command with a glob too broad to check against the protected files; narrow it" "$1"
   for m in ${hits[@]+"${hits[@]}"}; do
     check_path "$m" "shell command with a glob that expands to"
+    # ...and the guard-disabling paths, which every session refuses: a glob
+    # onto the config dir itself, its settings.local.json or guard-state/.
+    cp_norm "$m"
+    gd_hit "$cp_n" && gd_deny "shell command with a glob that expands to the config dir itself, its settings.local.json or its guard-state/" "$1"
+  done
+  return 0
+}
+
+# The directories a relative glob may run in: the call's cwd, then each
+# `cd DIR` or `pushd DIR` in the command, in order (a bare `cd` is the home
+# directory). Over-matching only adds directories to check.
+dl_bases=( "${cwd:-$PWD}" )
+dl_cd_bases() {
+  local rest="$1" cur="${cwd:-$PWD}" t
+  local re='(^|[;&|(){}[:space:]])(cd|pushd)([[:space:]]+([^;&|(){}[:space:]]+))?'
+  while [[ "$rest" =~ $re ]]; do
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+    t="${BASH_REMATCH[4]}"
+    t="${t//[\"\']/}"
+    [[ "$t" == -* ]] && continue
+    case "$t" in
+      ''|'~')             t="${HOME:-}" ;;
+      '~/'*)              t="${HOME:-}/${t#\~/}" ;;
+      '$HOME'|'${HOME}')  t="${HOME:-}" ;;
+      '$HOME/'*)          t="${HOME:-}/${t#\$HOME/}" ;;
+      '${HOME}/'*)        t="${HOME:-}/${t#\$\{HOME\}/}" ;;
+    esac
+    [[ "$t" == /* ]] || t="${cur%/}/$t"
+    cur="$t"
+    dl_bases+=( "$t" )
   done
   return 0
 }
@@ -1473,6 +1530,7 @@ if [[ -n "$cmd" ]]; then
       gp_mode=autonomous
     fi
   fi
+  dl_cd_bases "$cmd"
   gp_strict=0
   [[ "$gp_mode" == autonomous ]] && gp_strict=1
   gp_scan() {
