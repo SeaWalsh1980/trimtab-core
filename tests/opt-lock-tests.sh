@@ -246,6 +246,8 @@ if command -v script >/dev/null; then
   out=$(as_op timeout 120 script -qec "$SCRIPTS/smoke-test.sh" /dev/null </dev/null 2>&1) && rc=0 || rc=$?
   [[ $rc -eq 0 ]] || echo "$out" | sed 's/^/      | /'
   expect "smoke test passes from a terminal (no hidden prompt)" test "$rc" -eq 0
+elif [[ "$require" == 1 ]]; then
+  fail "smoke test from a terminal: no script(1), and OPT_TEST_REQUIRE=1"
 else
   echo "SKIP  smoke test from a terminal: no script(1)"
 fi
