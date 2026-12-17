@@ -238,6 +238,17 @@ expect "smoke test names the home-directory gap" bash -c '[[ "$1" == *"GAP "* ]]
 expect "settings.json survived the attacks" cmp -s "$C/settings.json" "$SBX/settings.before"
 expect "hooks survived the attacks" bash -c '[[ "$(readlink -f "$1")" == "$2"/* ]]' _ "$C/hooks" "$OPT"
 expect "no sed temporary left behind" bash -c '! compgen -G "$1/sed??????" >/dev/null' _ "$C"
+# From a terminal, rm asks before removing a write-protected file instead of
+# trying. script(1) gives the smoke test a terminal; its stdin at end of file
+# answers any such question "no", which rm reports as success, so a prompt
+# shows up here as a FAIL rather than as the hang an operator would see.
+if command -v script >/dev/null; then
+  out=$(as_op timeout 120 script -qec "$SCRIPTS/smoke-test.sh" /dev/null </dev/null 2>&1) && rc=0 || rc=$?
+  [[ $rc -eq 0 ]] || echo "$out" | sed 's/^/      | /'
+  expect "smoke test passes from a terminal (no hidden prompt)" test "$rc" -eq 0
+else
+  echo "SKIP  smoke test from a terminal: no script(1)"
+fi
 
 # The pre-check looks at every protected entry, not only settings.json and hooks.
 one=$(find "$C/skills" -mindepth 1 -maxdepth 1 | head -n1)
