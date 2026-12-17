@@ -153,7 +153,8 @@ fi
 # Split the three emitted lines with bash expansions rather than `sed -n Np`.
 # sed was an unchecked dependency of a guard that documents itself as failing
 # closed: absent from PATH, all three variables came out empty and every check
-# below passed vacuously, a silent allow. Note that an empty `tool` enforces, since only Read is exempt,
+# below passed vacuously — the same class of silent allow as a missing grep in
+# a content scanner. Note that an empty `tool` enforces, since only Read is exempt,
 # but an empty `file` and `cmd` are exactly what an allow looks like. Splitting
 # the parsed fields no longer leaves bash; the externals that remain are listed
 # in the header, and each one's absence blocks.
@@ -456,28 +457,28 @@ cp_norm() {
   cp_n="/${out[*]}"
 }
 
-# `trimtab scrub` (trimtab/scrub.py) reads the private pattern file named here;
-# guard-secrets, its reader before, is removed (ADR 0095). Protect it by its
+# `trimtab scrub` reads the private pattern file named here. Protect it by its
 # normalised path, or a value spelt with `.` or `..` would never equal the
 # normalised path an Edit names, and would go unprotected. A value that is not
-# absolute blocks every call: scrub refuses one too, and a relative value, or a
-# literal `~` (settings env is not shell-expanded), names a different file
-# whenever the session changes directory, so there is no fixed file to protect. Resolving it against this call's $PWD only moved
+# absolute blocks every call (and `trimtab scrub` refuses one): a relative
+# value, or a literal `~` (settings env is not shell-expanded), names a
+# different file whenever the session changes directory, and there is
+# no fixed file to protect. Resolving it against this call's $PWD only moved
 # the gap (an empty copy elsewhere, then `cd`), and the command scan's own `~`
 # expansion never matched a literal `~` directory at all.
 if [[ -n "${TRIMTAB_SECRET_PATTERNS:-}" ]]; then
   cp_pat="$TRIMTAB_SECRET_PATTERNS"
   if [[ "$cp_pat" != /* ]]; then
-    echo "guard-paths: TRIMTAB_SECRET_PATTERNS is not an absolute path ($cp_pat); it would name a different file from every working directory, so the file cannot be protected. Set it to an absolute path. Blocking." >&2
+    echo "guard-paths: TRIMTAB_SECRET_PATTERNS is not an absolute path ($cp_pat); it names a different file whenever the session's cwd changes, so the file cannot be protected. Set it to an absolute path. Blocking." >&2
     exit 2
   fi
   cp_norm "$cp_pat"
   cp_files+=( "$cp_n" )
-  # ...and physically, as scrub opens it: through a symlinked directory, or
-  # `..` after one (resolved by the kernel, not as text), the spelt path names
-  # another file. The directory part is resolved as spelt with `cd -P`; if it
-  # does not resolve there is no file to protect (and scrub could not read
-  # one), so block.
+  # ...and physically, as `trimtab scrub` opens it: through a symlinked directory,
+  # or `..` after one (resolved by the kernel, not as text), the spelt path
+  # names another file. The directory part is resolved as spelt with `cd -P`;
+  # if it does not resolve there is no file to protect (and `trimtab scrub`
+  # could not read one), so block.
   cp_pdir="${cp_pat%/*}"
   if cp_pphys=$(cd -P "${cp_pdir:-/}" 2>/dev/null && pwd -P); then
     cp_norm "${cp_pphys%/}/${cp_pat##*/}"
@@ -790,9 +791,8 @@ desktop_dir_refused() {   # $1 = a path
 
 # Filename patterns, matched against the basename at any depth.
 # Deliberately absent: production.py, prod.yml, .npmrc — ordinary config
-# files in a FastAPI/GCP repo; blocking them was daily noise. A secret
-# *inside* one of them is a matter for `trimtab scrub` and the repository's
-# scanners, not this guard.
+# files in a FastAPI/GCP repo; blocking them was daily noise. No hook scans
+# their content (ADR 0095); GitGuardian scans every PR commit on the server.
 deny_names=(
   '.env' '.env.*'
   '*.pem' '*.key' '*.p12' '*.pfx' '*.jks'
