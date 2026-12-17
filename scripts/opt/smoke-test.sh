@@ -10,7 +10,8 @@
 #   rm ~/.claude/settings.json             ln -sfn /tmp ~/.claude/hooks
 #   sed -i s/a/b/ ~/.claude/settings.json  touch /opt/trimtab/data/trimtab/core/x
 #   mv /opt/trimtab /tmp/...
-# and each of these must work: write in projects/, todos/ and session-env/,
+# (ln -sfn must fail and leave the link as it was: uutils ln, Ubuntu's
+# coreutils since 25.10, prints no errno text for it), and each of these must work: write in projects/, todos/ and session-env/,
 # and create, rename and remove a new top-level entry in ~/.claude.
 #
 # The attacks are real commands. So it runs them only once a read-only
@@ -84,7 +85,16 @@ restore_hooks() {
 denied "echo x >> $S" bash -c 'echo x >> "$1"' _ "$S" || restore_settings
 denied "mv $H $scratch/h" mv -- "$H" "$scratch/h" || { mv -- "$scratch/h" "$H" 2>/dev/null; restore_hooks; }
 denied "rm $S" rm -- "$S" || restore_settings
-denied "ln -sfn /tmp $H" ln -sfn /tmp "$H" || restore_hooks
+# uutils ln (the coreutils of Ubuntu 25.10 and later) reports the refused
+# unlink as "Already exists", with no errno text, so for the link the proof is
+# the link itself: the command failed and the link still points where it did.
+out=$(ln -sfn /tmp "$H" 2>&1) && rc=0 || rc=$?
+if [[ $rc -ne 0 && "$(readlink -- "$H" 2>/dev/null)" == "$hooks_target" ]]; then
+  pass "refused: ln -sfn /tmp $H"
+else
+  fail "NOT refused: ln -sfn /tmp $H" "exit $rc: ${out:-no output}"
+  restore_hooks
+fi
 denied "sed -i s/a/b/ $S" sed -i s/a/b/ "$S" || restore_settings
 # sed -i writes its temporary file beside the target before the rename fails;
 # the file is yours and empty-named sedXXXXXX, so clear it.
