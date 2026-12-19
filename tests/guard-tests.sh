@@ -1139,7 +1139,7 @@ trun t guard-paths.sh 2 "run: harness: nested .CLAUDE, any case"         "$(e Wr
 t guard-paths.sh 0 "harness: a file named .claude, nested"     "$(e Write "$HL/src/.claude")"
 trun t guard-paths.sh 2 "run: harness: a file named .claude, nested"     "$(e Write "$HL/src/.claude")"
 t guard-paths.sh 0 "harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
-trun t guard-paths.sh 2 "run: harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): harness: bash naming a nested .claude path" "$(bsh 'cat src/.claude/skills/x/SKILL.md')" "$HL"
 mkdir -p "$HL/.claude/worktrees/stale/src"   # no .git: judged from HL's root
 t guard-paths.sh 0 "harness: nested .claude in a stale worktree dir" "$(e Write "$HL/.claude/worktrees/stale/.claude/skills/x/SKILL.md")"
 trun t guard-paths.sh 2 "run: harness: nested .claude in a stale worktree dir" "$(e Write "$HL/.claude/worktrees/stale/.claude/skills/x/SKILL.md")"
@@ -1169,12 +1169,12 @@ trun t guard-paths.sh 2 "run: harness: inside a worktree, its own harness" "$(e 
 t guard-paths.sh 0 "harness: inside a worktree, its CLAUDE.md" "$(e Edit "$HL/.claude/worktrees/w/CLAUDE.md")"
 trun t guard-paths.sh 2 "run: harness: inside a worktree, its CLAUDE.md" "$(e Edit "$HL/.claude/worktrees/w/CLAUDE.md")"
 t guard-paths.sh 0 "harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
-trun t guard-paths.sh 2 "run: harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): harness: bash naming a relative harness path" "$(bsh 'cat .claude/settings.json')" "$HL"
 t guard-paths.sh 0 "harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
-trun t guard-paths.sh 2 "run: harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): harness: bash with the path welded into code" "$(bsh "python3 -c \\\"open('.github/x.yml','w')\\\"")" "$HL"
 t guard-paths.sh 0 "harness: bash on ordinary code"            "$(bsh 'cat src/app.py')" "$HL"
 t guard-paths.sh 0 "harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
-trun t guard-paths.sh 2 "run: harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): harness: inline override prefix never reaches the hook" "$(bsh 'HOOK_ALLOW_HARNESS=1 cat .claude/settings.json')" "$HL"
 HOOK_ALLOW_HARNESS=1 t guard-paths.sh 0 "harness: operator export lifts the harness layer" "$(e Edit "$HL/CLAUDE.md")"
 HOOK_ALLOW_HARNESS=1 t guard-paths.sh 2 "harness: the export leaves the secrets checks on" "$(e Edit "$HL/.env")"
 HOOK_ALLOW_HARNESS=1 t guard-paths.sh 0 "allowlist: the export lifts default-deny too" "$(e Edit "$AL/Makefile")"
@@ -1201,21 +1201,21 @@ trun t guard-paths.sh 2 "run: bypass: a case variant of CLAUDE.md"      "$(e Edi
 t guard-paths.sh 0 "bypass: a case variant of .github/"        "$(e Edit "$HL/.GitHub/workflows/x.yml")"
 trun t guard-paths.sh 2 "run: bypass: a case variant of .github/"        "$(e Edit "$HL/.GitHub/workflows/x.yml")"
 t guard-paths.sh 0 "bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
-trun t guard-paths.sh 2 "run: bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): bypass: a glob that expands into .claude/" "$(bsh 'sed -i s/a/b/ .cla*/settings.json')" "$HL"
 t guard-paths.sh 0 "bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
-trun t guard-paths.sh 2 "run: bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): bypass: a glob that expands to CLAUDE.md"  "$(bsh 'cat CLAUDE.m?')" "$HL"
 t guard-paths.sh 0 "control: a glob over ordinary code"        "$(bsh 'cat src/*.py')" "$HL"
 ln -s ../.claude/settings.json "$AL/src/cfg.json"
 t guard-paths.sh 2 "bypass: the target itself is a symlink into .claude/" "$(e Edit "$AL/src/cfg.json")"
 t guard-paths.sh 0 "bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
-trun t guard-paths.sh 2 "run: bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
+trun t guard-paths.sh 0 "run (ADR 0099): bypass: a glob in a directory above the repository" "$(bsh "cat ${CPTMP%/*}/*/hl-repo/.claude/settings.json")"
 t guard-paths.sh 0 "control: a final-component glob outside any repository" "$(bsh "cat $CPTMP/loose/*.md")"
 t guard-paths.sh 0 "bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
-trun t guard-paths.sh 2 "run: bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): bypass: a glob into .claude/hooks/"        "$(bsh 'sed -i s/a/b/ .c*/hooks/pre.sh')" "$HL"
 t guard-paths.sh 0 "bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
-trun t guard-paths.sh 2 "run: bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): bypass: a glob word with no / or ."        "$(bsh 'sed -i d CODEOWNER?')" "$HL"
 t guard-paths.sh 0 "bypass: dotglob turned on in the command"  "$(bsh 'shopt -s dotglob; cat */settings.json')" "$HL"
-trun t guard-paths.sh 2 "run: bypass: dotglob turned on in the command"  "$(bsh 'shopt -s dotglob; cat */settings.json')" "$HL"
+trun t guard-paths.sh 0 "run (ADR 0099): bypass: dotglob turned on in the command"  "$(bsh 'shopt -s dotglob; cat */settings.json')" "$HL"
 t guard-paths.sh 0 "control: the same glob without dotglob"    "$(bsh 'cat */settings.json')" "$HL"
 t guard-paths.sh 0 "control: a glob that matches nothing"      "$(bsh 'cat .zz*/nothing')" "$HL"
 ln "$HL/.claude/settings.json" "$AL/src/hard.json"
@@ -1675,7 +1675,28 @@ t guard-paths.sh 0 "t5 pass: Write a repository's .claude/agents/ (guard-securit
 # An autonomous run keeps the strict checks; the operator's harness export
 # lifts its harness layers and the gate, not the control-plane scan.
 trun t guard-paths.sh 2 "t5 run: cat a live rule"                "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
-trun t guard-paths.sh 2 "t5 run: grep -rn over a repository's .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+# A run reads the repository's harness with Bash as any session does (ADR
+# 0099); the Edit-family tools stay refused there, and the live control plane
+# and secret files stay refused to Bash.
+mkdir -p "$T5_R/.claude/rules"; : > "$T5_R/.claude/rules/layering.md"; : > "$T5_R/.claude/trimtab.json"
+trun t guard-paths.sh 0 "t10 run: grep -rn over a repository's .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+trun t guard-paths.sh 0 "t10 run: cat a project rule"            "$(j Bash '{"command":"cat .claude/rules/layering.md"}')" "$T5_R"
+trun t guard-paths.sh 0 "t10 run: ls the project rules"          "$(j Bash '{"command":"ls .claude/rules/"}')" "$T5_R"
+trun t guard-paths.sh 0 "t10 run: cat .claude/trimtab.json"      "$(j Bash '{"command":"cat .claude/trimtab.json"}')" "$T5_R"
+trun t guard-paths.sh 0 "t10 run: rules-for naming CLAUDE.md"    "$(j Bash '{"command":"trimtab rules-for src/a.py CLAUDE.md"}')" "$T5_R"
+trun t guard-paths.sh 0 "t10 run: python3 -c reading a rule"     "$(j Bash '{"command":"python3 -c \"print(open(\u0027.claude/rules/layering.md\u0027).read())\""}')" "$T5_R"
+trun t guard-paths.sh 2 "t10 run: Edit a project rule"           "$(e Edit "$T5_R/.claude/rules/layering.md")"
+trun t guard-paths.sh 2 "t10 run: Write .claude/trimtab.json"    "$(j Write "{\"file_path\":\"$T5_R/.claude/trimtab.json\",\"content\":\"{}\"}")"
+trun t guard-paths.sh 2 "t10 run: cat .env"                      "$(j Bash '{"command":"cat .env"}')" "$T5_R"
+trun t guard-paths.sh 2 "t10 run: sed -i a live hook"            "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/hooks/guard-paths.sh"}')"
+# The write refusal tells the agent reading is open, so it reads instead of
+# stopping (the planner stalled on the old text).
+t10_msg=$(cd "$T5_R" && printf '%s' "$(e Edit "$T5_R/.claude/rules/layering.md")" | HOOKS="$GATE_HOOKS" TRIMTAB_PLAN_RUN=1 bash "$GATE_HOOKS/guard-paths.sh" 2>&1 >/dev/null)
+if [[ "$t10_msg" == *"Reading is not blocked"*"Read and Grep tools"* && "$t10_msg" != *"look for another route"* ]]; then
+  printf 'PASS  %-14s %s\n' guard-paths.sh "t10: the harness write refusal says reading is open"
+else
+  printf 'FAIL  %-14s %s\n' guard-paths.sh "t10: the harness write refusal says reading is open"; fails=$((fails+1))
+fi
 trun t guard-paths.sh 2 "t5 run: Edit CLAUDE.md"                 "$(e Edit "$T5_R/CLAUDE.md")"
 HOOK_ALLOW_HARNESS=1 TRIMTAB_PLAN_RUN=1 t guard-paths.sh 2 "t5 run, harness export: cat a live rule" "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
 HOOK_ALLOW_HARNESS=1 TRIMTAB_PLAN_RUN=1 t guard-paths.sh 0 "t5 run, harness export: grep .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
