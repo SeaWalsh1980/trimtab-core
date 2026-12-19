@@ -67,8 +67,11 @@ refusal that names the same key.
 
 ## Consequences
 
-- The shim and the reader now agree on every key and every rule at the commit this record lands, and a test fails
-  when either changes alone. The cost is a second copy of the rules, kept equal by the test, not by construction.
+- The shim and the reader now agree on every key and every rule at the commit this record lands. A test fails when
+  either changes alone for: every key set, the numeric bounds, `EVENTS`, `PR_EVENTS` and `PR_ROWS`. The regular
+  expressions (workflow, job name, record, label, tag, login) are pinned only by the table of values, at their
+  edges, so a change to one in the reader alone is caught only if a row sits on the changed edge. The cost is a
+  second copy of the rules, kept equal by the tests, not by construction.
 - The shim's text changes, so each instance's copy of `bootstrap.sh` must be replaced by a byte copy (a separate
   step per instance), and each instance pins the base commit that holds it.
 - The shim's `PR_EVENTS` and `PR_ROWS` are literals. If ADR 0101's sets change, the `event` test fails until the

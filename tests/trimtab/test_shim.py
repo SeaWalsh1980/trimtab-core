@@ -815,6 +815,17 @@ class Shim(unittest.TestCase):
             (review(facts={"workflow": REVIEW["run"]["workflow"], "job": REVIEW["run"]["job"]}), "review.facts"),
             (review(facts=None), "review.facts"),
             (review(facts={**REVIEW["facts"], "event": "push"}), "review.facts.event"),
+            (review(login="a" * 39), None),
+            (review(login="a" * 40), "review.login"),
+            (review(login="a" * 34 + "[bot]"), None),
+            (review(login="a" * 35 + "[bot]"), "review.login"),
+            # review.run and review.facts are job refs: a bad part is named, a pair that differs in one part is fine
+            (review(run={**REVIEW["run"], "workflow": "ci.yml"}), "review.run.workflow"),
+            (review(run={**REVIEW["run"], "job": ""}), "review.run.job"),
+            (review(facts={**REVIEW["facts"], "workflow": "ci.yml"}), "review.facts.workflow"),
+            (review(facts={**REVIEW["facts"], "job": "a\nb"}), "review.facts.job"),
+            (review(facts={"workflow": REVIEW["run"]["workflow"].replace("review", "other"),
+                           "job": REVIEW["run"]["job"]}), None),
             (review(login="some-user"), None),
             (review(login="some-app[bot]"), None),
             (review(login="-bad"), "review.login"),
@@ -889,6 +900,12 @@ class Shim(unittest.TestCase):
         for data, key in cases:
             with self.subTest(data=data):
                 self.assertAgree(data, key)
+
+    def test_review_run_event_is_judged_alike_for_every_event_the_package_knows(self):
+        for event in (*sorted(instance_file.EVENTS), "issues", ""):
+            with self.subTest(event=event):
+                data = {**full_document(self.sha), "review": {**REVIEW, "run": {**REVIEW["run"], "event": event}}}
+                self.assertAgree(data, None if event in instance_file.EVENTS else "review.run.event")
 
     def test_an_unhashable_review_event_is_refused_by_the_shim(self):
         # Shim only: the reader's set lookup raises TypeError here rather than InstanceFileError (reported apart).
