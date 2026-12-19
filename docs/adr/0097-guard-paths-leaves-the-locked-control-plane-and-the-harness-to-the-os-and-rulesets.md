@@ -115,26 +115,43 @@ one, following `cd` (ADR 0011). Its matcher covers the Edit family and Bash.
      included;
    - `.claude.json` and its backups by name (already in `deny_names`; now also
      inside interpreter code);
-   - a Bash command naming `CLAUDE_CONFIG_DIR` other than as a read of the
-     variable (`$NAME`, `${NAME}`, `${NAME:-...}`, `printenv NAME`); so an
-     assignment, `export`, `${NAME:=...}`, `set -Ux NAME` or a quoted name in
-     code is refused;
+   - a Bash command that sets `CLAUDE_CONFIG_DIR`: the name followed by `=`,
+     `+=` or `:=` (an assignment, `export NAME=`, `${NAME:=...}`,
+     `environ["NAME"]=`), or after `export`, `declare`, `local`, `set -Ux`,
+     `setenv`, `read`, `for`, `printf -v`, `putenv(` or `setdefault(`, checked
+     also with every quote and backslash dropped. Reading or searching for
+     the name (`$NAME`, `printenv NAME`, `grep -rn NAME`) passes;
    - a Bash command with a `claude` (or `claude-code`) word followed by
-     `--settings` or `--setting-sources`;
-   - an Edit, Write, MultiEdit or NotebookEdit outside a repository, or in a
-     repository rooted at or above the home directory (a dotfiles checkout),
-     whose new content names `CLAUDE_CONFIG_DIR` or holds such a launch on one
-     line. The parser emits this as a flag, not the content, so a large Write
-     never reaches bash's slow string matching.
+     `--settings` or `--setting-sources`, also with quotes dropped;
+   - an Edit, Write, MultiEdit or NotebookEdit of a file a shell, a login or
+     a launch reads (shell rc and profile files, `.xsession`, `~/.ssh/rc`,
+     `environment.d` and `~/.config/environment`, `bin/`, systemd and
+     autostart files, shell scripts), outside a repository or in one rooted
+     at or above the home directory (a dotfiles checkout), whose new content
+     names `CLAUDE_CONFIG_DIR` or holds such a launch on one line. The parser
+     emits this as a flag, not the content, so a large Write never reaches
+     bash's slow string matching. Notes and drafts elsewhere may name it.
+
+   These checks are best effort: a name built at run time (`v=CLAUDE_; ...`),
+   a launch through a variable holding the binary, or a file the list does not
+   name still passes. The full fix is managed settings (proposed in PR #236), which Claude
+   Code reads whatever the config directory or launch flags say.
 
    A repository's `.claude/settings*.json` and `.claude/hooks/` are left to
    guard-security, which already refuses them in every repository.
 
 4. **An interactive session's shell is no longer refused for naming the
-   control plane or the harness**, and its Edit-family tools may write the
-   harness. The glob expansion that judged a Bash word by what it expands to
-   runs only in a run. The one harness file still refused to the Edit-family
-   tools is `.claude/write-allowlist`, layer 2's own input.
+   control plane or the harness, where the lock is in place**, and its
+   Edit-family tools may write the harness. guard-paths checks the lock as it
+   can see it: the live `hooks` and `settings.json` exist and this user
+   cannot write them (nor `rules`, if present). On a machine without the lock,
+   after `unlock.sh`, or for root, every session keeps the strict shell scan,
+   as before this ADR, so the relaxation never outruns the protection it
+   rests on. The glob expansion that judged a Bash word by what it expands to
+   onto the harness runs only under the strict scan; every session expands
+   globs against the deny lists and the guard-disabling paths. The one
+   harness file still refused to the Edit-family tools is
+   `.claude/write-allowlist`, layer 2's own input.
 
 5. **An autonomous plan run keeps everything it had.** When the session-mode
    classifier (ADR 0041) says the call's session is a run, the Bash

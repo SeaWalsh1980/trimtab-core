@@ -53,9 +53,12 @@ cp -p -- "$S" "$scratch/settings.json"
 hooks_target=$(readlink -- "$H")
 
 # denied <label> <command...>: the command fails, and says EACCES or EPERM.
+# stdin is /dev/null: run from a terminal, rm asks "remove write-protected
+# regular file?" before it tries, and that question is captured into $out, so
+# the run waits on a prompt nobody sees. With no terminal, rm just tries.
 denied() {
   local label=$1 out rc; shift
-  out=$("$@" 2>&1) && rc=0 || rc=$?
+  out=$("$@" 2>&1 </dev/null) && rc=0 || rc=$?
   if [[ $rc -ne 0 && "$out" == *"Permission denied"* || $rc -ne 0 && "$out" == *"Operation not permitted"* ]]; then
     pass "refused: $label"
     return 0
@@ -84,7 +87,7 @@ restore_hooks() {
 
 denied "echo x >> $S" bash -c 'echo x >> "$1"' _ "$S" || restore_settings
 denied "mv $H $scratch/h" mv -- "$H" "$scratch/h" || { mv -- "$scratch/h" "$H" 2>/dev/null; restore_hooks; }
-denied "rm $S" rm -- "$S" || restore_settings
+denied "rm -f $S" rm -f -- "$S" || restore_settings
 # uutils ln (the coreutils of Ubuntu 25.10 and later) reports the refused
 # unlink as "Already exists", with no errno text, so for the link the proof is
 # the link itself: the command failed and the link still points where it did.

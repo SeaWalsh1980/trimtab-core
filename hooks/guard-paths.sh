@@ -20,7 +20,8 @@
 #     repository harness, the Bash control-plane scan and glob expansion
 #     included, plus the E21 gate, write allowlist and plan scope.
 # An interactive session's Bash reads and writes of the control plane are left
-# to the kernel, and its harness writes to the repository's rulesets.
+# to the kernel where the lock is visibly in place (gp_locked; elsewhere the
+# strict scan stays), and its harness writes to the repository's rulesets.
 #
 # Fails CLOSED: if it cannot parse the payload, or the payload is empty, it
 # blocks rather than waving the call through. Its externals: `cat` reads the
@@ -638,7 +639,7 @@ EOF
 # `set -Ux`, csh's `setenv`, `putenv(`, `setdefault(`). A later shell that sets
 # it starts claude on a config dir without the guards. Reading or searching for
 # the name (`$NAME`, `printenv NAME`, `grep -rn NAME`) passes.
-gd_ccd_set_re_pre='(^|[^A-Za-z0-9_])(export|declare|typeset|readonly|setenv|set)([[:space:]]+-[A-Za-z-]+)*[[:space:]]+[\"'"'"']*$|(putenv|setenv|Setenv|setdefault|set_var)\([[:space:]]*[\"'"'"']*$'
+gd_ccd_set_re_pre='(^|[^A-Za-z0-9_])(export|declare|typeset|readonly|local|setenv|set|read|for|printf[[:space:]]+-v)([[:space:]]+-[A-Za-z-]+)*[[:space:]]+[\"'"'"']*$|(putenv|setenv|Setenv|setdefault|set_var)\([[:space:]]*[\"'"'"']*$'
 gd_ccd_set_re_post='^[\"'"'"']*\]?[\"'"'"']*[[:space:]]*(\+=|:=|=[^=]|=$)'
 gd_ccd_reads_only() {
   local c="$1" pre post
@@ -665,8 +666,13 @@ gd_hit() {   # $1 = a normalised absolute path
 
 gd_scan_cmd() {
   local c="$1" frag reset_f=1
-  gd_ccd_reads_only "$c" || gd_deny "a shell command that sets CLAUDE_CONFIG_DIR" "$1"
-  [[ "$c" =~ $gd_launch_re ]] && gd_deny "a shell command with a claude launch naming --settings or --setting-sources" "$1"
+  # Also with every quote and backslash dropped: the shell joins
+  # `CLAUDE_CONF''IG_DIR=` and `"--sett""ings"` back into the plain words.
+  local cq="${c//[\"\'\\]/}"
+  { gd_ccd_reads_only "$c" && gd_ccd_reads_only "$cq"; } \
+    || gd_deny "a shell command that sets CLAUDE_CONFIG_DIR" "$1"
+  [[ "$c" =~ $gd_launch_re || "$cq" =~ $gd_launch_re ]] \
+    && gd_deny "a shell command with a claude launch naming --settings or --setting-sources" "$1"
   c="${c//\$\{HOME\}/${HOME:-}}";             c="${c//\$HOME/${HOME:-}}"
   c="${c//\$\{CLAUDE_CONFIG_DIR\}/$cp_home}"; c="${c//\$CLAUDE_CONFIG_DIR/$cp_home}"
   c="${c//\~\//${HOME:-}/}"
@@ -1404,11 +1410,11 @@ esac
 gd_launch_file() {   # $1 = a normalised absolute path
   local p="${1,,}"
   case "${p##*/}" in
-    .bashrc|.bash_profile|.bash_login|.bash_logout|.profile|.zshrc|.zshenv|.zprofile|.zlogin|.kshrc|.cshrc|.tcshrc|.login|.xprofile|.xsessionrc|.xinitrc|.pam_environment|.envrc|.inputrc|*.sh|*.bash|*.zsh|*.fish|*.desktop|*.service|*.conf)
+    .bashrc|.bash_profile|.bash_login|.bash_logout|.profile|.zshrc|.zshenv|.zprofile|.zlogin|.zlogout|.kshrc|.cshrc|.tcshrc|.login|.logout|.xprofile|.xsession|.xsessionrc|.xinitrc|.pam_environment|.envrc|.inputrc|rc|environment|*.sh|*.bash|*.zsh|*.fish|*.desktop|*.service|*.conf|*.env)
       return 0 ;;
   esac
   case "$p" in
-    */bin/*|*/environment.d/*|*/profile.d/*|*/.config/fish/*|*/systemd/*|*/autostart/*|*/plasma-workspace/env/*)
+    */bin/*|*/environment.d/*|*/profile.d/*|*/.config/fish/*|*/systemd/*|*/autostart/*|*/plasma-workspace/env/*|*/.ssh/*|*/.config/zsh/*|*/.config/bash/*|*/.config/sh/*)
       return 0 ;;
   esac
   return 1
@@ -1486,6 +1492,9 @@ dl_glob_check() {   # $1 = a Bash word containing * ? or [
   (( ${#hits[@]} > hl_glob_max_hits )) \
     && deny "shell command with a glob too broad to check against the protected files; narrow it" "$1"
   for m in ${hits[@]+"${hits[@]}"}; do
+    # bash before 5.2 lets `.*` match `.` and `..`; they name the directory
+    # the glob is in, or its parent, not a file the glob reads.
+    [[ "${m##*/}" == . || "${m##*/}" == .. ]] && continue
     check_path "$m" "shell command with a glob that expands to"
     # ...and the guard-disabling paths, which every session refuses: a glob
     # onto the config dir itself, its settings.local.json or guard-state/.
@@ -1539,6 +1548,19 @@ if [[ -n "$cmd" ]]; then
   dl_cd_bases "$cmd"
   gp_strict=0
   [[ "$gp_mode" == autonomous ]] && gp_strict=1
+  # The interactive relaxation rests on the OS lock (scripts/opt/lock.sh), so
+  # it applies only where the lock is visibly in place: the live hooks and
+  # settings.json exist and this user cannot write them (nor the rules, if
+  # present). On a machine without the lock, or after unlock.sh, every session
+  # keeps the strict scan, as before ADR 0097. Fails closed: a missing entry,
+  # or root (who can write anything), counts as unlocked.
+  gp_locked() {
+    [[ -e "$cp_home/hooks" && -e "$cp_home/settings.json" ]] || return 1
+    [[ -w "$cp_home/hooks" || -w "$cp_home/settings.json" ]] && return 1
+    [[ -e "$cp_home/rules" && -w "$cp_home/rules" ]] && return 1
+    return 0
+  }
+  gp_locked || gp_strict=1
   gp_scan() {
     gd_scan_cmd "$1"
     (( gp_strict )) && cp_scan_cmd "$1"
