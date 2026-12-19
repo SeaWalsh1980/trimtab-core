@@ -190,9 +190,11 @@ These are from the docs; they were not observed in a locked session here.
   lets git read the repository, and grants no write.
   The enforcement gate (E21, `trimtab check-enforcement`) does not use that
   entry: its hardened git reads no global or system config, since a session
-  can write `~/.gitconfig`. Instead it passes `-c safe.directory=<path>` itself
-  for a repository whose whole tree is root-owned and writable only by root,
-  which no session can create or change. Any other repository gets no entry.
+  can write `~/.gitconfig`. Instead it passes `-c safe.directory=<path>` itself,
+  naming the resolved path, when that path, every directory above it, its
+  `.git` and its `.git/config` are root-owned and writable only by root. The
+  rest of the repository is not checked. Any other repository gets no entry
+  (ADR 0100).
 - **guard-paths' store protection** keys off `XDG_DATA_HOME`, which sessions do
   not set, so it still names `~/.local/share/trimtab`. The new store is under
   `/opt/trimtab/data`, which the kernel protects.

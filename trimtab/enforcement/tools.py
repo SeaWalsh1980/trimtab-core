@@ -9,7 +9,8 @@ variables and put programs on PATH. So:
 - **Environment** is built, never inherited: PATH is the system directories, nothing of git's
   steering or config variables survives, no global or system git config is read. Proxy and CA
   settings are kept, so a host whose egress needs them still reaches GitHub; they can only make
-  a read fail, since TLS is verified and every object re-hashed.
+  a read fail, since TLS is verified and every object re-hashed. A root-only repository (its path and
+  ancestors, .git and .git/config) is marked safe for that path alone, never by wildcard (ADR 0100).
 - **gh never reads its own config.** `GhAuth` takes the token once (from `GH_TOKEN` or
   `GITHUB_TOKEN`, else `gh auth token -h github.com`), then every gh call runs with a fresh, empty
   `GH_CONFIG_DIR`, `GH_HOST=github.com` and that token. A session-written config (a unix socket,
@@ -181,15 +182,20 @@ class Git:
         return [a for key, value in (*GIT_PINNED, *extra) for a in ("-c", f"{key}={value}")]
 
     @staticmethod
-    def _trust(repo: Path) -> list[str]:
+    def _trust(real: str) -> list[str]:
         # git refuses a repository another user owns, and git_env drops the global config where
-        # opt-install.sh records /opt/trimtab/instance as safe. A root-only tree is one no session can
-        # write, so it is trusted on the command line, for that path alone; any other repo gets nothing.
-        real = os.path.realpath(repo)
-        return ["-c", f"safe.directory={real}"] if _root_only_tree(real) else []
+        # opt-install.sh records /opt/trimtab/instance as safe (ADR 0100). So the gate marks it safe on the
+        # command line, for that path alone, when the resolved path and each directory above it, its .git
+        # and its .git/config are all root-owned and writable only by root. Nothing else in the repository
+        # is checked here; any other repository gets no entry.
+        git = os.path.join(real, ".git")
+        trusted = _root_only_tree(real) and _root_only(git) and _root_only(os.path.join(git, "config"))
+        return ["-c", f"safe.directory={real}"] if trusted else []
 
     def argv(self, repo: Path, *args: str) -> list[str]:
-        return [self._binary, "-C", str(repo), *self._trust(repo), *self._pins(), *args]
+        # The resolved path is both the one judged and the one git runs in.
+        real = os.path.realpath(repo)
+        return [self._binary, "-C", real, *self._trust(real), *self._pins(), *args]
 
     @property
     def env(self) -> dict[str, str]:
