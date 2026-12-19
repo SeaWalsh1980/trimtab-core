@@ -65,11 +65,26 @@ either stalls or plans without them.
 
 - A planner in a run can list, read and grep the project's rules and
   `.claude/trimtab.json` with Bash.
-- In a run, the harness is now protected against a write only by the
-  Edit-family refusal, the post-run report and the merge gates. An injected
-  plan step could change a rule on its branch with `sed -i`. It reaches main
-  only through a PR whose plan-scope check fails on an undeclared write, and
-  only with the operator's approval.
+- **Residual risk, accepted by the operator.** A run's Bash write to the
+  harness now lands in the working tree before anything objects. A later
+  session in that same checkout would load the changed `CLAUDE.md` or rule
+  until the change is reverted. Each harness class is caught by the same
+  three gates. All of them use one path test, `trimtab.planscope.refused`,
+  which mirrors `hl_refused`. That test covers `.claude/**` (including a
+  nested `.claude`), `.github/**`, `CODEOWNERS` and `docs/CODEOWNERS`, the
+  three scanner exemption lists, the authorised plans, and `CLAUDE.md` and
+  `CLAUDE.local.md` at any depth. The gates are:
+  1. **`bash-writes.sh` after the call** (ADR 0066). It reports the changed
+     path, exits 2, and tells the run to stop as a blocker (AGW-4). A test in
+     `tests/trimtab/test_bash_writes.py` checks this for every class.
+  2. **The plan-scope check on the PR** (`planscope.py`). It fails a plan
+     branch that changes any refused path.
+  3. **merge-authority.** It needs the operator's approval of the head
+     commit before anything reaches main.
+- The window is therefore one checkout on one plan branch, between the write
+  and the stop. It never reaches main or another machine. Reading the rules
+  is what a planner needs on every run; the operator judged that worth more
+  than refusing every Bash mention to close this window.
 - Bash reads of the **live control plane** (`~/.claude/rules/…`) in a run
   are still refused. On the locked dev machines (ADR 0097) the kernel already
   refuses writes there, so that scan could be relaxed the same way; that is
