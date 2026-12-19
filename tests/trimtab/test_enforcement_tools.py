@@ -120,6 +120,29 @@ class ReadsTheCheckedOutBranch(Repo):
                 self.git.symbolic_head(self.repo)
 
 
+class TrustsOnlyARootOnlyRepository(unittest.TestCase):
+    def setUp(self):
+        self.git = tools.Git(binary="/usr/bin/git", environ={})
+
+    def test_marks_a_root_only_repository_safe(self):
+        with mock.patch.object(tools, "_root_only_tree", return_value=True):
+            argv = self.git.argv(Path("/opt/trimtab/instance"), "rev-parse", "HEAD")
+
+        self.assertIn(f"safe.directory={os.path.realpath('/opt/trimtab/instance')}", argv)
+
+    def test_marks_nothing_safe_for_a_repository_a_session_can_write(self):
+        with mock.patch.object(tools, "_root_only_tree", return_value=False):
+            argv = self.git.argv(Path("/home/u/repo"), "rev-parse", "HEAD")
+
+        self.assertFalse(any(a.startswith("safe.directory") for a in argv))
+
+    def test_never_marks_every_directory_safe(self):
+        with mock.patch.object(tools, "_root_only_tree", return_value=True):
+            argv = self.git.argv(Path("/opt/trimtab/instance"), "rev-parse", "HEAD")
+
+        self.assertNotIn("safe.directory=*", argv)
+
+
 class BuildsItsEnvironment(unittest.TestCase):
     def test_git_keeps_no_steering_or_config_variable(self):
         env = tools.git_env({"HOME": "/h", "GIT_DIR": "/x", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a",

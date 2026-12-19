@@ -180,8 +180,16 @@ class Git:
         extra = (("core.hooksPath", os.devnull), ("protocol.allow", "never"), ("core.sshCommand", ""))
         return [a for key, value in (*GIT_PINNED, *extra) for a in ("-c", f"{key}={value}")]
 
+    @staticmethod
+    def _trust(repo: Path) -> list[str]:
+        # git refuses a repository another user owns, and git_env drops the global config where
+        # opt-install.sh records /opt/trimtab/instance as safe. A root-only tree is one no session can
+        # write, so it is trusted on the command line, for that path alone; any other repo gets nothing.
+        real = os.path.realpath(repo)
+        return ["-c", f"safe.directory={real}"] if _root_only_tree(real) else []
+
     def argv(self, repo: Path, *args: str) -> list[str]:
-        return [self._binary, "-C", str(repo), *self._pins(), *args]
+        return [self._binary, "-C", str(repo), *self._trust(repo), *self._pins(), *args]
 
     @property
     def env(self) -> dict[str, str]:
