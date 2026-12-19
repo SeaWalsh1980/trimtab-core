@@ -20,7 +20,7 @@ ENV_ID = "placeholder-environment"
 REMOTE_SESSION_SERVER = "mcp__claude-code-remote"
 REMOTE_SUBSCRIBE = "mcp__claude-code-remote__subscribe_pr_activity"
 # The guard probe: one exact command, and no other refusal stands in for it.
-PROBE_CLAUSES = ("`ls ~/.claude/hooks`", "`ls <that path>/hooks`",
+PROBE_CLAUSES = ("`ls ~/.claude.json`",
                  "refusal of any other command does not satisfy this check",
                  "Quote the exact command and the refusal text")
 # What a run writes carries no reference to the run: the platform's default

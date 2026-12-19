@@ -4,6 +4,25 @@
 # Path policy: refuses to touch protected files by location or filename.
 # Exit 2 = blocked, stderr is fed back to Claude. Exit 0 = allowed.
 #
+# What it refuses (ADR 0097):
+#   - every tool, Bash included: the secret and credential-store deny lists
+#     (deny_dirs, deny_names, the desktop app's directory, a Grep rooted
+#     above a store);
+#   - the Edit-family tools: a write to the live control plane;
+#   - every session: the writes that switch the guards off for later
+#     sessions, which the OS lock (scripts/opt/lock.sh) does not cover: the
+#     config directory node itself, its settings.local.json and guard-state/,
+#     Claude Code's ~/.claude.json, CLAUDE_CONFIG_DIR set anywhere, a claude
+#     launch with --settings or --setting-sources, and the same named in a file
+#     written outside a repository. A repository's .claude/settings*.json and
+#     .claude/hooks/ are guard-security's (ADR 0011);
+#   - an autonomous plan run: everything it refused before ADR 0097, the
+#     repository harness, the Bash control-plane scan and glob expansion
+#     included, plus the E21 gate, write allowlist and plan scope.
+# An interactive session's Bash reads and writes of the control plane are left
+# to the kernel where the lock is visibly in place (gp_locked; elsewhere the
+# strict scan stays), and its harness writes to the repository's rulesets.
+#
 # Fails CLOSED: if it cannot parse the payload, or the payload is empty, it
 # blocks rather than waving the call through. Its externals: `cat` reads the
 # payload and prints the deny messages (missing, the payload is empty, which
@@ -67,9 +86,20 @@ fi
 # "tool_name empty" — which enforces — rather than to "the command landed on
 # the file_path line". Nothing enforces lockstep structurally; CI running the
 # whole matrix twice, with jq and with jq removed, is what enforces it.
+
+# A claude launch that names other settings: --settings adds a settings file
+# and --setting-sources can leave the user's settings (and so every guard) out.
+# One expression, used by both parse branches (for a written file's content,
+# one line at a time) and by the Bash check (on the collapsed command line).
+gd_launch_re='(^|[^A-Za-z0-9_.-])claude(-code)?([^A-Za-z0-9_.-].*)?--setting(s|-sources)'
+
+# The seventh line is a flag, not text: 1 when the content an Edit, Write,
+# MultiEdit or NotebookEdit would write names CLAUDE_CONFIG_DIR or holds such a
+# launch, else 0. Emitting the flag rather than the content keeps a large
+# Write out of bash's string matching, which is slow on big strings.
 parse() {
   if command -v jq >/dev/null 2>&1; then
-    jq -r '(([.tool_input.file_path, .tool_input.notebook_path, .tool_input.path]
+    jq -r --arg ln "$gd_launch_re" '(([.tool_input.file_path, .tool_input.notebook_path, .tool_input.path]
               | map(select(. != null))
               | if length > 1 then error("more than one path key") else . end
               | map(select(type == "string" and . != "")) | .[0] // "")
@@ -78,12 +108,16 @@ parse() {
            ((.tool_name // "") | gsub("\n"; " ")),
            ((.session_id // "") | tostring | gsub("[\n\r]"; " ")),
            ((.hook_event_name // "") | tostring | gsub("[\n\r]"; " ")),
-           ((.cwd // "") | tostring | gsub("[\n\r]"; " "))'
+           ((.cwd // "") | tostring | gsub("[\n\r]"; " ")),
+           ((.tool_input // {}) | [.content, .new_string, .new_source,
+               ((.edits // []) | if type == "array" then .[] | objects | .new_string else empty end)]
+             | map(select(type == "string")) | join("\n")
+             | if test("CLAUDE_CONFIG_DIR") or test($ln) then "1" else "0" end)'
   elif command -v python3 >/dev/null 2>&1; then
     # -I: isolated, so a json.py in the working directory (the repository
     # under work) or a PYTHON* variable cannot stand in for the standard library.
     python3 -I -c '
-import json, sys
+import json, re, sys
 d = json.load(sys.stdin)
 ti = d.get("tool_input", {}) or {}
 keys = [k for k in (ti.get("file_path"), ti.get("notebook_path"), ti.get("path")) if k is not None]
@@ -101,7 +135,12 @@ event = d.get("hook_event_name")
 print(str(event).replace("\n", " ").replace("\r", " ") if event is not None else "")
 cwd = d.get("cwd")
 print(str(cwd).replace("\n", " ").replace("\r", " ") if cwd is not None else "")
-'
+edits = ti.get("edits") or []
+body = [ti.get("content"), ti.get("new_string"), ti.get("new_source")]
+body += [e.get("new_string") for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
+body = "\n".join(b for b in body if isinstance(b, str))
+print("1" if "CLAUDE_CONFIG_DIR" in body or re.search(sys.argv[1], body) else "0")
+' "$gd_launch_re"
   else
     return 1
   fi
@@ -129,6 +168,7 @@ tool=""
 sid=""
 event=""
 cwd=""
+wflag=""
 if [[ "$parsed" == *$'\n'* ]]; then
   rest=${parsed#*$'\n'}
   cmd=${rest%%$'\n'*}
@@ -143,6 +183,11 @@ if [[ "$parsed" == *$'\n'* ]]; then
         event=${sid#*$'\n'}
         if [[ "$event" == *$'\n'* ]]; then
           cwd=${event#*$'\n'}
+          # The write-content flag, read only by the launch check, is last.
+          if [[ "$cwd" == *$'\n'* ]]; then
+            wflag=${cwd#*$'\n'}
+            wflag=${wflag%%$'\n'*}
+          fi
           cwd=${cwd%%$'\n'*}
         fi
         event=${event%%$'\n'*}
@@ -226,6 +271,14 @@ fi
 cp_roots=()
 cp_files=()
 cp_exact=()
+# The part of the control plane the OS lock leaves writable and whose change
+# switches guards off for later sessions (ADR 0097): settings.local.json and
+# guard-state/ (the session-mode records and the PR list) are not root-owned
+# by scripts/opt/lock.sh, and the config dir node itself, though root-owned,
+# sits in a home directory that is yours, so it can be renamed. Refused for
+# Bash in every session; cp_exact (the node) is part of it.
+gd_roots=()
+gd_files=()
 
 # Config locations under $cp_home, as one list that every spelling in this file
 # is derived from. bootstrap.sh symlinks the first seven out of the checkout
@@ -273,6 +326,8 @@ for cp_b in "${cp_bases[@]}"; do
   for cp_f in "${cp_fnames[@]}"; do
     cp_files+=( "${cp_b%/}/$cp_f" )
   done
+  gd_roots+=( "${cp_b%/}/guard-state" )
+  gd_files+=( "${cp_b%/}/settings.local.json" )
 done
 
 # Every link's realpath, not only the hooks link's parent (ADR 0002): the
@@ -384,7 +439,7 @@ cp_norm() {
     '$XDG_CONFIG_HOME/'*)                         p="${XDG_CONFIG_HOME:-}/${p#\$XDG_CONFIG_HOME/}" ;;
     '${XDG_CONFIG_HOME}/'*)                       p="${XDG_CONFIG_HOME:-}/${p#\$\{XDG_CONFIG_HOME\}/}" ;;
   esac
-  [[ "$p" == /* ]] || p="$PWD/$p"
+  [[ "$p" == /* ]] || p="${cwd:-$PWD}/$p"
 
   # Splitting on / is an unquoted expansion, so globbing must be off or a path
   # containing * would expand against the filesystem. Restore the previous
@@ -552,6 +607,98 @@ cp_check() {
   return 0
 }
 
+# ---- guard-disabling writes (every session; ADR 0097) ------------------
+# What a session could do in Bash to run later sessions without the guards,
+# where the OS lock does not reach: rename or replace the config dir (or
+# ~/.claude.json, which deny_names refuses by name), write its
+# settings.local.json or guard-state/, point a later launch at another config
+# dir, or launch claude with other settings. Matched as nouns, reads included,
+# as before: the verb surface is open-ended. A repository's
+# .claude/settings*.json and .claude/hooks/ are guard-security's.
+gd_deny() {
+  cat >&2 <<EOF
+BLOCKED by guard-paths: $1
+Target: $2
+
+This would let a later session start without the guards: the config
+directory itself, its settings.local.json or guard-state/, Claude Code's own
+.claude.json, CLAUDE_CONFIG_DIR, or a claude launch with other settings. The
+OS lock on the control plane does not cover these, so this guard does.
+
+Reading the control plane is not blocked: cat, grep and ls on the files
+inside it work, as do the Read and Grep tools. Do not look for another route,
+and do not set HOOK_ALLOW_PATHS yourself; that is the operator's decision.
+EOF
+  exit 2
+}
+
+# 0 unless a mention of CLAUDE_CONFIG_DIR sets it: the name followed by `=`,
+# `+=` or `:=` (an assignment, `export NAME=`, `${NAME:=...}`, `NAME=...`
+# written to a profile, `environ["NAME"]=` in interpreter code), or preceded by
+# a command or call that sets a variable (`export`, `declare -x`, fish's
+# `set -Ux`, csh's `setenv`, `putenv(`, `setdefault(`). A later shell that sets
+# it starts claude on a config dir without the guards. Reading or searching for
+# the name (`$NAME`, `printenv NAME`, `grep -rn NAME`) passes.
+gd_ccd_set_re_pre='(^|[^A-Za-z0-9_])(export|declare|typeset|readonly|local|setenv|set|read|for|printf[[:space:]]+-v)([[:space:]]+-[A-Za-z-]+)*[[:space:]]+[\"'"'"']*$|(putenv|setenv|Setenv|setdefault|set_var)\([[:space:]]*[\"'"'"']*$'
+gd_ccd_set_re_post='^[\"'"'"']*\]?[\"'"'"']*[[:space:]]*(\+=|:=|=[^=]|=$)'
+gd_ccd_reads_only() {
+  local c="$1" pre post
+  while [[ "$c" == *CLAUDE_CONFIG_DIR* ]]; do
+    pre=${c%%CLAUDE_CONFIG_DIR*}
+    post=${c#*CLAUDE_CONFIG_DIR}
+    [[ "$pre" =~ $gd_ccd_set_re_pre ]] && return 1
+    [[ "$post" =~ $gd_ccd_set_re_post ]] && return 1
+    c=$post
+  done
+  return 0
+}
+
+gd_hit() {   # $1 = a normalised absolute path
+  local r
+  for r in "${gd_roots[@]}"; do
+    [[ "$1" == "$r" || "$1" == "$r"/* ]] && return 0
+  done
+  for r in "${gd_files[@]}" "${cp_exact[@]}"; do
+    [[ "$1" == "$r" ]] && return 0
+  done
+  return 1
+}
+
+gd_scan_cmd() {
+  local c="$1" frag reset_f=1
+  # Also with every quote and backslash dropped: the shell joins
+  # `CLAUDE_CONF''IG_DIR=` and `"--sett""ings"` back into the plain words.
+  local cq="${c//[\"\'\\]/}"
+  { gd_ccd_reads_only "$c" && gd_ccd_reads_only "$cq"; } \
+    || gd_deny "a shell command that sets CLAUDE_CONFIG_DIR" "$1"
+  [[ "$c" =~ $gd_launch_re || "$cq" =~ $gd_launch_re ]] \
+    && gd_deny "a shell command with a claude launch naming --settings or --setting-sources" "$1"
+  c="${c//\$\{HOME\}/${HOME:-}}";             c="${c//\$HOME/${HOME:-}}"
+  c="${c//\$\{CLAUDE_CONFIG_DIR\}/$cp_home}"; c="${c//\$CLAUDE_CONFIG_DIR/$cp_home}"
+  c="${c//\~\//${HOME:-}/}"
+  # Split as the strict scan below splits, so a path welded to quotes, a
+  # redirect or a --flag= is still a fragment; each is resolved against the
+  # hook's cwd. A backslash splits too, so an escaped quote (`\"$HOME/.claude\"`
+  # inside `bash -c "..."`) leaves no backslash on the path. A relative
+  # `.claude` after a `cd ~` is not seen here; guard-security follows the
+  # `cd` and refuses a move or removal of it.
+  [[ -o noglob ]] && reset_f=0
+  set -f
+  local IFS=$' \t\n\047\042\134(),;|&<>={}:'
+  for frag in $c; do
+    [[ "$frag" == *[/.]* ]] || continue
+    case "${frag##*/}" in
+      .claude.json|.claude.json.backup*)
+        gd_deny "shell command naming Claude Code's own config file" "$1" ;;
+    esac
+    cp_norm "$frag"
+    gd_hit "$cp_n" && gd_deny "shell command naming the config dir itself, its settings.local.json or its guard-state/" "$1"
+  done
+  (( reset_f )) && set +f
+  return 0
+}
+
+# ---- strict scan (autonomous plan runs only; ADR 0097) ------------------
 # Whole-string scan, in addition to the token loop. The token loop cannot see
 # inside `python3 -c '...'`, a heredoc, or a no-space redirect — but each of
 # those must still contain the literal path, so match the string as well.
@@ -560,6 +707,8 @@ cp_check() {
 # as "mutating" is semantic detection, which must never be the sole defence,
 # and the verb surface (sed -i, tee, >, cp, patch, find -exec,
 # python3 -c, ...) is open-ended. A path set is enumerable; a verb set is not.
+# An interactive session no longer runs it: the kernel refuses its writes to
+# the locked control plane, and a read there protects nothing (ADR 0097).
 cp_scan_cmd() {
   local c="$1" r frag reset_f=1
   c="${c//\$\{HOME\}/${HOME:-}}";             c="${c//\$HOME/${HOME:-}}"
@@ -740,16 +889,23 @@ fi
 # Two layers, both inside a git repository (the nearest ancestor holding a
 # .git file or directory, so a worktree is its own repository):
 #
-# 1. Always refused, in every repository and for every tool but Read: the
-#    repository's harness and controls. .claude/ (settings, hooks, the
+# 1. Refused in an autonomous plan run only (ADR 0097), in every repository
+#    and for every tool but Read and Grep: the repository's harness and
+#    controls. .claude/ (settings, hooks, the
 #    project's rules directory, agents, commands, skills, the Trimtab lock,
 #    the write allowlist itself) except .claude/worktrees/; a .claude
 #    directory or file below the root, which Claude Code loads as harness
 #    when it works there; CLAUDE.md and CLAUDE.local.md at any depth;
 #    .github/; CODEOWNERS (root and docs/);
-#    the scanner exemption lists; and the authorised plans. A Bash command
-#    naming one of these paths is refused the same way, reads included: as
-#    with the control plane, a path set is enumerable and a verb set is not.
+#    the scanner exemption lists; and the authorised plans. In a run, a Bash
+#    command naming one of these paths is refused the same way, reads
+#    included: a path set is enumerable and a verb set is not.
+#    An interactive session may change them: the default branch's rulesets
+#    and the merge-authority approval gate them before main. Only the write
+#    allowlist itself stays refused to its Edit-family tools, since it is
+#    layer 2's own input. A repository's .claude/settings*.json and
+#    .claude/hooks/ are refused in every session by guard-security
+#    (ADR 0011), and the guard-disabling checks above stay on.
 # 2. Default-deny, only where the repository has .claude/write-allowlist:
 #    an Edit, Write, MultiEdit or NotebookEdit outside the listed globs is
 #    refused. One glob per line, relative to the repository root, `#`
@@ -777,6 +933,9 @@ fi
 # docs/adr/0039-guard-paths-refuses-the-harness-and-enforces-a-write-allowlist.md.
 hl_on=1
 [[ "${HOOK_ALLOW_HARNESS:-0}" == "1" ]] && hl_on=0
+# The session's mode as the classifier decides it for the call's cwd, once per
+# call: autonomous or interactive, or "" until a check needs it (ADR 0097).
+gp_mode=""
 
 # Spelt in two pieces so the base's citation test, which refuses any plans
 # directory path in a tracked file, does not read this as a citation.
@@ -820,6 +979,7 @@ case "$tool" in
     if (( hl_on )); then
     (( hl_sm_ok )) || deny "the session-mode classifier (hooks/session-mode.sh) is missing, so the enforcement gate cannot be judged (fail closed; ADR 0063 §3)" "$gp_where"
     sm_classify "$gp_where" "$sid"
+    gp_mode="$sm_mode"
     if [[ "$sm_mode" == autonomous ]]; then
       command -v python3 >/dev/null 2>&1 || deny "python3 is not available, so the enforcement gate cannot be read (fail closed; ADR 0063 §3)" "$gp_where"
       python3 -P -I -S -c '' >/dev/null 2>&1 || deny "python3 3.11 or later is not available, so the enforcement gate cannot be read (fail closed)" "$gp_where"
@@ -1105,7 +1265,22 @@ hl_check_abs() {   # $1 = absolute path, $2 = write tool 1/0, $3 = reason, $4 = 
   hl_find_root "$abs" || return 0
   [[ "$abs" == "$hl_root" ]] && return 0
   rel="${abs#"$hl_root"/}"
-  hl_refused "$rel" && hl_deny "$3 (repository harness or control)" "$4"
+  # Layer 3's mode, decided once per write by the classifier the SessionStart
+  # hook also uses (ADR 0041). Without the classifier no write can be judged.
+  # Bash words reach this only in a run (the strict scan), so they are judged
+  # as a run's.
+  local auto=1 has_list=0
+  if (( $2 )); then
+    (( hl_sm_ok )) || hl_deny "the session-mode classifier (hooks/session-mode.sh) is missing, so no write can be judged (fail closed)" "$4"
+    sm_classify "$hl_root" "$sid"
+    [[ "$sm_mode" == autonomous ]] || auto=0
+  fi
+  # Layer 1 binds a run only (ADR 0097); the write allowlist binds everyone.
+  if (( auto )); then
+    hl_refused "$rel" && hl_deny "$3 (repository harness or control)" "$4"
+  elif [[ "${rel,,}" == .claude/write-allowlist ]]; then
+    hl_deny "$3 (the repository's write allowlist)" "$4"
+  fi
   # A .claude directory that is itself a link puts the allowlist (and the
   # rest of the harness) outside the reviewed tree, where a regular file at
   # the end of the link would pass the check below. Refuse every write in
@@ -1113,13 +1288,7 @@ hl_check_abs() {   # $1 = absolute path, $2 = write tool 1/0, $3 = reason, $4 = 
   if (( $2 )) && [[ -L "$hl_root/.claude" ]]; then
     hl_deny "the repository's .claude is a symlink; its allowlist cannot be trusted (fail closed)" "$4"
   fi
-  # Layer 3's mode, decided once per write by the classifier the SessionStart
-  # hook also uses (ADR 0041). Without the classifier no write can be judged.
-  local auto=0 has_list=0
   if (( $2 )); then
-    (( hl_sm_ok )) || hl_deny "the session-mode classifier (hooks/session-mode.sh) is missing, so no write can be judged (fail closed)" "$4"
-    sm_classify "$hl_root" "$sid"
-    [[ "$sm_mode" == autonomous ]] && auto=1
     [[ -e "$hl_root/.claude/write-allowlist" || -L "$hl_root/.claude/write-allowlist" ]] && has_list=1
     if (( auto && ! has_list )); then
       hl_deny "autonomous plan run ($sm_signals) in a repository with no write allowlist (fail closed; ADR 0041)" "$4"
@@ -1222,10 +1391,176 @@ case "$tool" in
   *)    hl_check "$file" 1 "write to" ;;
 esac
 
+# A file written outside a repository (or in one rooted at or above the home
+# directory, a dotfiles checkout) that names CLAUDE_CONFIG_DIR or launches
+# claude with --settings or --setting-sources: a shell profile, an
+# environment.d file or a launcher in ~/bin would start a later session on
+# other settings, outside every review. parse() raised the flag; anything but
+# 0 counts, so a parser that did not emit it refuses. A repository's files
+# reach a launch only through a merge (or, for .envrc, `direnv allow`). Only
+# a file a shell, a session or a launch reads is judged (gd_launch_file):
+# notes, drafts and scratch files may name the variable. Not lifted by
+# HOOK_ALLOW_HARNESS (ADR 0097).
+gd_launch_file() {   # $1 = a normalised absolute path
+  local p="${1,,}"
+  case "${p##*/}" in
+    .bashrc|.bash_profile|.bash_login|.bash_logout|.profile|.zshrc|.zshenv|.zprofile|.zlogin|.zlogout|.kshrc|.cshrc|.tcshrc|.login|.logout|.xprofile|.xsession|.xsessionrc|.xinitrc|.pam_environment|.envrc|.inputrc|rc|environment|*.sh|*.bash|*.zsh|*.fish|*.desktop|*.service|*.conf|*.env)
+      return 0 ;;
+  esac
+  case "$p" in
+    */bin/*|*/environment.d/*|*/profile.d/*|*/.config/fish/*|*/systemd/*|*/autostart/*|*/plasma-workspace/env/*|*/.ssh/*|*/.config/zsh/*|*/.config/bash/*|*/.config/sh/*)
+      return 0 ;;
+  esac
+  return 1
+}
+case "$tool" in
+  Read|Grep) ;;
+  *)
+    if [[ -n "$file" && "$wflag" != 0 ]]; then
+      cp_norm "$file"
+      if gd_launch_file "$cp_n" && { ! hl_find_root "$cp_n" \
+         || [[ -n "${HOME:-}" && ( "${HOME%/}" == "$hl_root" || "${HOME%/}" == "$hl_root"/* ) ]]; }; then
+        gd_deny "a file written outside a repository that names CLAUDE_CONFIG_DIR or launches claude with --settings or --setting-sources" "$file"
+      fi
+    fi ;;
+esac
+
 # ---- bash commands -----------------------------------------------------
+# A Bash word with a glob character reads whatever the shell expands it to,
+# which the literal deny-list check never sees: `cat ~/.claude/.cred*` read
+# the Claude login. Expand it as the shell would (bash's own pathname
+# expansion, no exec; a pattern component that starts with `.` matches dot
+# files, as in the shell, and `*` does too when the command turns dotglob on)
+# and put every match through the deny lists. Only the deny lists: an
+# interactive session's harness and control-plane globs stay allowed
+# (ADR 0097); a run's are judged by hl_glob_hits as before. The bounds are
+# hl_glob_max_parts and hl_glob_max_hits, failing closed, for the reason
+# given there: a hook killed at its timeout does not block.
+dl_glob_check() {   # $1 = a Bash word containing * ? or [
+  local w="$1" m b n=0 restore_f=0 restore_dot=0 restore_null=0
+  local -a hits=() parts=() pats=()
+  # The shell joins quoted pieces into one word, so drop the quotes:
+  # `"$HOME"/.claude/.cred*` is the same word as `$HOME/.claude/.cred*`.
+  w="${w//[\"\']/}"
+  case "$w" in
+    '~')                w="${HOME:-}" ;;
+    '~/'*)              w="${HOME:-}/${w#\~/}" ;;
+    '$HOME/'*)          w="${HOME:-}/${w#\$HOME/}" ;;
+    '${HOME}/'*)        w="${HOME:-}/${w#\$\{HOME\}/}" ;;
+    '$CLAUDE_CONFIG_DIR/'*)   w="$cp_home/${w#\$CLAUDE_CONFIG_DIR/}" ;;
+    '${CLAUDE_CONFIG_DIR}/'*) w="$cp_home/${w#\$\{CLAUDE_CONFIG_DIR\}/}" ;;
+  esac
+  # A relative word is expanded against the call's cwd and against every
+  # directory a `cd` or `pushd` in the command moves to (dl_bases), since the
+  # hook cannot tell which one the word runs in.
+  if [[ "$w" == /* ]]; then
+    pats=( "$w" )
+  else
+    for b in "${dl_bases[@]}"; do pats+=( "${b%/}/$w" ); done
+  fi
+  [[ -o noglob ]] && restore_f=1
+  set -f
+  local IFS=/
+  # shellcheck disable=SC2206
+  parts=( $w )
+  for m in ${parts[@]+"${parts[@]}"}; do
+    [[ "$m" == *[\*\?\[]* ]] && n=$((n + 1))
+  done
+  if (( n > hl_glob_max_parts )); then
+    (( restore_f )) || set +f
+    deny "shell command with a glob too broad to check against the protected files; narrow it" "$1"
+  fi
+  IFS=
+  shopt -q dotglob || restore_dot=1
+  shopt -q nullglob || restore_null=1
+  set +f
+  shopt -s nullglob
+  (( hl_dotglob )) && shopt -s dotglob
+  for b in "${pats[@]}"; do
+    # shellcheck disable=SC2206
+    hits+=( $b )
+  done
+  (( restore_f )) && set -f
+  (( restore_dot )) && shopt -u dotglob
+  (( restore_null )) && shopt -u nullglob
+  (( ${#hits[@]} > hl_glob_max_hits )) \
+    && deny "shell command with a glob too broad to check against the protected files; narrow it" "$1"
+  for m in ${hits[@]+"${hits[@]}"}; do
+    # bash before 5.2 lets `.*` match `.` and `..`; they name the directory
+    # the glob is in, or its parent, not a file the glob reads.
+    [[ "${m##*/}" == . || "${m##*/}" == .. ]] && continue
+    check_path "$m" "shell command with a glob that expands to"
+    # ...and the guard-disabling paths, which every session refuses: a glob
+    # onto the config dir itself, its settings.local.json or guard-state/.
+    cp_norm "$m"
+    gd_hit "$cp_n" && gd_deny "shell command with a glob that expands to the config dir itself, its settings.local.json or its guard-state/" "$1"
+  done
+  return 0
+}
+
+# The directories a relative glob may run in: the call's cwd, then each
+# `cd DIR` or `pushd DIR` in the command, in order (a bare `cd` is the home
+# directory). Over-matching only adds directories to check.
+dl_bases=( "${cwd:-$PWD}" )
+dl_cd_bases() {
+  local rest="$1" cur="${cwd:-$PWD}" t
+  local re='(^|[;&|(){}[:space:]])(cd|pushd)([[:space:]]+([^;&|(){}[:space:]]+))?'
+  while [[ "$rest" =~ $re ]]; do
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+    t="${BASH_REMATCH[4]}"
+    t="${t//[\"\']/}"
+    [[ "$t" == -* ]] && continue
+    case "$t" in
+      ''|'~')             t="${HOME:-}" ;;
+      '~/'*)              t="${HOME:-}/${t#\~/}" ;;
+      '$HOME'|'${HOME}')  t="${HOME:-}" ;;
+      '$HOME/'*)          t="${HOME:-}/${t#\$HOME/}" ;;
+      '${HOME}/'*)        t="${HOME:-}/${t#\$\{HOME\}/}" ;;
+    esac
+    [[ "$t" == /* ]] || t="${cur%/}/$t"
+    cur="$t"
+    dl_bases+=( "$t" )
+  done
+  return 0
+}
+
 # Don't basename a whole command line — that only ever inspects the last
 # token. Pull out every path-shaped argument and check each one.
 if [[ -n "$cmd" ]]; then
+  # An autonomous run keeps every Bash check it had (ADR 0097); an
+  # interactive session gets the deny lists and the guard-disabling scan.
+  # The mode is E21's when it ran; otherwise (HOOK_ALLOW_HARNESS=1) it is
+  # classified here, and a missing classifier counts as a run.
+  if [[ -z "$gp_mode" ]]; then
+    if (( hl_sm_ok )); then
+      sm_classify "${cwd:-$PWD}" "$sid"
+      gp_mode="$sm_mode"
+    else
+      gp_mode=autonomous
+    fi
+  fi
+  dl_cd_bases "$cmd"
+  gp_strict=0
+  [[ "$gp_mode" == autonomous ]] && gp_strict=1
+  # The interactive relaxation rests on the OS lock (scripts/opt/lock.sh), so
+  # it applies only where the lock is visibly in place: the live hooks and
+  # settings.json exist and this user cannot write them (nor the rules, if
+  # present). On a machine without the lock, or after unlock.sh, every session
+  # keeps the strict scan, as before ADR 0097. Fails closed: a missing entry,
+  # or root (who can write anything), counts as unlocked.
+  gp_locked() {
+    [[ -e "$cp_home/hooks" && -e "$cp_home/settings.json" ]] || return 1
+    [[ -w "$cp_home/hooks" || -w "$cp_home/settings.json" ]] && return 1
+    [[ -e "$cp_home/rules" && -w "$cp_home/rules" ]] && return 1
+    return 0
+  }
+  gp_locked || gp_strict=1
+  gp_scan() {
+    gd_scan_cmd "$1"
+    (( gp_strict )) && cp_scan_cmd "$1"
+    return 0
+  }
+
   # The redacting inspector is the sanctioned way to answer "what config
   # exists" without exposing values, so its own invocation must not be
   # blocked by the path scan below. Only exempt a BARE invocation: no shell
@@ -1239,7 +1574,7 @@ if [[ -n "$cmd" ]]; then
     if [[ "${first##*/}" == "env-names.sh" ]]; then
       # Exempt the invocation, not its arguments: the inspector must not become
       # a reading channel into the control plane.
-      cp_scan_cmd "${cmd#"$first"}"
+      gp_scan "${cmd#"$first"}"
       exit 0
     fi
     # Mentioned but not invoked bare (e.g. `git add bin/env-names.sh`,
@@ -1248,7 +1583,7 @@ if [[ -n "$cmd" ]]; then
     # any protected path on the line.
   fi
 
-  cp_scan_cmd "$cmd"
+  gp_scan "$cmd"
 
   # shellcheck disable=SC2086
   for tok in $cmd; do
@@ -1256,12 +1591,13 @@ if [[ -n "$cmd" ]]; then
     tok="${tok#[\"\'(]}"
     [[ "$tok" == -* ]] && continue
     [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || continue
+    check_path "$tok" "shell command referencing"
+    [[ "$tok" == *[\*\?\[]* ]] && dl_glob_check "$tok"
+    (( gp_strict )) || continue
     # Relative tokens resolve against the hook's cwd, which the whole-string
     # scan above cannot do.
     cp_check "$tok" "shell command referencing"
-    tok_n="$cp_n"
-    check_path "$tok" "shell command referencing"
-    hl_check "$tok" 0 "shell command referencing" "$tok_n"
+    hl_check "$tok" 0 "shell command referencing" "$cp_n"
   done
 fi
 
