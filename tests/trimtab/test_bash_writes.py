@@ -176,6 +176,19 @@ class Problems(unittest.TestCase):
 
         self.assertIn("harness or control", found[0])
 
+    def test_a_run_reports_a_shell_write_to_every_harness_class(self):
+        # ADR 0099: guard-paths lets a run's Bash name the harness, so a shell write there
+        # is caught here, after it ran, and by plan-scope at the merge. Every class layer 1
+        # covers must be reported, and the run told to stop.
+        classes = [".claude/rules/layering.md", ".claude/trimtab.json", "CLAUDE.md", "src/CLAUDE.local.md",
+                   ".github/workflows/ci.yml", "CODEOWNERS", "docs/CODEOWNERS", ".gitleaks.toml",
+                   ".trivyignore", ".bandit-allowlist.yml", "src/.claude/skills/x/SKILL.md"]
+        for path in classes:
+            with self.subTest(path=path):
+                found = bw.problems([path], scope(autonomous=True))
+                self.assertTrue(found and "harness or control" in found[0], found)
+        self.assertIn("stop", bw.report(bw.problems(["CLAUDE.md"], scope(autonomous=True)), True))
+
     def test_an_interactive_session_with_no_allowlist_judges_layer_one_only(self):
         self.assertEqual(bw.problems(["Makefile"], scope(allowlist=None)), [])
 

@@ -740,10 +740,10 @@ cp_scan_cmd() {
     # glob word (`CLAUDE*`) is not a bare word: it names whatever it expands to.
     [[ "$frag" == *[/.]* || "$frag" == *[\*\?\[]* ]] || continue
     cp_check "$frag" "shell command referencing the live control plane"
-    # The harness layer is defined further down; it runs here too, so a path
-    # welded into `python3 -c "open('.claude/settings.json','w')"` is seen.
-    # cp_check has just normalised the fragment into cp_n; reuse it.
-    hl_check "$frag" 0 "shell command referencing" "$cp_n"
+    # The repository harness is not judged here (ADR 0099): a run reads its
+    # rules with Bash like any session, and a shell write to the harness is
+    # reported by bash-writes.sh and gated by plan-scope and the merge
+    # authority before main.
   done
   (( reset_f )) && set +f
   return 0
@@ -897,9 +897,11 @@ fi
 #    directory or file below the root, which Claude Code loads as harness
 #    when it works there; CLAUDE.md and CLAUDE.local.md at any depth;
 #    .github/; CODEOWNERS (root and docs/);
-#    the scanner exemption lists; and the authorised plans. In a run, a Bash
-#    command naming one of these paths is refused the same way, reads
-#    included: a path set is enumerable and a verb set is not.
+#    the scanner exemption lists; and the authorised plans. These are the
+#    Edit-family tools' refusals only: Bash may name these paths in a run as
+#    anywhere else (ADR 0099), so a planner can read the rules it must
+#    follow; a shell write is reported by bash-writes.sh and gated by
+#    plan-scope and the merge authority before main.
 #    An interactive session may change them: the default branch's rulesets
 #    and the merge-authority approval gate them before main. Only the write
 #    allowlist itself stays refused to its Edit-family tools, since it is
@@ -1142,14 +1144,18 @@ hl_deny() {
 BLOCKED by guard-paths: $1
 Target: $2
 
-This path is part of the repository's harness or controls (or outside its
-write allowlist). Plan approval never covers these, and neither does a task
-that merely involves them.
+This WRITE is refused: the path is part of the repository's harness or
+controls (or outside its write allowlist). Plan approval never covers these,
+and neither does a task that merely involves them.
+
+Reading is not blocked: the Read and Grep tools, and Bash (cat, ls, grep,
+trimtab rules-for), all read these files in every session. If a plan step
+needs a rule, read it.
 
 If the change is genuinely needed, stop and ask the operator, naming the file.
 The operator lifts this check for a harness-development session by exporting
 HOOK_ALLOW_HARNESS=1 before launching claude. Do not set it yourself, and do
-not look for another route.
+not write the file another way.
 EOF
   exit 2
 }
@@ -1267,8 +1273,8 @@ hl_check_abs() {   # $1 = absolute path, $2 = write tool 1/0, $3 = reason, $4 = 
   rel="${abs#"$hl_root"/}"
   # Layer 3's mode, decided once per write by the classifier the SessionStart
   # hook also uses (ADR 0041). Without the classifier no write can be judged.
-  # Bash words reach this only in a run (the strict scan), so they are judged
-  # as a run's.
+  # A non-write call (Read, Grep) is judged as a run's; Bash words no longer
+  # reach this (ADR 0099).
   local auto=1 has_list=0
   if (( $2 )); then
     (( hl_sm_ok )) || hl_deny "the session-mode classifier (hooks/session-mode.sh) is missing, so no write can be judged (fail closed)" "$4"
@@ -1597,7 +1603,6 @@ if [[ -n "$cmd" ]]; then
     # Relative tokens resolve against the hook's cwd, which the whole-string
     # scan above cannot do.
     cp_check "$tok" "shell command referencing"
-    hl_check "$tok" 0 "shell command referencing" "$cp_n"
   done
 fi
 
