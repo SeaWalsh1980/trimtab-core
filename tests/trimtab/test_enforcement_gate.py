@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from enforcement_fixture import OWNERS, record_text, row_line
-from gh_fake import FakeGh
+from gh_fake import FakeGh, path_of, query_of
 from test_scrub import isolate_git
 from trimtab import cli, guardstate
 from trimtab.enforcement import gate, manifest, record, tools
@@ -831,6 +831,36 @@ class PullRequestRows(PullRequestWorld, World):
         git(self.proj, "update-ref", "refs/remotes/origin/main", self.head)
 
         self.assertEqual(list(self.found(self.gh())), ["E3"])
+
+    def test_refuses_a_pulls_answer_it_cannot_read_as_one_complete_list(self):
+        full_page = [self.pull(number=n, merged_at=None) for n in range(100)]
+        for name, pulls in {"not a list": {"message": "x"}, "a full page": full_page}.items():
+            with self.subTest(name), self.assertRaises(GateError):
+                self.found(self.gh(pulls=pulls))
+
+    def test_reads_a_list_one_short_of_a_full_page(self):
+        almost = [self.pull(number=n, merged_at=None) for n in range(98)] + [self.pull()]
+
+        self.assertEqual(self.found(self.gh(pulls=almost)), {})
+
+    def test_refuses_a_merged_pull_request_with_no_usable_head(self):
+        for name, head in {"no head": None, "a short sha": {"sha": "abc", "ref": "feature"},
+                           "no branch": {"sha": PR_HEAD, "ref": ""}}.items():
+            with self.subTest(name), self.assertRaises(GateError):
+                self.found(self.gh(pulls=[self.pull(head=head)]))
+
+    def test_ignores_a_pulls_row_that_is_not_an_object_and_a_merged_row_with_no_base(self):
+        pulls = ["x", self.pull(base=None), self.pull(base={})]
+
+        self.assertEqual(by_number(self.found(self.gh(pulls=pulls))), list(PR_ROWS))
+
+    def test_reads_the_head_s_pull_requests_once_for_every_row_with_a_bound_page(self):
+        fake = self.gh()
+
+        self.found(fake)
+
+        pulls = f"repos/{PROJECT}/commits/{self.head}/pulls"
+        self.assertEqual([query_of(argv) for argv in fake.argvs() if path_of(argv) == pulls], [{"per_page": "100"}])
 
 
 if __name__ == "__main__":

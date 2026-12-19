@@ -49,8 +49,8 @@ default branch, every attempt.
    that event, from branch `B`, finished, and the job a pass with a runner and steps.
 
 The fact that no agent can write is the merge: a pull request is merged with `merge_commit_sha` equal to the
-default head only by the admin's merge, the same trust the lock already rests on (ADR 0063 §2). Runs of an
-agent's own pull requests are never read.
+default head only by the admin's merge, the same trust the lock already rests on (ADR 0063 §2). No run of a
+pull request the admin has not merged is ever read.
 
 **4. `--server` uses the same function** for E2, E3 and E4 (the lock's field carries each row's event; the
 objects come from the clean fetch it already makes). E22's project half stays exempt there (Amendment 4): its run

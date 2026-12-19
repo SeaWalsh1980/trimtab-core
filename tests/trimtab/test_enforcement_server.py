@@ -60,6 +60,25 @@ class ServerPullRequestRows(PullRequestWorld, ServerWorld):
     def test_shows_no_pull_request_row_when_the_head_is_no_merged_pull_request(self):
         self.assertEqual(by_number(self.shown(self.gh(pulls=[]))), ["E2", "E3", "E4"])  # E22's project half is exempt
 
+    def test_shows_no_pull_request_row_when_the_head_is_not_the_merge_of_one_pull_request(self):
+        for name, pulls in {"open": [self.pull(merged_at=None, state="open")],
+                            "another merge": [self.pull(merge_commit_sha="e" * 40)],
+                            "another base": [self.pull(base={"ref": "release"})],
+                            "two": [self.pull(), self.pull(number=8)]}.items():
+            with self.subTest(name):
+                self.assertEqual(by_number(self.shown(self.gh(pulls=pulls))), ["E2", "E3", "E4"])
+
+    def test_shows_no_pull_request_row_for_a_run_of_another_branch_or_event(self):
+        self.assertEqual(by_number(self.shown(self.gh(run_branch="plan/x"))), ["E2", "E3", "E4"])
+        fake = self.gh(events={"E2": "push", "E3": "pull_request", "E4": "pull_request_target", "E22": "pull_request"})
+        self.assertEqual(list(self.shown(fake)), ["E2"])
+
+    def test_shows_no_pull_request_row_whose_workflow_the_default_branch_no_longer_holds(self):
+        git(self.proj, "rm", "-q", self.jobs["E3"]["workflow"])
+        self.commit_server_lock()
+
+        self.assertEqual(list(self.shown(self.gh())), ["E3"])
+
     def test_e22_needs_no_run_of_its_own_here(self):
         self.assertEqual(self.shown(self.gh(failing="E22")), {})
 
