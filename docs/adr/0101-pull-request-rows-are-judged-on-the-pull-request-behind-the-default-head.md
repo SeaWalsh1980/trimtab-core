@@ -196,4 +196,11 @@ E22 (§1), and the lock's field is compared whole with what the instance gives.
   `facts` run when a label arrives (a `concurrency` group that cancels in progress would).
 - **Residual:** a job skipped because an earlier job failed is also a skip; it is neutral only beside a passing
   attempt of the same job, which is itself a real run.
+- **Residual:** the skip was produced by the workflow as it stood at the pull request's head, and the template
+  comparison reads the file at the default head, which is that pull request's merge. They differ only when the
+  base changed the file after the pull request branched, or a conflict was resolved by hand, both of which the
+  admin sees at merge. Reading the file at the pull request's head too is not done: the gate's fetch holds the
+  default branch only, so a missing object would stop the whole gate.
+- **Accepted:** the comparison is byte for byte, so a copy with different line endings is refused with a message
+  naming the template, not a diff.
 - Two more object reads (the template, only for E22's skipped case); unmeasured (ENG-6.1).

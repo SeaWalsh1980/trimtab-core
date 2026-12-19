@@ -927,7 +927,7 @@ class PullRequestRows(PullRequestWorld, World):
 
     # plan-gate is skipped on every head that is not under `plan/`, and the merged pull request usually is not.
 
-    def test_shows_e22_when_plan_gate_was_skipped_on_a_non_plan_head_and_is_the_template(self):
+    def test_accepts_e22_when_plan_gate_was_skipped_on_a_non_plan_head_and_is_the_template(self):
         self.assertEqual(self.found(self.gh(only_skipped=("E22",))), {})
 
     def test_shows_no_e22_when_the_skipped_workflow_is_not_the_bases_template(self):
