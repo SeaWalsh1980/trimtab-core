@@ -734,6 +734,104 @@ class TheCommand(World):
 
         self.assertEqual(code, 2)
 
+PR_HEAD = "9" * 40  # the head of the pull request that was merged into the default branch
+PR_ROWS = {"E2": "pull_request_target", "E3": "pull_request", "E4": "pull_request_target", "E22": "pull_request"}
+
+
+class PullRequestWorld:
+    """A project whose E2-E4 and E22 jobs run only on pull-request events, as a mixin over `World`: the answers
+    for the pull request merged as the default branch's head and for its runs."""
+
+    def setUp(self):
+        super().setUp()
+        for rid, event in PR_ROWS.items():
+            self.jobs[rid]["event"] = event
+            workflow = self.proj / self.jobs[rid]["workflow"]
+            workflow.parent.mkdir(parents=True, exist_ok=True)
+            workflow.write_text("name: x\n")
+        self.trimtab_sha = self.commit_instance()
+        self.head = self.commit_lock(self.trimtab_sha)
+
+    def pull(self, **overrides):
+        row = {"number": 7, "state": "closed", "merged_at": "2026-12-01T00:00:00Z", "merge_commit_sha": self.head,
+               "base": {"ref": "main"}, "head": {"sha": PR_HEAD, "ref": "feature"}}
+        row.update(overrides)
+        return row
+
+    def gh(self, pulls=None, failing=None, run_branch="feature", events=None, **kwargs):
+        fake = super().gh(**kwargs)
+        events = events or PR_ROWS
+        runs = [run(self.head, self.jobs["E1"]["workflow"], 100, branch="main")]
+        answers = {f"repos/{PROJECT}/actions/runs/100/jobs": json.dumps({"jobs": [job(self.head, "e1")]}),
+                   f"repos/{PROJECT}/commits/{self.head}/pulls":
+                       json.dumps([self.pull()] if pulls is None else pulls)}
+        for n, (rid, event) in enumerate(events.items(), start=1):
+            ref = self.jobs[rid]
+            runs.append(run(PR_HEAD, ref["workflow"], 100 + n, event=event, branch=run_branch))
+            answers[f"repos/{PROJECT}/actions/runs/{100 + n}/jobs"] = json.dumps(
+                {"jobs": [job(PR_HEAD, ref["job"], "failure" if rid == failing else "success")]})
+        answers[f"repos/{PROJECT}/actions/runs"] = json.dumps({"workflow_runs": runs})
+        fake.answers.update(answers)
+        return fake
+
+
+class PullRequestRows(PullRequestWorld, World):
+    """E2-E4 and E22 run on pull-request events, so no push run on the default branch ever shows them: the gate
+    judges them on the pull request whose merge is the default branch's head (ADR 0101)."""
+
+    def test_shows_rows_whose_jobs_ran_only_on_pull_request_events(self):
+        self.assertEqual(self.found(), {})
+
+    def test_the_lock_field_names_the_event_of_a_pull_request_row_and_leaves_push_out(self):
+        jobs = gate.derive_lock_enforcement(self.inst, self.trimtab_sha, PROJECT, git=self.git)["jobs"]
+
+        self.assertEqual({rid: ref.get("event") for rid, ref in jobs.items()},
+                         {"E1": None, **PR_ROWS})
+
+    def test_refuses_a_lock_whose_field_does_not_name_the_instances_events(self):
+        field = gate.derive_lock_enforcement(self.inst, self.trimtab_sha, PROJECT, git=self.git)
+        del field["jobs"]["E2"]["event"]
+        lock = {"trimtab_sha": self.trimtab_sha, "id_prefix": "CT", "schema_version": 2, "base_sha": self.base_sha,
+                "enforcement": field}
+        (self.proj / ".claude" / "trimtab.json").write_text(json.dumps(lock))
+        self.head = commit_all(self.proj, "a field that drops an event")
+        git(self.proj, "update-ref", "refs/remotes/origin/main", self.head)
+
+        with self.assertRaises(GateError):
+            self.gather(self.gh())
+
+    def test_shows_no_row_whose_pull_request_job_failed(self):
+        self.assertEqual(list(self.found(self.gh(failing="E3"))), ["E3"])
+
+    def test_still_needs_a_push_run_for_a_row_that_names_none(self):
+        fake = self.gh()
+        fake.answers[f"repos/{PROJECT}/actions/runs/100/jobs"] = json.dumps({"jobs": [job(self.head, "e1", "failure")]})
+
+        self.assertEqual(list(self.found(fake)), ["E1"])
+
+    def test_shows_no_pull_request_row_when_the_head_is_no_merged_pull_request(self):
+        for name, pulls in {"none": [], "open": [self.pull(merged_at=None, state="open")],
+                            "another merge": [self.pull(merge_commit_sha="e" * 40)],
+                            "another base": [self.pull(base={"ref": "release"})],
+                            "two": [self.pull(), self.pull(number=8)]}.items():
+            with self.subTest(name):
+                self.assertEqual(by_number(self.found(self.gh(pulls=pulls))), list(PR_ROWS))
+
+    def test_shows_no_pull_request_row_for_a_run_of_another_branch_than_the_pull_requests(self):
+        self.assertEqual(by_number(self.found(self.gh(run_branch="plan/x"))), list(PR_ROWS))
+
+    def test_shows_no_pull_request_row_with_only_a_push_run(self):
+        fake = self.gh(events={"E2": "push", "E3": "pull_request", "E4": "pull_request_target", "E22": "pull_request"})
+
+        self.assertEqual(list(self.found(fake)), ["E2"])
+
+    def test_shows_no_pull_request_row_whose_workflow_the_default_branch_no_longer_holds(self):
+        git(self.proj, "rm", "-q", self.jobs["E3"]["workflow"])
+        self.head = commit_all(self.proj, "drop the facts workflow")
+        git(self.proj, "update-ref", "refs/remotes/origin/main", self.head)
+
+        self.assertEqual(list(self.found(self.gh())), ["E3"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,16 @@ class ReadsTheEnforcementKey(unittest.TestCase):
         self.assertEqual((found.enforcement_record, found.enforcement_jobs["owner/project"]["E1"].job),
                          (GOOD["record"], "check-4"))
 
+    def test_reads_the_event_a_pull_request_row_runs_on_and_defaults_the_rest_to_push(self):
+        job = GOOD["projects"]["owner/project"]["E1"]
+
+        found = parsed({**GOOD, "projects": {"owner/project": {
+            "E1": job, "E22": {**job, "event": "pull_request"}, "E2": {**job, "event": "pull_request_target"}}}})
+
+        jobs = found.enforcement_jobs["owner/project"]
+        self.assertEqual((jobs["E1"].event, jobs["E22"].event, jobs["E2"].event),
+                         ("push", "pull_request", "pull_request_target"))
+
     def test_an_instance_without_it_names_nothing(self):
         found = instance.parse(BASE)
 
@@ -47,7 +57,12 @@ class ReadsTheEnforcementKey(unittest.TestCase):
             "job not an object": {**GOOD, "projects": {"owner/project": {"E1": "check"}}},
             "workflow outside workflows": {**GOOD, "projects": {"owner/project": {"E1": {**job, "workflow": "ci.yml"}}}},
             "job name with a line break": {**GOOD, "projects": {"owner/project": {"E1": {**job, "job": "a\nb"}}}},
-            "unknown job key": {**GOOD, "projects": {"owner/project": {"E1": {**job, "event": "push"}}}},
+            "unknown job key": {**GOOD, "projects": {"owner/project": {"E1": {**job, "retries": 3}}}},
+            "a pull-request event for a push row": {**GOOD, "projects": {"owner/project": {
+                "E1": {**job, "event": "pull_request"}}}},
+            "an event the rows do not run on": {**GOOD, "projects": {"owner/project": {
+                "E2": {**job, "event": "workflow_run"}}}},
+            "an event that is not a string": {**GOOD, "projects": {"owner/project": {"E2": {**job, "event": ["push"]}}}},
         }
         for name, value in bad.items():
             with self.subTest(name), self.assertRaises(InstanceFileError):

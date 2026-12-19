@@ -13,8 +13,8 @@ from unittest import mock
 
 from enforcement_fixture import OWNERS, record_text, row_line
 from gh_fake import FakeGh
-from test_enforcement_gate import (BASE_ROWS, BASE_REPO, PROJECT, PROJECT_ROWS, RECORD, World, by_number, commit_all,
-                                   git, problems)
+from test_enforcement_gate import (BASE_ROWS, BASE_REPO, PROJECT, PROJECT_ROWS, RECORD, PullRequestWorld, World,
+                                   by_number, commit_all, git, problems)
 from trimtab import cli, config as project_config, guardstate
 from trimtab.enforcement import gate, tools
 from trimtab.enforcement.gate import GateError
@@ -42,6 +42,26 @@ class ServerWorld(World):
 
     def shown(self, fake=None):
         return problems(gate.decide(self.server(fake)))
+
+
+class ServerPullRequestRows(PullRequestWorld, ServerWorld):
+    """Server mode judges E2-E4 on the merged pull request too, and E22's project half stays the running job."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit_server_lock()
+
+    def test_shows_rows_whose_jobs_ran_only_on_pull_request_events(self):
+        self.assertEqual(self.shown(), {})
+
+    def test_shows_no_pull_request_row_whose_job_failed(self):
+        self.assertEqual(list(self.shown(self.gh(failing="E3"))), ["E3"])
+
+    def test_shows_no_pull_request_row_when_the_head_is_no_merged_pull_request(self):
+        self.assertEqual(by_number(self.shown(self.gh(pulls=[]))), ["E2", "E3", "E4"])  # E22's project half is exempt
+
+    def test_e22_needs_no_run_of_its_own_here(self):
+        self.assertEqual(self.shown(self.gh(failing="E22")), {})
 
 
 class ServerGathers(ServerWorld):
