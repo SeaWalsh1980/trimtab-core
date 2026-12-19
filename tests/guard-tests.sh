@@ -1630,7 +1630,7 @@ HOME="$T5_H"; unset CLAUDE_CONFIG_DIR
 mkdir -p "$T5_H/.claude/hooks"; : > "$T5_H/.claude/settings.json"
 t guard-paths.sh 2 "t5 unlocked: cat a live rule stays refused"  "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
 t guard-paths.sh 2 "t5 unlocked: sed -i on a live hook stays refused" "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/hooks/x.sh"}')"
-t guard-paths.sh 2 "t5 unlocked: grep over a repository's .claude stays refused" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+t guard-paths.sh 0 "t5 unlocked (ADR 0099): grep over a repository's .claude" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
 chmod a-w "$T5_H/.claude/settings.json"
 t guard-paths.sh 2 "t5 half-locked: writable hooks keep the strict scan" "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
 rm -rf "$T5_H/.claude/hooks"

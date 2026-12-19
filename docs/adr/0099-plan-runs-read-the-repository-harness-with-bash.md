@@ -13,9 +13,15 @@ live control plane in a run (ADR 0002, kept by ADR 0097), the guard-disabling
 checks, the deny lists (ADR 0094), the write allowlist and plan scope
 (ADR 0040, 0041) are unchanged.
 
-Changes base expectations of the guard matrix. The case
-`t5 run: grep -rn over a repository's .claude` used to be refused and now
-passes.
+Changes base expectations of the guard matrix. Twelve cases that used to be
+refused now pass:
+- ten `run:` harness and glob cases;
+- `t5 run: grep -rn over a repository's .claude`;
+- `t5 unlocked: grep over a repository's .claude`.
+
+The last one is an interactive session on an unlocked machine. That session
+still runs the strict scan (ADR 0097), and the scan now judges only the
+control plane, not the repository harness.
 
 ## Context
 
