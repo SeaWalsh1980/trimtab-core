@@ -71,17 +71,138 @@ elif [[ -e "$INSTANCE/.git" ]]; then
 fi
 
 # 2. Read instance.json and validate it, with the same rules as the base
-#    package's instance reader (a test pins their agreement, key for key).
+#    package's instance reader (a test pins their agreement, key for key: it
+#    derives every key set from trimtab/instance.py, so a key the reader gains
+#    fails the test until this block learns it; ADR 0102).
 fields=$(python3 -I - "$INSTANCE/instance.json" <<'PY'
 import json, re, sys
 from pathlib import PurePosixPath
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}")
 APP_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,33}\[bot\]")
+WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml")
+JOB_NAME = re.compile(r"[^\x00-\x1f]{1,100}")
+RECORD = re.compile(r"docs/adr/[0-9]{4}-[a-z0-9-]+\.md")
+ROW_ID = re.compile(r"E([1-9]|1[0-9]|2[0-3])")
+TAG = re.compile(r"\[[a-z-]{1,20}\]")
+LABEL = re.compile(r"[^\x00-\x1f]{1,50}")
+CONTROL = re.compile(r"[\x00-\x1f]")
+EVENTS = ("pull_request", "pull_request_target", "push", "workflow_run")
+PR_EVENTS = ("pull_request", "pull_request_target")  # ADR 0101; trimtab/config.py
+PR_ROWS = ("E2", "E3", "E4", "E22")
+TAGS = ("fixed", "wrong", "intentional", "moot", "deferred")
+FIX_LIST_LIMIT, FIX_ITEM_LIMIT = 200, 300
 def bad(why):
     print(f"instance.json: {why}", file=sys.stderr); sys.exit(1)
 def repo(value):
     return isinstance(value, str) and REPO.fullmatch(value) and not ({".", ".."} & set(value.split("/")))
+def keys(obj, allowed, where):
+    for key in obj:
+        if key in ("cloud", "routines"):
+            bad(f"{where}{key}: no file holds routine or environment IDs; remove the key")
+        if key not in allowed:
+            bad(f"{where}{key}: unknown key")
+def job_ref(ref, where):
+    if not isinstance(ref, dict):
+        bad(f"{where} must be an object")
+    keys(ref, ("workflow", "job"), where + ".")
+    workflow, job = ref.get("workflow"), ref.get("job")
+    if not isinstance(workflow, str) or not WORKFLOW.fullmatch(workflow):
+        bad(f"{where}.workflow must be a workflow file under the Actions workflows folder")
+    if not isinstance(job, str) or not JOB_NAME.fullmatch(job):
+        bad(f"{where}.job must be a job name of 1-100 printable characters")
+    return (workflow, job)
+def bound(value, key, top):
+    if value is not None and (type(value) is not int or not 1 <= value <= top):
+        bad(f"{key} must be a whole number from 1 to {top}")
+def enforcement(obj):
+    if not isinstance(obj, dict):
+        bad("enforcement must be an object")
+    keys(obj, ("record", "projects"), "enforcement.")
+    record = obj.get("record")
+    if not isinstance(record, str) or not RECORD.fullmatch(record):
+        bad("enforcement.record must be docs/adr/NNNN-name.md")
+    projects = obj.get("projects", {})
+    if not isinstance(projects, dict):
+        bad("enforcement.projects must be an object")
+    seen = set()
+    for name, rows in projects.items():
+        if not repo(name):
+            bad("enforcement.projects key must be owner/name, never a URL, and no part may be . or ..")
+        if name.casefold() in seen:
+            bad(f"enforcement.projects names {name} twice, in different cases")
+        seen.add(name.casefold())
+        if not isinstance(rows, dict):
+            bad(f"enforcement.projects.{name} must be an object")
+        for rid, ref in rows.items():
+            where = f"enforcement.projects.{name}.{rid}"
+            if not ROW_ID.fullmatch(rid):
+                bad(f"{where}: not a row id E1-E23")
+            if not isinstance(ref, dict):
+                bad(f"{where} must be an object")
+            keys(ref, ("workflow", "job", "event"), where + ".")
+            workflow, job = ref.get("workflow"), ref.get("job")
+            if not isinstance(workflow, str) or not WORKFLOW.fullmatch(workflow):
+                bad(f"{where}.workflow must be .github/workflows/<file>.yml")
+            if not isinstance(job, str) or not JOB_NAME.fullmatch(job):
+                bad(f"{where}.job must be a job name of 1-100 printable characters")
+            event = ref.get("event", "push")
+            if event != "push" and (event not in PR_EVENTS or rid not in PR_ROWS):
+                bad(f"{where}.event must be push, or for {', '.join(PR_ROWS)} one of {', '.join(PR_EVENTS)}")
+def review(obj):
+    if not isinstance(obj, dict):
+        bad("review must be an object")
+    keys(obj, ("run", "facts", "login", "rerequest_label", "tags", "review_minutes", "watch_hours",
+               "comment_policy"), "review.")
+    run = obj.get("run")
+    if not isinstance(run, dict):
+        bad("review.run must be an object")
+    keys(run, ("workflow", "job", "event"), "review.run.")
+    if run.get("event") not in EVENTS:
+        bad(f"review.run.event must be one of {sorted(EVENTS)}")
+    run_ref = job_ref({k: v for k, v in run.items() if k in ("workflow", "job")}, "review.run")
+    if job_ref(obj.get("facts"), "review.facts") == run_ref:
+        bad("review.facts must be a different job from review.run")
+    login = obj.get("login")
+    if not isinstance(login, str) or not (LOGIN.fullmatch(login) or APP_LOGIN.fullmatch(login)):
+        bad("review.login must be a GitHub login")
+    label = obj.get("rerequest_label")
+    if not isinstance(label, str) or not LABEL.fullmatch(label):
+        bad("review.rerequest_label must be a label name")
+    tags = obj.get("tags")
+    if not isinstance(tags, dict) or set(tags) != set(TAGS):
+        bad(f"review.tags must name exactly {sorted(TAGS)}")
+    if not all(isinstance(v, str) and TAG.fullmatch(v) for v in tags.values()) or len(set(tags.values())) != len(TAGS):
+        bad("review.tags: each tag is a distinct word in square brackets, such as [fixed]")
+    policy = obj.get("comment_policy", "all")
+    if not isinstance(policy, str) or policy not in ("all", "blocking-only"):
+        bad('review.comment_policy must be "all" or "blocking-only"')
+    bound(obj.get("review_minutes"), "review.review_minutes", 24 * 60)
+    bound(obj.get("watch_hours"), "review.watch_hours", 24 * 14)
+def strings(value, key):
+    if not isinstance(value, list) or len(value) > FIX_LIST_LIMIT:
+        bad(f"{key} must be a list of at most {FIX_LIST_LIMIT} strings")
+    for item in value:
+        if not isinstance(item, str) or not 1 <= len(item) <= FIX_ITEM_LIMIT or CONTROL.search(item):
+            bad(f"{key}: each entry is 1-{FIX_ITEM_LIMIT} printable characters")
+    if len(set(value)) != len(value):
+        bad(f"{key} names an entry twice")
+    return value
+def fix_limits(obj):
+    if not isinstance(obj, dict):
+        bad("fix_limits must be an object")
+    keys(obj, ("markers", "thresholds"), "fix_limits.")
+    if "markers" in obj:
+        markers = strings(obj["markers"], "fix_limits.markers")
+        if not markers:
+            bad("fix_limits.markers must name at least one marker, or be left out for the defaults")
+        if any(not "".join(m.split()) for m in markers):
+            bad("fix_limits.markers: a marker needs a character other than whitespace")
+    for pattern in strings(obj["thresholds"], "fix_limits.thresholds") if "thresholds" in obj else ():
+        try:
+            re.compile(pattern)
+        except re.error:
+            bad("fix_limits.thresholds: a pattern does not compile")
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
 except (OSError, ValueError):
@@ -91,7 +212,8 @@ if not isinstance(data, dict):
 for key in data:
     if key in ("cloud", "routines"):
         bad(f"{key}: no file holds routine or environment IDs; remove the key")
-    if key not in ("schema_version", "repo", "base", "guards", "accounts"):
+    if key not in ("schema_version", "repo", "base", "guards", "accounts", "enforcement", "secret_scan", "review",
+                   "fix_limits"):
         bad(f"{key}: unknown key")
 version = data.get("schema_version")
 if type(version) is not int or version != 1:
@@ -136,6 +258,14 @@ if "secrets_patterns" in guards:
     if (not isinstance(path, str) or not path or path.startswith(("/", "~")) or "\\" in path
             or ".." in PurePosixPath(path).parts):
         bad("guards.secrets_patterns must be a path inside the instance, relative, with no '..' and no leading '~'")
+if "enforcement" in data:
+    enforcement(data["enforcement"])
+if "secret_scan" in data:
+    job_ref(data["secret_scan"], "secret_scan")
+if "review" in data:
+    review(data["review"])
+if "fix_limits" in data:
+    fix_limits(data["fix_limits"])
 print(base["repo"], sha)
 PY
 ) || die "instance.json is invalid (see above); nothing was changed"

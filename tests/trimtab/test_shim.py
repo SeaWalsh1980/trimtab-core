@@ -5,14 +5,20 @@ fixture repository for the one URL the shim may build. The shim itself takes no
 URL from anywhere. No test reaches the network.
 """
 
+import contextlib
+import copy
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from trimtab import config
 from trimtab import instance as instance_file
 
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -20,6 +26,96 @@ SHIM = CHECKOUT / "shim" / "bootstrap.sh"
 REAL_GIT = shutil.which("git")
 BASE_REPO = "owner/base"
 URL = f"https://github.com/{BASE_REPO}.git"
+
+# ADR 0102: fixtures for the plan-run keys. Every key set below is checked against the reader's own
+# (trimtab/instance.py), so a key it gains fails a test here until the fixture and the shim learn it.
+JOB = {"workflow": ".github/workflows/ci.yml", "job": "lint-test"}
+RECORD = "docs/adr/0063-the-plan-run-enforcement-gate.md"
+REVIEW = {"run": {"workflow": ".github/workflows/review.yml", "job": "review", "event": "pull_request_target"},
+          "facts": {"workflow": ".github/workflows/review.yml", "job": "facts"},
+          "login": "claude[bot]", "rerequest_label": "re-review",
+          "tags": {tag: f"[{tag}]" for tag in sorted(instance_file.TAGS)},
+          "review_minutes": 45, "watch_hours": 12, "comment_policy": "blocking-only"}
+
+
+def full_document(sha):
+    """An instance.json that uses every key the package reads, at every level."""
+    return {"schema_version": 1, "repo": "owner/inst", "base": {"repo": BASE_REPO, "sha": sha},
+            "guards": {"secrets_packs": "none", "secrets_patterns": "private/patterns.tsv"},
+            "accounts": {"admin": "some-owner", "agent": "some-agent", "approver": "some-app[bot]"},
+            "enforcement": {"record": RECORD, "projects": {"owner/proj": {
+                "E1": JOB, "E2": {**JOB, "event": "pull_request_target"}}}},
+            "secret_scan": JOB, "review": REVIEW,
+            "fix_limits": {"markers": ["# noqa"], "thresholds": [r"fail_under\s*=\s*\d+"]}}
+
+
+class Level:
+    """One object inside the document, with the reader's name for the set of keys it may hold."""
+
+    def __init__(self, reader_set, path, document):
+        self.reader_set, self.path, self.document = reader_set, path, document
+        self.full = document
+        for step in path:
+            self.full = self.full[step]
+
+    def place(self, obj):
+        document = copy.deepcopy(self.document)
+        parent = document
+        for step in self.path[:-1]:
+            parent = parent[step]
+        if self.path:
+            parent[self.path[-1]] = obj
+            return document
+        return obj
+
+    def name_of(self, key):
+        """What both refusals must name: the level, or the key itself at the top."""
+        return ".".join(self.path) or key
+
+
+def levels(sha):
+    document = full_document(sha)
+    row = ("enforcement", "projects", "owner/proj", "E2")
+    return [Level(name, path, document) for name, path in (
+        ("TOP", ()), ("BASE", ("base",)), ("GUARDS", ("guards",)), ("ACCOUNTS", ("accounts",)),
+        ("ENFORCEMENT", ("enforcement",)), ("ROW_JOB", row), ("JOB", ("secret_scan",)),
+        ("REVIEW", ("review",)), ("RUN_JOB", ("review", "run")), ("JOB", ("review", "facts")),
+        ("TAGS", ("review", "tags")), ("FIX_LIMITS", ("fix_limits",)))]
+
+
+def package_verdict(data):
+    """None when the reader accepts `data`, else its message."""
+    try:
+        instance_file.parse(json.loads(json.dumps(data)))
+    except instance_file.InstanceFileError as err:
+        return str(err)
+    return None
+
+
+def shim_validator():
+    """The block of bootstrap.sh that python3 -I runs on instance.json, as source."""
+    found = re.search(r"python3 -I - \"\$INSTANCE/instance\.json\" <<'PY'\n(.*?)\nPY\n", SHIM.read_text(), re.DOTALL)
+    assert found, "the shim's inline validator moved: update this extraction"
+    return found.group(1)
+
+
+def shim_verdict(data):
+    """None when the shim's validator accepts `data`, else what it printed to stderr."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as handle:
+        json.dump(data, handle)
+        handle.flush()
+        argv, err = sys.argv, io.StringIO()
+        sys.argv = ["-", handle.name]
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                # The code under test is the shim's own validator, run in-process for speed.
+                exec(compile(shim_validator(), "bootstrap.sh", "exec"), {"__name__": "shim"})  # noqa: S102
+        except SystemExit as stop:
+            assert stop.code == 1, stop.code
+            return err.getvalue().strip()
+        finally:
+            sys.argv = argv
+    return None
 
 
 def git(root, *args):
@@ -567,13 +663,265 @@ class Shim(unittest.TestCase):
         for data, key in cases:
             with self.subTest(data=data):
                 self.write_instance(data)
-                try:
-                    instance_file.parse(json.loads(json.dumps(data)))
-                    package_error = None
-                except instance_file.InstanceFileError as err:
-                    package_error = str(err)
+                package_error = package_verdict(data)
                 out = self.run_shim("--check")
                 self.assertEqual(out.returncode == 0, package_error is None, out.stderr)
                 if key is not None:
                     self.assertIn(key, package_error)
                     self.assertIn(key, out.stderr)
+
+    # ADR 0102: the plan-run keys. The shim's validator is run on its own here (the block
+    # bootstrap.sh feeds to python3 -I, extracted), so the whole key-for-key matrix costs
+    # milliseconds; the end-to-end tests below go through the real shim.
+
+    def test_a_file_with_every_key_of_the_package_passes_the_shim_end_to_end(self):
+        self.write_instance(full_document(self.sha))
+        out = self.run_shim("--check")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.called.read_text().split("\n")[:3], ["--instance", str(self.inst), "--check"])
+
+    def test_a_bad_plan_run_key_stops_the_shim_naming_the_key_and_changes_nothing(self):
+        for key, bad_value in (("enforcement", {"record": "ADR-63"}), ("secret_scan", {"workflow": "ci.yml", "job": "x"}),
+                               ("review", {}), ("fix_limits", {"markers": []})):
+            with self.subTest(key=key):
+                self.write_instance({**full_document(self.sha), key: bad_value})
+                out = self.run_shim("--check")
+                self.assertEqual(out.returncode, 1)
+                self.assertIn(key, out.stderr)
+                self.assertIn("nothing was changed", out.stderr)
+                self.assertFalse(self.store.exists())
+                self.assertFalse(self.called.exists())
+
+    def test_every_top_level_key_of_the_package_is_known_to_the_shim(self):
+        for key in sorted(instance_file.TOP):
+            with self.subTest(key=key):
+                self.assertNotIn("unknown key", shim_verdict({"schema_version": 1, "repo": "owner/inst", key: 0}) or "")
+
+    def test_the_shim_and_the_package_agree_on_every_key_at_every_level(self):
+        sha = self.sha
+        for level in levels(sha):
+            with self.subTest(level=level.path, step="the fixture names every key the package knows"):
+                self.assertEqual(set(level.full), getattr(instance_file, level.reader_set),
+                                 "a key was added to or dropped from the reader: teach the shim "
+                                 "(bootstrap.sh) and this fixture")
+            with self.subTest(level=level.path, step="all keys present"):
+                self.assertAgree(level.place(level.full), None)
+            for key in sorted(level.full):
+                with self.subTest(level=level.path, step=f"without {key}"):
+                    self.assertAgree(level.place({k: v for k, v in level.full.items() if k != key}), "same")
+            for extra in ("zz_unknown", "cloud", "routines"):
+                with self.subTest(level=level.path, step=f"extra {extra}"):
+                    self.assertAgree(level.place({**level.full, extra: 1}), level.name_of(extra))
+
+    def test_an_event_on_a_project_row_is_judged_alike_for_every_row_and_event(self):
+        sha = self.sha
+        events = ("push", *config.PR_EVENTS, "workflow_run", "bogus", "")
+        for number in range(1, 24):
+            row = f"E{number}"
+            for event in events:
+                project = {"owner/proj": {row: {**JOB, "event": event}}}
+                data = {**full_document(sha), "enforcement": {"record": RECORD, "projects": project}}
+                accepted = event == "push" or (event in config.PR_EVENTS and row in config.PR_ROWS)
+                with self.subTest(row=row, event=event):
+                    self.assertAgree(data, None if accepted else f"enforcement.projects.owner/proj.{row}.event")
+        self.assertEqual(set(config.PR_ROWS), {"E2", "E3", "E4", "E22"}, "ADR 0101's rows changed: say so in ADR 0102")
+
+    def test_a_row_id_outside_e1_to_e23_is_refused_by_both(self):
+        for row in ("E0", "E24", "e2", "E02", "E2 ", "E", "2", "E1\n"):
+            with self.subTest(row=row):
+                project = {"owner/proj": {row: JOB}}
+                self.assertAgree({**full_document(self.sha), "enforcement": {"record": RECORD, "projects": project}},
+                                 f"enforcement.projects.owner/proj.{row}")
+
+    def test_the_shim_and_the_package_accept_and_refuse_the_same_plan_run_values(self):
+        sha = self.sha
+
+        def enforcement(**changes):
+            return {**full_document(sha), "enforcement": {"record": RECORD, "projects": {}, **changes}}
+
+        def row(**changes):
+            return enforcement(projects={"owner/proj": {"E1": {**JOB, **changes}}})
+
+        def review(**changes):
+            return {**full_document(sha), "review": {**REVIEW, **changes}}
+
+        def fix(value):
+            return {**full_document(sha), "fix_limits": value}
+
+        long_job = "j" * 100
+        cases = [
+            # enforcement
+            (enforcement(), None),
+            (enforcement(record=RECORD), None),
+            (enforcement(record=RECORD.replace("0063", "63")), "enforcement.record"),
+            (enforcement(record=RECORD.replace("gate", "GATE")), "enforcement.record"),
+            (enforcement(record="../" + RECORD), "enforcement.record"),
+            (enforcement(record=RECORD + "\n"), "enforcement.record"),
+            (enforcement(record=5), "enforcement.record"),
+            ({**full_document(sha), "enforcement": {"projects": {}}}, "enforcement.record"),
+            ({**full_document(sha), "enforcement": []}, "enforcement"),
+            ({**full_document(sha), "enforcement": None}, "enforcement"),
+            (enforcement(projects=[]), "enforcement.projects"),
+            (enforcement(projects={"not a repo": {}}), "enforcement.projects"),
+            (enforcement(projects={"../x": {}}), "enforcement.projects"),
+            (enforcement(projects={"owner/..": {}}), "enforcement.projects"),
+            (enforcement(projects={"owner/proj": {}, "OWNER/Proj": {}}), "enforcement.projects"),
+            (enforcement(projects={"owner/proj": []}), "enforcement.projects.owner/proj"),
+            (enforcement(projects={"owner/proj": {"E1": []}}), "enforcement.projects.owner/proj.E1"),
+            (row(), None),
+            (row(job=long_job), None),
+            (row(job=long_job + "j"), ".job"),
+            (row(job=""), ".job"),
+            (row(job="a\tb"), ".job"),
+            (row(job=5), ".job"),
+            (row(workflow=".github/workflows/ci.yaml"), None),
+            (row(workflow=".github/workflows/ci.txt"), ".workflow"),
+            (row(workflow=".github/workflows/sub/ci.yml"), ".workflow"),
+            (row(workflow="ci.yml"), ".workflow"),
+            (row(workflow=".github/workflows/ci.yml\n"), ".workflow"),
+            (row(workflow=None), ".workflow"),
+            (enforcement(projects={"owner/proj": {"E1": {"job": "x"}}}), ".workflow"),
+            (enforcement(projects={"owner/proj": {"E1": {"workflow": JOB["workflow"]}}}), ".job"),
+            (row(routines={}), "routines"),
+            (row(extra=1), "extra"),
+            # event on E2, E3, E4, E22 is accepted; on E1 it is refused (ADR 0101)
+            (enforcement(projects={"owner/proj": {"E2": {**JOB, "event": "pull_request_target"}}}), None),
+            (enforcement(projects={"owner/proj": {"E3": {**JOB, "event": "pull_request"}}}), None),
+            (enforcement(projects={"owner/proj": {"E4": {**JOB, "event": "pull_request"}}}), None),
+            (enforcement(projects={"owner/proj": {"E22": {**JOB, "event": "pull_request"}}}), None),
+            (row(event="pull_request"), "enforcement.projects.owner/proj.E1.event"),
+            (row(event="pull_request_target"), "enforcement.projects.owner/proj.E1.event"),
+            (row(event=None), "enforcement.projects.owner/proj.E1.event"),
+            (row(event=["pull_request"]), "enforcement.projects.owner/proj.E1.event"),
+            (enforcement(projects={"owner/proj": {"E2": {**JOB, "event": "workflow_run"}}}), ".event"),
+            # secret_scan: a job ref
+            ({**full_document(sha), "secret_scan": {**JOB}}, None),
+            ({**full_document(sha), "secret_scan": []}, "secret_scan"),
+            ({**full_document(sha), "secret_scan": None}, "secret_scan"),
+            ({**full_document(sha), "secret_scan": {"workflow": JOB["workflow"]}}, "secret_scan.job"),
+            ({**full_document(sha), "secret_scan": {"job": "x"}}, "secret_scan.workflow"),
+            ({**full_document(sha), "secret_scan": {**JOB, "event": "push"}}, "secret_scan.event"),
+            ({**full_document(sha), "secret_scan": {**JOB, "cloud": 1}}, "secret_scan.cloud"),
+            # review
+            (review(), None),
+            ({**full_document(sha), "review": []}, "review"),
+            ({**full_document(sha), "review": {**REVIEW, "run": []}}, "review.run"),
+            (review(run={**REVIEW["run"], "event": "push"}), None),
+            (review(run={**REVIEW["run"], "event": "workflow_run"}), None),
+            (review(run={**REVIEW["run"], "event": "issues"}), "review.run.event"),
+            (review(run={k: v for k, v in REVIEW["run"].items() if k != "event"}), "review.run.event"),
+            (review(run={**REVIEW["run"], "job": "a\nb"}), "review.run.job"),
+            (review(run={**REVIEW["run"], "extra": 1}), "review.run.extra"),
+            (review(facts={"workflow": REVIEW["run"]["workflow"], "job": REVIEW["run"]["job"]}), "review.facts"),
+            (review(facts=None), "review.facts"),
+            (review(facts={**REVIEW["facts"], "event": "push"}), "review.facts.event"),
+            (review(login="a" * 39), None),
+            (review(login="a" * 40), "review.login"),
+            (review(login="a" * 34 + "[bot]"), None),
+            (review(login="a" * 35 + "[bot]"), "review.login"),
+            # review.run and review.facts are job refs: a bad part is named, a pair that differs in one part is fine
+            (review(run={**REVIEW["run"], "workflow": "ci.yml"}), "review.run.workflow"),
+            (review(run={**REVIEW["run"], "job": ""}), "review.run.job"),
+            (review(facts={**REVIEW["facts"], "workflow": "ci.yml"}), "review.facts.workflow"),
+            (review(facts={**REVIEW["facts"], "job": "a\nb"}), "review.facts.job"),
+            (review(facts={"workflow": REVIEW["run"]["workflow"].replace("review", "other"),
+                           "job": REVIEW["run"]["job"]}), None),
+            (review(login="some-user"), None),
+            (review(login="some-app[bot]"), None),
+            (review(login="-bad"), "review.login"),
+            (review(login="some-app[BOT]"), "review.login"),
+            (review(login=5), "review.login"),
+            (review(login="x\n"), "review.login"),
+            (review(rerequest_label="r" * 50), None),
+            (review(rerequest_label="r" * 51), "review.rerequest_label"),
+            (review(rerequest_label=""), "review.rerequest_label"),
+            (review(rerequest_label="a\nb"), "review.rerequest_label"),
+            (review(rerequest_label=5), "review.rerequest_label"),
+            (review(tags={**REVIEW["tags"], "extra": "[extra]"}), "review.tags"),
+            (review(tags={k: v for k, v in REVIEW["tags"].items() if k != "moot"}), "review.tags"),
+            (review(tags=[]), "review.tags"),
+            (review(tags={**REVIEW["tags"], "fixed": "fixed"}), "review.tags"),
+            (review(tags={**REVIEW["tags"], "fixed": "[Fixed]"}), "review.tags"),
+            (review(tags={**REVIEW["tags"], "fixed": "[" + "a" * 21 + "]"}), "review.tags"),
+            (review(tags={**REVIEW["tags"], "fixed": "[" + "a" * 20 + "]"}), None),
+            (review(tags={**REVIEW["tags"], "fixed": "[x]\n"}), "review.tags"),
+            (review(tags={**REVIEW["tags"], "fixed": 5}), "review.tags"),
+            (review(tags={**REVIEW["tags"], "fixed": REVIEW["tags"]["wrong"]}), "review.tags"),
+            (review(review_minutes=1), None),
+            (review(review_minutes=24 * 60), None),
+            (review(review_minutes=24 * 60 + 1), "review.review_minutes"),
+            (review(review_minutes=0), "review.review_minutes"),
+            (review(review_minutes=True), "review.review_minutes"),
+            (review(review_minutes=1.0), "review.review_minutes"),
+            (review(review_minutes="60"), "review.review_minutes"),
+            (review(review_minutes=None), None),
+            (review(watch_hours=24 * 14), None),
+            (review(watch_hours=24 * 14 + 1), "review.watch_hours"),
+            (review(watch_hours=0), "review.watch_hours"),
+            (review(watch_hours=-1), "review.watch_hours"),
+            (review(watch_hours=False), "review.watch_hours"),
+            (review(comment_policy="all"), None),
+            (review(comment_policy="blocking-only"), None),
+            (review(comment_policy="none"), "review.comment_policy"),
+            (review(comment_policy=None), "review.comment_policy"),
+            (review(comment_policy=["all"]), "review.comment_policy"),
+            (review(routines=1), "review.routines"),
+            # fix_limits
+            (fix({}), None),
+            (fix({"markers": ["# noqa"]}), None),
+            (fix({"markers": []}), "fix_limits.markers"),
+            (fix({"markers": ["  "]}), "fix_limits.markers"),
+            (fix({"markers": ["\t"]}), "fix_limits.markers"),
+            (fix({"markers": ["# noqa", "# noqa"]}), "fix_limits.markers"),
+            (fix({"markers": ["a\nb"]}), "fix_limits.markers"),
+            (fix({"markers": [""]}), "fix_limits.markers"),
+            (fix({"markers": ["m" * 300]}), None),
+            (fix({"markers": ["m" * 301]}), "fix_limits.markers"),
+            (fix({"markers": [f"m{i}" for i in range(200)]}), None),
+            (fix({"markers": [f"m{i}" for i in range(201)]}), "fix_limits.markers"),
+            (fix({"markers": ["m", 5]}), "fix_limits.markers"),
+            (fix({"markers": "# noqa"}), "fix_limits.markers"),
+            (fix({"markers": None}), "fix_limits.markers"),
+            (fix({"thresholds": []}), None),
+            (fix({"thresholds": [r"fail_under\s*=\s*\d+"]}), None),
+            (fix({"thresholds": ["("]}), "fix_limits.thresholds"),
+            (fix({"thresholds": ["a", "a"]}), "fix_limits.thresholds"),
+            (fix({"thresholds": [""]}), "fix_limits.thresholds"),
+            (fix({"thresholds": ["a\x01"]}), "fix_limits.thresholds"),
+            (fix({"thresholds": "x"}), "fix_limits.thresholds"),
+            (fix({"thresholds": [f"t{i}" for i in range(201)]}), "fix_limits.thresholds"),
+            (fix({"extra": []}), "fix_limits.extra"),
+            (fix([]), "fix_limits"),
+            (fix(None), "fix_limits"),
+            # a malformed section is refused wherever the other keys are valid
+            ({**full_document(sha), "routines": {}}, "routines"),
+            ({**full_document(sha), "cloud": {}}, "cloud"),
+        ]
+        for data, key in cases:
+            with self.subTest(data=data):
+                self.assertAgree(data, key)
+
+    def test_review_run_event_is_judged_alike_for_every_event_the_package_knows(self):
+        for event in (*sorted(instance_file.EVENTS), "issues", ""):
+            with self.subTest(event=event):
+                data = {**full_document(self.sha), "review": {**REVIEW, "run": {**REVIEW["run"], "event": event}}}
+                self.assertAgree(data, None if event in instance_file.EVENTS else "review.run.event")
+
+    def test_an_unhashable_review_event_is_refused_by_the_shim(self):
+        # Shim only: the reader's set lookup raises TypeError here rather than InstanceFileError (reported apart).
+        data = {**full_document(self.sha), "review": {**REVIEW, "run": {**REVIEW["run"], "event": ["push"]}}}
+        self.assertIn("review.run.event", shim_verdict(data))
+
+    def assertAgree(self, data, key):
+        """The shim's validator and the package's reader reach the same verdict on `data`. `key`: None when both
+        must accept; "same" when only agreement is asserted; else a string both refusals must contain."""
+        package_error, shim_error = package_verdict(data), shim_verdict(data)
+        self.assertEqual(shim_error is None, package_error is None,
+                         f"shim: {shim_error!r}; package: {package_error!r}")
+        if key is None:
+            self.assertIsNone(package_error)
+        elif key != "same" and package_error is not None:
+            self.assertIn(key, package_error)
+            self.assertIn(key, shim_error)
+        elif key != "same":
+            self.fail(f"both accepted a file that should be refused for {key}")
