@@ -188,6 +188,11 @@ These are from the docs; they were not observed in a locked session here.
   repository another user owns ("dubious ownership"), so `opt-install.sh` adds
   `/opt/trimtab/instance` to `safe.directory` in your global git config. That
   lets git read the repository, and grants no write.
+  The enforcement gate (E21, `trimtab check-enforcement`) does not use that
+  entry: its hardened git reads no global or system config, since a session
+  can write `~/.gitconfig`. Instead it passes `-c safe.directory=<path>` itself
+  for a repository whose whole tree is root-owned and writable only by root,
+  which no session can create or change. Any other repository gets no entry.
 - **guard-paths' store protection** keys off `XDG_DATA_HOME`, which sessions do
   not set, so it still names `~/.local/share/trimtab`. The new store is under
   `/opt/trimtab/data`, which the kernel protects.
