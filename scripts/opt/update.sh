@@ -26,6 +26,16 @@ relock() {
     bad "THE INSTALL IS UNLOCKED: lock.sh refused (see above). Fix it, then run $here/lock.sh"
     exit 1
   fi
+  # Managed settings name the hooks by their physical path, which changes with
+  # the base snapshot: refresh them once locked, if they are installed
+  # (docs/adr/0098-the-hooks-move-into-managed-settings.md).
+  if [[ -e "$MANAGED_DIR/managed-settings.json" ]]; then
+    echo "refreshing managed settings"
+    if ! "$here/managed-settings.sh"; then
+      bad "MANAGED SETTINGS ARE STALE: they may name the previous snapshot's hooks. Fix the cause, then run $here/managed-settings.sh"
+      exit 1
+    fi
+  fi
   exit "$rc"
 }
 

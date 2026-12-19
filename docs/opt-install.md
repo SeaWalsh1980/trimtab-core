@@ -40,6 +40,7 @@ prints each one before it runs.
 | `lock.sh` | Refuses if any install link resolves outside `/opt/trimtab`. Otherwise: `chown -R root:root /opt/trimtab` and removes group and other write; `chown -h root:root` on `settings.json`, `CLAUDE.md`, `hooks`, `bin`, `rules` and `output-styles`; `chown -R` on `commands/`, `agents/` and `skills/`; then `chown root:<your group> ~/.claude` and `chmod 1770`. It records the directory's old mode in `/opt/trimtab/.unlocked-mode`, then reads back the ownership chain. |
 | `unlock.sh` | Reverses `lock.sh`. Owners go back to you, and `~/.claude` gets its recorded mode back (0775 if none was recorded). Moves and deletes nothing. |
 | `update.sh [bootstrap options]` | Close every Claude session first. Unlocks, runs `git -C /opt/trimtab/instance pull --ff-only`, re-runs bootstrap with the same `XDG_DATA_HOME`, then locks again. It locks again even when the unlock stops part way, or the pull or bootstrap fails. If `lock.sh` itself refuses, it says loudly that the install is **unlocked**. |
+| `managed-settings.sh [--check\|--print\|--remove]` | Proposed in [ADR 0098](adr/0098-the-hooks-move-into-managed-settings.md). After `lock.sh`, writes the hooks into Claude Code's root-owned `/etc/claude-code/managed-settings.json`, with `managed-mcp.json`, so a session cannot start Claude Code without them. `update.sh` refreshes them once they are installed. |
 | `smoke-test.sh` | Checks that the lock is in place, reading only. Refuses to go on if it is not. Then tries each attack listed below and expects EACCES or EPERM. Checks that `projects/`, `todos/` and `session-env/` are writable, and that a new top-level entry can be created, renamed and removed. Reports the home-directory gap, without trying it. If an attack does get through, it reports FAIL and puts back what changed. |
 
 The attacks `smoke-test.sh` tries:
@@ -227,8 +228,11 @@ a managed MCP allowlist (`allowManagedMcpServersOnly`, with the servers in
 Claude Code reads that file whatever `CLAUDE_CONFIG_DIR` says, and neither user
 nor project settings override it
 ([managed settings](https://code.claude.com/docs/en/managed-settings.md),
-[hooks](https://code.claude.com/docs/en/hooks.md)). That would be its own
-change to bootstrap, and it is not part of this one.
+[hooks](https://code.claude.com/docs/en/hooks.md)). That is proposed, not yet
+adopted, in
+[ADR 0098](adr/0098-the-hooks-move-into-managed-settings.md): a separate script,
+`scripts/opt/managed-settings.sh`, run after `lock.sh`, and refreshed by
+`update.sh` once it is installed. Its test is `tests/opt-managed-tests.sh`.
 
 ## Testing
 
