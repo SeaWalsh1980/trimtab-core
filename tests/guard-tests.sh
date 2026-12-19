@@ -77,7 +77,20 @@ j() {
 # root and that case flips 0 -> 2. Delete these exports and CI stays green
 # while the workstation goes red.
 CPTMP=$(mktemp -d -t guard-tests.XXXXXX)
-trap 'rm -rf "$CPTMP"' EXIT
+trap 'chmod -R u+w "$CPTMP" 2>/dev/null; rm -rf "$CPTMP"' EXIT
+# lockfx CFG: give a fixture config dir what scripts/opt/lock.sh leaves on a
+# dev machine, as far as guard-paths can see it: hooks/, rules/ and
+# settings.json present and not writable by this user. An interactive
+# session's relaxed shell checks (ADR 0097) apply only there; a writable
+# control plane keeps the strict scan. Write bits only: the hook never writes.
+lockfx() {
+  local c="$1"
+  [[ -e "$c/settings.json" ]] || : > "$c/settings.json"
+  [[ -e "$c/hooks" ]] || mkdir -p "$c/hooks"
+  chmod a-w "$c/settings.json" "$(readlink -f "$c/hooks")"
+  [[ -e "$c/rules" ]] && chmod a-w "$(readlink -f "$c/rules")"
+  return 0
+}
 
 # An autonomous plan run keeps every check guard-paths had before ADR 0097,
 # but in a run the E21 gate refuses every write and shell command first unless
@@ -186,6 +199,7 @@ ln -s "$CP_REPO/hooks" "$CP_HOME/hooks"
 ln -s "$CP_REPO/rules" "$CP_HOME/rules"
 ln -s "$CP_REPO/bin"   "$CP_HOME/bin"
 : > "$CP_HOME/settings.json"
+lockfx "$CP_HOME"
 # Claude Code's other config dirs, and — separately — the agent's own working
 # state. Both live under CLAUDE_HOME and the guard must tell them apart: the
 # first group is protected, the second must stay writable or memory and plan
@@ -647,6 +661,7 @@ mkdir -p "$GS_REPO/hooks" "$GS_REPO/rules" "$GS_REAL/todos" \
          "$GS_REAL/projects/-a-project/memory"
 ln -s "$GS_REPO/hooks" "$GS_REAL/hooks"
 ln -s "$GS_REPO/rules" "$GS_REAL/rules"
+lockfx "$GS_REAL"
 for gs_n in hooks rules bin commands agents skills output-styles plugins; do
   t guard-paths.sh 2 "linked config: Write to $gs_n via its target" "$(j Write "{\"file_path\":\"$GS_REAL/$gs_n/x\",\"content\":\"x\"}")"
   t guard-paths.sh 2 "linked config: Edit in $gs_n via its target"  "$(j Edit "{\"file_path\":\"$GS_REAL/$gs_n/x\"}")"
@@ -795,6 +810,7 @@ mkdir -p "$SNAP"/{hooks,bin,commands,agents} "$OLD/hooks" "$INST/rules" \
 for d in hooks bin commands agents; do ln -s "$SNAP/$d" "$S2_HOME/$d"; done
 ln -s "$INST/rules" "$S2_HOME/rules"
 ln -s "$INST/CLAUDE.md" "$S2_HOME/CLAUDE.md"
+lockfx "$S2_HOME"
 t2() { CLAUDE_CONFIG_DIR="$S2_HOME" XDG_DATA_HOME="$S2/share" t guard-paths.sh "$@"; }
 t2 2 "edit the instance's CLAUDE.md"               "$(j Edit "{\"file_path\":\"$INST/CLAUDE.md\"}")"
 t2 2 "edit through ~/.claude/CLAUDE.md"            "$(j Edit "{\"file_path\":\"$S2_HOME/CLAUDE.md\"}")"
@@ -826,6 +842,7 @@ S3_HOME="$S2/home3/.claude"
 mkdir -p "$S3_HOME" "$S2/elsewhere"
 : > "$S2/elsewhere/AGENTS.md"; : > "$S2/elsewhere/notes.md"
 ln -s ../../elsewhere/AGENTS.md "$S3_HOME/CLAUDE.md"
+lockfx "$S3_HOME"
 t3() { CLAUDE_CONFIG_DIR="$S3_HOME" XDG_DATA_HOME="$S2/share" t guard-paths.sh "$@"; }
 t3 2 "edit the instruction file's link target"       "$(j Edit "{\"file_path\":\"$S2/elsewhere/AGENTS.md\"}")"
 t3 0 "bash rewrite of the instruction file's target" "$(j Bash "{\"command\":\"sed -i s/a/b/ $S2/elsewhere/AGENTS.md\"}")"
@@ -1607,6 +1624,18 @@ T5_H="$CPTMP/t5-home"; T5_R="$CPTMP/t5-repo"
 mkdir -p "$T5_H/.claude/rules" "$T5_H/.claude/guard-state" "$T5_H/bin" \
          "$T5_R/.git" "$T5_R/.github/workflows" "$T5_R/.claude"
 : > "$T5_H/.claude/rules/x.md"; : > "$T5_R/CLAUDE.md"; : > "$T5_R/.github/workflows/ci.yml"
+# Unlocked first: with a writable control plane (no lock.sh, or after
+# unlock.sh) an interactive session keeps the strict shell scan.
+HOME="$T5_H"; unset CLAUDE_CONFIG_DIR
+mkdir -p "$T5_H/.claude/hooks"; : > "$T5_H/.claude/settings.json"
+t guard-paths.sh 2 "t5 unlocked: cat a live rule stays refused"  "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
+t guard-paths.sh 2 "t5 unlocked: sed -i on a live hook stays refused" "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/hooks/x.sh"}')"
+t guard-paths.sh 2 "t5 unlocked: grep over a repository's .claude stays refused" "$(j Bash '{"command":"grep -rn x .claude"}')" "$T5_R"
+chmod a-w "$T5_H/.claude/settings.json"
+t guard-paths.sh 2 "t5 half-locked: writable hooks keep the strict scan" "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
+rm -rf "$T5_H/.claude/hooks"
+t guard-paths.sh 2 "t5 no live hooks: the strict scan stays" "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
+lockfx "$T5_H/.claude"
 HOME="$T5_H"; unset CLAUDE_CONFIG_DIR
 # Now pass in an interactive session.
 t guard-paths.sh 0 "t5 pass: cat a live rule"                    "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
@@ -1657,6 +1686,13 @@ t guard-paths.sh 2 "t5 refused: fish set -Ux CLAUDE_CONFIG_DIR"  "$(j Bash '{"co
 t guard-paths.sh 2 "t5 refused: the name quoted in code"         "$(j Bash '{"command":"python3 -c \"import os; os.environ[\\\"CLAUDE_CONFIG_DIR\\\"]=\\\"/tmp\\\"\""}')"
 t guard-paths.sh 2 "t5 refused: putenv in code"                  "$(j Bash '{"command":"python3 -c \"import os; os.putenv(\u0027CLAUDE_CONFIG_DIR\u0027, \u0027/tmp\u0027)\""}')"
 t guard-paths.sh 2 "t5 refused: CLAUDE_CONFIG_DIR before a launch" "$(j Bash '{"command":"CLAUDE_CONFIG_DIR=/tmp/c claude"}')"
+t guard-paths.sh 2 "t5 refused: a name split by quotes"           "$(j Bash '{"command":"export CLAUDE_CONF\u0027\u0027IG_DIR=/tmp/c"}')"
+t guard-paths.sh 2 "t5 refused: --settings split by quotes"       "$(j Bash '{"command":"claude \"--sett\"\"ings\" /tmp/s.json"}')"
+t guard-paths.sh 2 "t5 refused: printf -v the name"               "$(j Bash '{"command":"printf -v CLAUDE_CONFIG_DIR %s /tmp/c"}')"
+t guard-paths.sh 2 "t5 refused: Write ~/.zlogout naming it"       "$(j Write "{\"file_path\":\"$T5_H/.zlogout\",\"content\":\"export CLAUDE_CONFIG_DIR=/tmp/c\\n\"}")"
+t guard-paths.sh 2 "t5 refused: Write ~/.ssh/rc naming it"        "$(j Write "{\"file_path\":\"$T5_H/.ssh/rc\",\"content\":\"export CLAUDE_CONFIG_DIR=/tmp/c\\n\"}")"
+t guard-paths.sh 2 "t5 refused: Write ~/.config/environment"      "$(j Write "{\"file_path\":\"$T5_H/.config/environment\",\"content\":\"CLAUDE_CONFIG_DIR=/tmp/c\\n\"}")"
+t guard-paths.sh 0 "t5 pass: a dot glob whose .. is the config dir" "$(j Bash '{"command":"ls -a ~/.claude/rules/.*"}')"
 t guard-paths.sh 0 "t5 pass: grep for the name"                  "$(j Bash '{"command":"grep -rn CLAUDE_CONFIG_DIR hooks/"}')" "$T5_R"
 t guard-paths.sh 0 "t5 pass: git log -S the name"                "$(j Bash '{"command":"git log -S CLAUDE_CONFIG_DIR --oneline"}')" "$T5_R"
 t guard-paths.sh 0 "t5 pass: notes outside a repository may name it" "$(j Write "{\"file_path\":\"$T5_H/notes.md\",\"content\":\"export CLAUDE_CONFIG_DIR=/tmp/c is refused; claude --settings too\\n\"}")"
@@ -1672,6 +1708,16 @@ t guard-paths.sh 2 "t5 refused: Edit a systemd environment.d file" "$(j Edit "{\
 t guard-paths.sh 0 "t5 pass: a repository file may name CLAUDE_CONFIG_DIR" "$(j Write "{\"file_path\":\"$T5_R/tests/x.sh\",\"content\":\"CLAUDE_CONFIG_DIR=/tmp/c bash hooks/x.sh\\n\"}")"
 t guard-paths.sh 2 "t5 refused: Edit the write allowlist"        "$(e Edit "$T5_R/.claude/write-allowlist")"
 t guard-paths.sh 0 "t5 pass: Write a repository's .claude/agents/ (guard-security's call)" "$(j Write "{\"file_path\":\"$T5_R/.claude/agents/a.md\",\"content\":\"x\"}")"
+# A repository's agents, skills and commands: no hook refuses an interactive
+# write (ADR 0097: the default branch's rulesets gate them before main);
+# guard-security owns settings*.json, hooks/ and the .claude node only. Pinned
+# so a change to either guard shows here.
+for t5_d in agents skills commands; do
+  t guard-paths.sh 0 "t5 pass: Write .claude/$t5_d/ (rulesets' call)"    "$(j Write "{\"file_path\":\"$T5_R/.claude/$t5_d/x.md\",\"content\":\"x\"}")"
+  t guard-security.sh 0 "t5: guard-security leaves .claude/$t5_d/ to rulesets" "$(j Write "{\"file_path\":\"$T5_R/.claude/$t5_d/x.md\",\"content\":\"x\"}")"
+  t guard-paths.sh 0 "t5 pass: bash write into .claude/$t5_d/ (rulesets' call)" "$(j Bash "{\"command\":\"echo x > .claude/$t5_d/x.md\"}")" "$T5_R"
+  trun t guard-paths.sh 2 "t5 run: Write .claude/$t5_d/ refused" "$(j Write "{\"file_path\":\"$T5_R/.claude/$t5_d/x.md\",\"content\":\"x\"}")"
+done
 # An autonomous run keeps the strict checks; the operator's harness export
 # lifts its harness layers and the gate, not the control-plane scan.
 trun t guard-paths.sh 2 "t5 run: cat a live rule"                "$(j Bash '{"command":"cat ~/.claude/rules/x.md"}')"
