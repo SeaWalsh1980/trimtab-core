@@ -108,6 +108,25 @@ class LockFieldReader(unittest.TestCase):
 
         self.assertIsNone(found)
 
+    def test_a_pull_request_event_on_a_pull_request_row_reads_back(self):
+        field = good_field()
+        field["jobs"]["E22"] = {"workflow": ".github/workflows/gate.yml", "job": "plan-gate", "event": "pull_request"}
+
+        found, problems = project_config.parse(lock_text(field))
+
+        self.assertEqual((problems, found.enforcement), ([], field))
+
+    def test_an_event_the_field_may_not_hold_is_refused(self):
+        for name, rid, event in (("an explicit push", "E2", "push"), ("a push-only row", "E1", "pull_request"),
+                                 ("an unknown event", "E2", "workflow_run"), ("a list", "E2", ["pull_request"])):
+            with self.subTest(name):
+                field = good_field()
+                field["jobs"][rid] = {"workflow": ".github/workflows/x.yml", "job": "x", "event": event}
+
+                found, _ = project_config.parse(lock_text(field))
+
+                self.assertIsNone(found)
+
     def test_a_workflow_outside_the_workflows_directory_is_refused(self):
         field = good_field()
         field["jobs"]["E1"]["workflow"] = "../elsewhere.yml"

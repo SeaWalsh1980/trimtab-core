@@ -104,6 +104,9 @@ def parse(text: str, where: str = PATH) -> tuple[ProjectConfig | None, list[Prob
 ROW_IDS = tuple(f"E{n}" for n in range(1, 24))
 ROW_KEYS = {"owner", "sha256"}
 JOB_KEYS = {"workflow", "job"}
+# ADR 0101: a row's job may name the pull-request event whose run shows it; push is the default and is left out.
+PR_ROWS = ("E2", "E3", "E4", "E22")
+PR_EVENTS = ("pull_request", "pull_request_target")
 FIELD_KEYS = {"base_repo", "rows", "jobs", "instance"}
 # The instance keys the plan-run rows read, which the server job has no instance to read them from.
 PLAN_KEYS = ("accounts", "secret_scan", "review", "fix_limits")
@@ -138,8 +141,10 @@ def check_enforcement(value) -> str | None:
     for rid, ref in jobs.items():
         if rid not in rows:
             return f"jobs names {rid!r}, which is not a row"
-        if not isinstance(ref, dict) or set(ref) != JOB_KEYS:
-            return f"{rid}: a job needs workflow and job"
+        if not isinstance(ref, dict) or not JOB_KEYS <= set(ref) <= JOB_KEYS | {"event"}:
+            return f"{rid}: a job needs workflow and job, and may name an event"
+        if "event" in ref and (ref["event"] not in PR_EVENTS or rid not in PR_ROWS):  # push is the omitted default
+            return f"{rid}: event is only pull_request or pull_request_target, and only for {', '.join(PR_ROWS)}"
         if not isinstance(ref["workflow"], str) or not WORKFLOW.fullmatch(ref["workflow"]):
             return f"{rid}: workflow must be .github/workflows/<file>.yml"
         if not isinstance(ref["job"], str) or not JOB_NAME.fullmatch(ref["job"]):

@@ -15,6 +15,8 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Literal, cast, get_args
 
+from trimtab.config import PR_EVENTS, PR_ROWS  # ADR 0101
+
 SCHEMA_VERSION = 1
 FILE = "instance.json"
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -31,6 +33,7 @@ ACCOUNTS = {"admin", "agent", "approver"}
 NO_ID_FIELDS = {"cloud", "routines"}
 ENFORCEMENT = {"record", "projects"}
 JOB = {"workflow", "job"}
+ROW_JOB = JOB | {"event"}
 REVIEW = {"run", "facts", "login", "rerequest_label", "tags", "review_minutes", "watch_hours", "comment_policy"}
 CommentPolicy = Literal["all", "blocking-only"]
 # ADR 0088 decision 5: "blocking-only" opts a repo in
@@ -52,6 +55,14 @@ class JobRef:
 
     workflow: str
     job: str
+
+
+@dataclass(frozen=True)
+class RowJob(JobRef):
+    """A project row's job and the event whose run shows it: `push` on the default branch's head, or a
+    pull-request event judged on the pull request behind that head (ADR 0101)."""
+
+    event: str = "push"
 
 
 @dataclass(frozen=True)
@@ -270,13 +281,17 @@ def _enforcement(obj: object) -> tuple[str, MappingProxyType]:
                 raise InstanceFileError(f"{where}: not a row id E1-E23")
             if not isinstance(ref, dict):
                 raise InstanceFileError(f"{where} must be an object")
-            _keys(ref, JOB, where + ".")
+            _keys(ref, ROW_JOB, where + ".")
             workflow, job = ref.get("workflow"), ref.get("job")
             if not isinstance(workflow, str) or not WORKFLOW.fullmatch(workflow):
                 raise InstanceFileError(f"{where}.workflow must be .github/workflows/<file>.yml")
             if not isinstance(job, str) or not JOB_NAME.fullmatch(job):
                 raise InstanceFileError(f"{where}.job must be a job name of 1-100 printable characters")
-            jobs[rid] = JobRef(workflow, job)
+            event = ref.get("event", "push")
+            if event != "push" and (event not in PR_EVENTS or rid not in PR_ROWS):
+                raise InstanceFileError(f"{where}.event must be push, or for {', '.join(PR_ROWS)} one of "
+                                        f"{', '.join(PR_EVENTS)}")
+            jobs[rid] = RowJob(workflow, job, event)
         out[repo] = MappingProxyType(jobs)
     return record, MappingProxyType(out)
 

@@ -298,9 +298,9 @@ class _Reads:
         except (tools.ToolError, UnicodeDecodeError) as err:
             raise GateError(f"{what}: {err}") from err
 
-    def json(self, path: str, what: str):
+    def json(self, path: str, what: str, query: Mapping | None = None):
         try:
-            return self.api.json("GET", path, what)
+            return self.api.json("GET", path, what, query=query)
         except (SourceError, tools.ToolError) as err:
             raise GateError(str(err)) from err
 
@@ -322,6 +322,62 @@ def _default_head(reads: _Reads, repository: str) -> tuple[str, str]:
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise GateError("gh api branch returned unexpected JSON")
     return default, sha
+
+
+PULLS_PER_PAGE = 100  # a head in this many pull requests is not read as a part of them
+
+
+class _MergedPull:
+    """The one pull request merged into the default branch as its head, read once per gather (ADR 0101).
+
+    Only an admin's merge makes a pull request merged with `merge_commit_sha` equal to the head, which is the
+    trust the lock already rests on (ADR 0063 §2). Its head commit and branch are where a pull-request event's
+    run is recorded."""
+
+    def __init__(self, reads: _Reads, repository: str, default: str, head: str):
+        self._args = (reads, repository, default, head)
+        self._read: tuple[str | None, str | None, str | None] | None = None
+
+    def get(self) -> tuple[str | None, str | None, str | None]:
+        """(the pull request's head SHA, its head branch, why there is none)."""
+        if self._read is None:
+            reads, repository, default, head = self._args
+            rows = reads.json(f"repos/{repository}/commits/{head}/pulls", "gh api commit pulls",
+                              {"per_page": PULLS_PER_PAGE})
+            if not isinstance(rows, list) or len(rows) >= PULLS_PER_PAGE:
+                raise GateError("gh api commit pulls returned unexpected JSON, or a partial list")
+            merged = [r for r in rows if isinstance(r, dict) and r.get("merged_at") is not None
+                      and r.get("merge_commit_sha") == head and isinstance(r.get("base"), dict)
+                      and r["base"].get("ref") == default]
+            if len(merged) != 1:
+                self._read = (None, None, f"{head[:12]} is not the merge of exactly one pull request into {default}")
+            else:
+                found = merged[0].get("head")
+                sha = found.get("sha") if isinstance(found, dict) else None
+                ref = found.get("ref") if isinstance(found, dict) else None
+                if not isinstance(sha, str) or not SHA.fullmatch(sha) or not isinstance(ref, str) or not ref:
+                    raise GateError("gh api commit pulls returned a pull request with no head")
+                self._read = (sha, ref, None)
+        return self._read
+
+
+def _row_problem(reads: _Reads, repository: str, default: str, head: str, source: tuple[Path, bool],
+                 merged: _MergedPull, workflow: str, job: str, event: str) -> str | None:
+    """Why one project row's job is not shown, or None. A `push` row needs a passing push run on the default
+    branch's head. A pull-request row has no such run, so it needs the workflow at that head and a passing run
+    of the job, for that event, on the head of the pull request whose merge is that head (ADR 0101)."""
+    if event == "push":
+        return reads.job_problem(repository, head, workflow, job, branch=default)
+    sha, branch, why = merged.get()
+    if sha is None or branch is None:
+        return why
+    try:
+        held = reads.objects(*source).file(head, workflow)
+    except tools.ToolError as err:
+        raise GateError(f"the project's tree: {err}") from err
+    if held is None:
+        return f"the default branch holds no {workflow} at {head[:12]}"
+    return reads.job_problem(repository, sha, workflow, job, event=event, branch=branch)
 
 
 def _head_source(reads: _Reads, repository: str, project: Path, default: str, head: str,
@@ -504,7 +560,9 @@ def _derived(held: instance.InstanceFile, rows: tuple[Row, ...], repository: str
         raise GateError(f"the instance file names no enforcement jobs for {repository}")
     return {"base_repo": held.base_repo,
             "rows": {r.id: {"owner": r.owner, "sha256": r.sha256} for r in rows},
-            "jobs": {rid: {"workflow": ref.workflow, "job": ref.job} for rid, ref in named.items()},
+            "jobs": {rid: {"workflow": ref.workflow, "job": ref.job,
+                           **({"event": ref.event} if ref.event != "push" else {})}  # push is left out (ADR 0101)
+                     for rid, ref in named.items()},
             "instance": keys}
 
 
@@ -550,8 +608,8 @@ def server_instance(repository: str, project: Path, code: Path, run: Run | None 
 
 
 def _server_lock(reads: _Reads, repository: str, project: Path, code: Path, fetch_into: Path | None):
-    """(lock, default branch, its head): the lock `--server` trusts, after its derived field is known to be there
-    and `code` to be the base it names."""
+    """(lock, default branch, its head, where its objects are read from): the lock `--server` trusts, after its
+    derived field is known to be there and `code` to be the base it names."""
     default, head = _default_head(reads, repository)
     source, shallow = _head_source(reads, repository, project, default, head, fetch_into)
     lock = _lock(reads, source, head, shallow)
@@ -559,7 +617,7 @@ def _server_lock(reads: _Reads, repository: str, project: Path, code: Path, fetc
         raise GateError("the lock has no derived enforcement field; run /trimtab-bump, which writes it")
     if reads.text(code, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip() != lock.base_sha:
         raise GateError("this checkout is not at the lock's base_sha, so it is not the base the rows are judged by")
-    return lock, default, head
+    return lock, default, head, (source, shallow)
 
 
 def _gather_server(reads: _Reads, repository: str, project: Path, code: Path, fetch_into: Path | None) -> Facts:
@@ -567,7 +625,7 @@ def _gather_server(reads: _Reads, repository: str, project: Path, code: Path, fe
 
     The lock is the default-branch head's, which only an admin's merge moves; `code` must be the pinned base
     itself, so the manifest is read, and the commands run, from the base the project was reviewed against."""
-    lock, default, head = _server_lock(reads, repository, project, code, fetch_into)
+    lock, default, head, source = _server_lock(reads, repository, project, code, fetch_into)
     field = lock.enforcement
     rows = tuple(DerivedRow(rid, row["owner"], row["sha256"]) for rid, row in field["rows"].items())
     entries = _entries(reads, code, lock.base_sha)
@@ -576,7 +634,9 @@ def _gather_server(reads: _Reads, repository: str, project: Path, code: Path, fe
     if base_ci:
         base_ci = f"this base's CI on the pinned base: {base_ci}"
     project_side = {r.id for r in rows if r.side in (PROJECT, BOTH)}
-    project_jobs = {rid: reads.job_problem(repository, head, ref["workflow"], ref["job"], branch=default)
+    merged = _MergedPull(reads, repository, default, head)
+    project_jobs = {rid: _row_problem(reads, repository, default, head, source, merged, ref["workflow"], ref["job"],
+                                      ref.get("event", "push"))
                     for rid, ref in field["jobs"].items() if rid in project_side and rid != SERVER_JOB_ROW}
     # E22's project half is the job running this very check, which runs on `pull_request` and so has no push run
     # on the default branch to be judged by; the base half of the row is still judged (ADR 0063 Amendment 4).
@@ -609,7 +669,9 @@ def _gather(reads: _Reads, repository: str, project: Path, instance_root: Path, 
     if base_ci:
         base_ci = f"this base's CI on the pinned base: {base_ci}"
     project_side = {r.id for r in rows if r.side in (PROJECT, BOTH)}
-    project_jobs = {rid: reads.job_problem(repository, head, ref.workflow, ref.job, branch=default)
+    merged = _MergedPull(reads, repository, default, head)
+    project_jobs = {rid: _row_problem(reads, repository, default, head, (source, shallow), merged, ref.workflow,
+                                      ref.job, ref.event)
                     for rid, ref in named.items() if rid in project_side}
     hooks = [h for e in entries.values() for h in e.hooks]
     # Last, after every network read: the one snapshot both judged and sealed.
