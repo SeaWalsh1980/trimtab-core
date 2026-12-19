@@ -288,8 +288,15 @@ sys.path.insert(0, "/py")
 from pathlib import Path
 from trimtab.enforcement.tools import Git
 print(Git(binary="/usr/bin/git", environ={"HOME": "/nonexistent"})(Path("/opt/trimtab/instance"), "rev-parse", "HEAD").strip())'
-out=$(/usr/sbin/chroot "$jail" setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups \
-        env -i HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/python3 -I -c "$gate_git" 2>&1) && rc=0 || rc=$?
+# chroot is in sbin on Debian and in bin with Ubuntu's Rust coreutils; neither
+# sbin is on this run's PATH, so look in both.
+chroot_bin=$(PATH=/usr/sbin:/sbin:/usr/bin:/bin command -v chroot || true)
+if [[ -z "$chroot_bin" ]]; then
+  rc=127; out="no chroot in /usr/sbin, /sbin, /usr/bin or /bin"
+else
+  out=$("$chroot_bin" "$jail" setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups \
+          env -i HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/python3 -I -c "$gate_git" 2>&1) && rc=0 || rc=$?
+fi
 [[ $rc -eq 0 ]] || echo "$out" | sed 's/^/      | /'
 expect "the gate's git reads the locked /opt/trimtab/instance with no global config" \
   bash -c '[[ $1 -eq 0 && "$2" =~ ^[0-9a-f]{40}$ ]]' _ "$rc" "$out"
