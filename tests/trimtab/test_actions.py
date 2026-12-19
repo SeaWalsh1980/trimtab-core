@@ -36,6 +36,10 @@ def problem(runs, jobs, **kwargs):
     return reader(runs, jobs)[0].job_problem(REPO, HEAD, WORKFLOW, "lint-test", **kwargs)
 
 
+def skipped_job(name="lint-test", head=HEAD):
+    return job(name, head, conclusion="skipped", steps=0, runner_id=None, runner_name="")
+
+
 class JudgesAJob(unittest.TestCase):
     def test_passes_when_every_attempt_of_every_run_passed(self):
         jobs = {1: [job(), job(), job("other", conclusion="failure")], 2: [job()]}
@@ -121,6 +125,44 @@ class RowsHelper(unittest.TestCase):
 
         with self.assertRaises(Mine):
             actions.rows(lambda p, w, q: {"x": []}, "repos/o/r/x", "rows", "list", 10, {}, error=Mine)
+
+
+class CountsSkipsAsNeutralOnRequest(unittest.TestCase):
+    def test_passes_a_skip_beside_a_pass(self):
+        self.assertIsNone(problem([run(1), run(2)], {1: [job()], 2: [skipped_job()]}, neutral_skips=True))
+
+    def test_refuses_only_skips_with_a_type_a_caller_can_tell(self):
+        found = problem([run(1)], {1: [skipped_job()]}, neutral_skips=True)
+
+        self.assertIsInstance(found, actions.OnlySkipped)
+
+    def test_refuses_a_skip_beside_a_failure_or_a_cancel(self):
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion):
+                found = problem([run(1), run(2)], {1: [job(conclusion=conclusion)], 2: [skipped_job()]},
+                                neutral_skips=True)
+
+                self.assertIn("not a completed, passing", found)
+
+    def test_refuses_a_skip_that_ran_a_step_or_had_a_runner(self):
+        for odd in (job(conclusion="skipped"), job(conclusion="skipped", steps=0)):
+            with self.subTest(odd["steps"]):
+                self.assertIn("not a completed", problem([run(1), run(2)], {1: [job()], 2: [odd]},
+                                                         neutral_skips=True))
+
+    def test_passes_a_skip_beside_a_pass_in_one_run(self):
+        self.assertIsNone(problem([run()], {1: [job(), skipped_job()]}, neutral_skips=True))
+
+    def test_refuses_a_skip_that_has_not_completed_or_is_for_another_head(self):
+        for name, odd in {"unfinished": job(conclusion="", status="in_progress", steps=0, runner_id=None,
+                                            runner_name=""),
+                          "another head": skipped_job(head="e" * 40)}.items():
+            with self.subTest(name):
+                self.assertIn("not a completed", problem([run(1), run(2)], {1: [job()], 2: [odd]},
+                                                         neutral_skips=True))
+
+    def test_counts_a_skip_as_no_pass_unless_asked(self):
+        self.assertIn("not a completed, passing", problem([run()], {1: [job(), skipped_job()]}))
 
 
 if __name__ == "__main__":

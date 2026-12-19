@@ -73,6 +73,12 @@ def job(head, name, conclusion="success"):
             "steps": [{"name": "s"}], "runner_id": 1, "runner_name": "r"}
 
 
+def skipped(head, name):
+    """A job GitHub skipped on a job-level `if`: completed, concluded `skipped`, no runner and no steps."""
+    return {"name": name, "head_sha": head, "status": "completed", "conclusion": "skipped",
+            "steps": [], "runner_id": None, "runner_name": None}
+
+
 def facts(**overrides):
     entries = manifest.parse(json.dumps({"schema_version": 1, "rows": every_base_entry()}))
     hooks = {h.file for e in entries.values() for h in e.hooks}
@@ -736,6 +742,7 @@ class TheCommand(World):
 
 PR_HEAD = "9" * 40  # the head of the pull request that was merged into the default branch
 PR_ROWS = {"E2": "pull_request_target", "E3": "pull_request", "E4": "pull_request_target", "E22": "pull_request"}
+GATE_TEXT = "name: plan-gate\n"  # stands for the base's E22 template, which a project copies unchanged
 
 
 class PullRequestWorld:
@@ -744,11 +751,15 @@ class PullRequestWorld:
 
     def setUp(self):
         super().setUp()
+        template = self.code / gate.PLAN_GATE_TEMPLATE
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text(GATE_TEXT)
+        self.base_sha = commit_all(self.code, "base with the plan-gate template")
         for rid, event in PR_ROWS.items():
             self.jobs[rid]["event"] = event
             workflow = self.proj / self.jobs[rid]["workflow"]
             workflow.parent.mkdir(parents=True, exist_ok=True)
-            workflow.write_text("name: x\n")
+            workflow.write_text(GATE_TEXT if rid == "E22" else "name: x\n")
         self.trimtab_sha = self.commit_instance()
         self.head = self.commit_lock(self.trimtab_sha)
 
@@ -758,7 +769,10 @@ class PullRequestWorld:
         row.update(overrides)
         return row
 
-    def gh(self, pulls=None, failing=None, run_branch="feature", events=None, **kwargs):
+    def gh(self, pulls=None, failing=None, run_branch="feature", events=None, extra=None, only_skipped=(),
+           **kwargs):
+        """`extra`: {row: conclusion of one more run of that row's job on the same head}, as a label starts one;
+        `only_skipped`: the rows whose own job was skipped instead of run."""
         fake = super().gh(**kwargs)
         events = events or PR_ROWS
         runs = [run(self.head, self.jobs["E1"]["workflow"], 100, branch="main")]
@@ -769,7 +783,16 @@ class PullRequestWorld:
             ref = self.jobs[rid]
             runs.append(run(PR_HEAD, ref["workflow"], 100 + n, event=event, branch=run_branch))
             answers[f"repos/{PROJECT}/actions/runs/{100 + n}/jobs"] = json.dumps(
-                {"jobs": [job(PR_HEAD, ref["job"], "failure" if rid == failing else "success")]})
+                {"jobs": [skipped(PR_HEAD, ref["job"]) if rid in only_skipped
+                          else job(PR_HEAD, ref["job"], "failure" if rid == failing else "success")]})
+        for n, (rid, conclusion) in enumerate((extra or {}).items(), start=1):
+            ref = self.jobs[rid]
+            push = rid == "E1"
+            head = self.head if push else PR_HEAD
+            runs.append(run(head, ref["workflow"], 200 + n, event="push" if push else events[rid],
+                            branch="main" if push else run_branch))
+            answers[f"repos/{PROJECT}/actions/runs/{200 + n}/jobs"] = json.dumps(
+                {"jobs": [skipped(head, ref["job"]) if conclusion == "skipped" else job(head, ref["job"], conclusion)]})
         answers[f"repos/{PROJECT}/actions/runs"] = json.dumps({"workflow_runs": runs})
         fake.answers.update(answers)
         return fake
@@ -861,6 +884,101 @@ class PullRequestRows(PullRequestWorld, World):
 
         pulls = f"repos/{PROJECT}/commits/{self.head}/pulls"
         self.assertEqual([query_of(argv) for argv in fake.argvs() if path_of(argv) == pulls], [{"per_page": "100"}])
+
+    # A label starts a run of the review workflow whose jobs a job-level `if` skips (ADR 0101 Amendment 1).
+
+    def test_counts_a_skipped_run_beside_a_passing_one_as_neutral(self):
+        fake = self.gh(extra={"E2": "skipped", "E3": "skipped", "E4": "skipped"})
+
+        self.assertEqual(self.found(fake), {})
+
+    def test_shows_no_row_whose_runs_were_all_skipped(self):
+        fake = self.gh(only_skipped=("E2", "E3"), extra={"E2": "skipped"})
+
+        self.assertEqual(by_number(self.found(fake)), ["E2", "E3"])
+
+    def test_shows_no_row_when_a_skipped_run_hides_a_failed_one(self):
+        fake = self.gh(extra={"E2": "skipped", "E3": "failure", "E4": "cancelled"})
+
+        self.assertEqual(by_number(self.found(fake)), ["E3", "E4"])
+
+    def test_counts_a_skipped_push_attempt_for_no_row_that_names_the_push_event(self):
+        fake = self.gh(extra={"E1": "skipped"})
+
+        self.assertEqual(list(self.found(fake)), ["E1"])
+
+    def test_counts_a_skipped_job_that_ran_steps_or_had_a_runner_for_nothing(self):
+        for name, odd in {"steps": {"steps": [{"name": "s"}]}, "runner": {"runner_id": 5, "runner_name": "r"}}.items():
+            with self.subTest(name):
+                fake = self.gh(extra={"E2": "skipped"})
+                body = json.loads(fake.answers[f"repos/{PROJECT}/actions/runs/201/jobs"])
+                body["jobs"][0].update(odd)
+                fake.answers[f"repos/{PROJECT}/actions/runs/201/jobs"] = json.dumps(body)
+
+                self.assertEqual(list(self.found(fake)), ["E2"])
+
+    def test_shows_no_row_whose_skipped_run_has_not_finished(self):
+        fake = self.gh(extra={"E2": "skipped"})
+        body = json.loads(fake.answers[f"repos/{PROJECT}/actions/runs"])
+        body["workflow_runs"][-1]["status"] = "in_progress"
+        fake.answers[f"repos/{PROJECT}/actions/runs"] = json.dumps(body)
+
+        self.assertEqual(list(self.found(fake)), ["E2"])
+
+    # plan-gate is skipped on every head that is not under `plan/`, and the merged pull request usually is not.
+
+    def test_accepts_e22_when_plan_gate_was_skipped_on_a_non_plan_head_and_is_the_template(self):
+        self.assertEqual(self.found(self.gh(only_skipped=("E22",))), {})
+
+    def test_shows_no_e22_when_the_skipped_workflow_is_not_the_bases_template(self):
+        (self.proj / self.jobs["E22"]["workflow"]).write_text("name: plan-gate\nif: false\n")
+        self.head = commit_all(self.proj, "a gate that never runs")
+        git(self.proj, "update-ref", "refs/remotes/origin/main", self.head)
+
+        self.assertIn("is not the pinned base's", self.found(self.gh(only_skipped=("E22",)))["E22"])
+
+    def test_shows_no_e22_when_the_base_ships_no_template(self):
+        git(self.code, "rm", "-q", gate.PLAN_GATE_TEMPLATE)
+        self.base_sha = commit_all(self.code, "a base without the template")
+        self.trimtab_sha = self.commit_instance()
+        self.head = self.commit_lock(self.trimtab_sha)
+
+        self.assertIn("ships no", self.found(self.gh(only_skipped=("E22",)))["E22"])
+
+    def test_refuses_a_base_tree_it_cannot_read_for_the_template(self):
+        real = tools.Objects.file
+
+        def unreadable(objects, commit, path):
+            if path == gate.PLAN_GATE_TEMPLATE:
+                raise tools.ToolError("the object store is unreadable")
+            return real(objects, commit, path)
+
+        with mock.patch.object(tools.Objects, "file", unreadable), self.assertRaises(GateError):
+            self.found(self.gh(only_skipped=("E22",)))
+
+    def test_shows_no_e22_for_a_skipped_run_on_a_plan_head(self):
+        pull = self.pull(head={"sha": PR_HEAD, "ref": "plan/x"})
+
+        fake = self.gh(pulls=[pull], run_branch="plan/x", only_skipped=("E22",))
+
+        found = self.found(fake)["E22"]
+        self.assertIn("was skipped; none passed", found)
+        self.assertNotIn("pinned base", found)
+
+    def test_treats_a_head_branch_that_only_resembles_plan_as_not_under_it(self):
+        for ref in ("plan", "planning/x", "Plan/x"):
+            with self.subTest(ref):
+                pull = self.pull(head={"sha": PR_HEAD, "ref": ref})
+
+                self.assertEqual(self.found(self.gh(pulls=[pull], run_branch=ref, only_skipped=("E22",))), {})
+
+    def test_shows_no_e22_when_a_skipped_run_sits_beside_a_failed_one(self):
+        fake = self.gh(only_skipped=("E22",), extra={"E22": "failure"})
+
+        self.assertIn("not a completed, passing", self.found(fake)["E22"])
+
+    def test_shows_a_passing_plan_gate_on_any_head_as_before(self):
+        self.assertEqual(self.found(self.gh(extra={"E22": "skipped"})), {})
 
 
 if __name__ == "__main__":
