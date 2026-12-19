@@ -45,6 +45,7 @@ BASE_WORKFLOW = ".github/workflows/ci.yml"
 BASE_JOB = "lint-test"
 BASE_BRANCH = "main"
 SERVER_JOB_ROW = "E22"  # the row whose project half is the server job itself
+PLAN_GATE_TEMPLATE = "templates/workflows/plan-gate.yml"  # the base file E22's project workflow is a copy of (ADR 0101)
 CHECKED_DIRS = ("hooks", "trimtab")
 CACHE_PARTS = ("enforcement",)
 CACHE_SCHEMA = 4
@@ -362,10 +363,12 @@ class _MergedPull:
 
 
 def _row_problem(reads: _Reads, repository: str, default: str, head: str, source: tuple[Path, bool],
-                 merged: _MergedPull, workflow: str, job: str, event: str) -> str | None:
+                 merged: _MergedPull, workflow: str, job: str, event: str, rid: str, code: Path,
+                 base_sha: str) -> str | None:
     """Why one project row's job is not shown, or None. A `push` row needs a passing push run on the default
     branch's head. A pull-request row has no such run, so it needs the workflow at that head and a passing run
-    of the job, for that event, on the head of the pull request whose merge is that head (ADR 0101)."""
+    of the job, for that event, on the head of the pull request whose merge is that head (ADR 0101). An attempt
+    its own condition skipped is neutral there, so a label's run does not void the row (Amendment 1)."""
     if event == "push":
         return reads.job_problem(repository, head, workflow, job, branch=default)
     sha, branch, why = merged.get()
@@ -377,7 +380,25 @@ def _row_problem(reads: _Reads, repository: str, default: str, head: str, source
         raise GateError(f"the project's tree: {err}") from err
     if held is None:
         return f"the default branch holds no {workflow} at {head[:12]}"
-    return reads.job_problem(repository, sha, workflow, job, event=event, branch=branch)
+    problem = reads.job_problem(repository, sha, workflow, job, event=event, branch=branch, neutral_skips=True)
+    if isinstance(problem, actions.OnlySkipped) and rid == SERVER_JOB_ROW and not branch.startswith("plan/"):
+        return _gate_skip_problem(reads, code, base_sha, held, problem)
+    return problem
+
+
+def _gate_skip_problem(reads: _Reads, code: Path, base_sha: str, held: bytes, skipped: str) -> str | None:
+    """E22's plan-gate is skipped on every head not under `plan/`, and the merged pull request usually is not
+    one. That skip shows the gate only when the project's workflow is the base's template, byte for byte, whose
+    own condition it is (Amendment 1): a gate edited to never run would skip the same way."""
+    try:
+        template = reads.objects(code).file(base_sha, PLAN_GATE_TEMPLATE)
+    except tools.ToolError as err:
+        raise GateError(f"the pinned base's tree: {err}") from err
+    if template is None:
+        return f"{skipped}, and the pinned base ships no {PLAN_GATE_TEMPLATE} to show that skip is the gate's own"
+    if template != held:
+        return f"{skipped}, and the project's workflow is not the pinned base's {PLAN_GATE_TEMPLATE}"
+    return None
 
 
 def _head_source(reads: _Reads, repository: str, project: Path, default: str, head: str,
@@ -636,7 +657,7 @@ def _gather_server(reads: _Reads, repository: str, project: Path, code: Path, fe
     project_side = {r.id for r in rows if r.side in (PROJECT, BOTH)}
     merged = _MergedPull(reads, repository, default, head)
     project_jobs = {rid: _row_problem(reads, repository, default, head, source, merged, ref["workflow"], ref["job"],
-                                      ref.get("event", "push"))
+                                      ref.get("event", "push"), rid, code, lock.base_sha)
                     for rid, ref in field["jobs"].items() if rid in project_side and rid != SERVER_JOB_ROW}
     # E22's project half is the job running this very check, which runs on `pull_request` and so has no push run
     # on the default branch to be judged by; the base half of the row is still judged (ADR 0063 Amendment 4).
@@ -671,7 +692,7 @@ def _gather(reads: _Reads, repository: str, project: Path, instance_root: Path, 
     project_side = {r.id for r in rows if r.side in (PROJECT, BOTH)}
     merged = _MergedPull(reads, repository, default, head)
     project_jobs = {rid: _row_problem(reads, repository, default, head, (source, shallow), merged, ref.workflow,
-                                      ref.job, ref.event)
+                                      ref.job, ref.event, rid, code, held.base_sha)
                     for rid, ref in named.items() if rid in project_side}
     hooks = [h for e in entries.values() for h in e.hooks]
     # Last, after every network read: the one snapshot both judged and sealed.

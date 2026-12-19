@@ -61,9 +61,21 @@ class Job:
     id: int | None = None  # the job's own id, which reads its log (ADR 0063 §4)
 
     @property
+    def skipped(self) -> bool:
+        """Skipped by a condition on the job: completed, concluded `skipped`, and never given a runner or a step.
+        A job that ran anything is not a skip, whatever it concluded."""
+        return (self.status == "completed" and self.conclusion == "skipped" and self.runner_id is None
+                and not self.runner_name and self.steps == 0)
+
+    @property
     def passed(self) -> bool:
         return (self.status == "completed" and self.conclusion == "success" and self.runner_id is not None
                 and bool(self.runner_name) and self.steps > 0)
+
+
+class OnlySkipped(str):
+    """A job problem: every attempt was skipped and none passed. A caller that knows a skip is what the job does
+    on this head (E22's plan-gate on a head not under `plan/`, ADR 0101) tells it from a failure by its type."""
 
 
 def _id(value) -> bool:
@@ -127,11 +139,13 @@ class Reader:
         return self._jobs[key]
 
     def job_problem(self, repository: str, head: str, workflow: str, job: str, event: str = "push",
-                    branch: str | None = None) -> str | None:
+                    branch: str | None = None, neutral_skips: bool = False) -> str | None:
         """Why `job` of `workflow` on `head` for `event` is not a pass on every attempt of every run, or None.
 
         With `branch`, every such run must be for that branch: a run of the same commit pushed to
-        another branch does not stand for it."""
+        another branch does not stand for it. With `neutral_skips`, an attempt the job's own condition skipped
+        is neither a pass nor a failure, as a label starts a run whose jobs a condition skips (ADR 0101
+        Amendment 1): every other attempt must pass, and at least one must. All skipped is `OnlySkipped`."""
         mine = [r for r in self.runs(repository, head, event)
                 if r.path == workflow and r.head_sha == head and r.event == event]
         if not mine:
@@ -140,10 +154,14 @@ class Reader:
             return f"a run of {workflow} on {head[:12]} is for another branch than {branch}"
         if any(r.status != "completed" for r in mine):
             return f"a run of {workflow} on {head[:12]} has not finished"
+        ran = False
         for run in mine:
             named = [j for j in self.jobs(repository, run.id) if j.name == job]
             if not named:
                 return f"a run of {workflow} on {head[:12]} lists no {job} job"
-            if not all(j.passed and j.head_sha == head for j in named):
+            if not all(j.head_sha == head and (j.passed or (neutral_skips and j.skipped)) for j in named):
                 return f"a {job} attempt on {head[:12]} is not a completed, passing job with a runner and steps"
+            ran = ran or any(j.passed for j in named)
+        if neutral_skips and not ran:
+            return OnlySkipped(f"every {job} attempt on {head[:12]} was skipped; none passed")
         return None

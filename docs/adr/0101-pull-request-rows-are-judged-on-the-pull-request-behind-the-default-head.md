@@ -125,3 +125,70 @@ no row's owner or text changes.
   merge time (merge authority), not an E20 fact.
 - The lock's job object gains an optional `event`; a lock reader before this record refuses it, so a project
   bumps its pinned Trimtab before naming one.
+
+## Amendment 1: skipped attempts, and E22 on a head that is not under `plan/`
+
+Status: Proposed (2026-12-19). Accepted when the PR that adds it merges. It narrows §3.3, "every attempt ... a
+pass", for pull-request rows only; §2 (the rows named `push`) is untouched.
+
+### Context
+
+Two ordinary shapes made §3 unmeetable for a real project (ControlTower):
+
+1. **E2 to E4.** The review workflow runs on `pull_request_target` for `opened`, `reopened` and `labeled`. Every
+   label starts a run whose `review` and `facts` jobs a job-level `if` skips unless the label is `review:run`;
+   GitHub cannot filter `labeled` by label name at the trigger. A skipped job is `completed`, concluded `skipped`,
+   with no runner and no steps (read on run 50493288932, a label run on merged PR #1511's head). Under §3.3 any
+   such run counts as "not a pass", so a merged PR that ever received a label could never show E2 to E4.
+2. **E22.** `plan-gate` is skipped by `if: startsWith(head.ref, 'plan/')` on every other head, and the PR behind
+   the default head is usually not a plan PR. Its run is skipped by design, so E22 would never show.
+
+Constraints: facts no agent can write (ADR 0063 §2), and an agent can add labels, so a run it provokes must
+neither stand in for a pass nor hide a failure. No change to a project's workflows or to the template.
+
+### Decision
+
+**A1. Skipped is neutral for a pull-request row, provided one attempt passed.** For E2, E3, E4 and E22, every
+attempt of every run of the job must be a pass or a skip, and at least one must be a pass. A skip is exactly:
+completed, concluded `skipped`, no runner id, no runner name, no steps; a job that ran anything is not one.
+Failed, cancelled, timed-out, unfinished and missing attempts still fail the row. A row named `push` (E1, the
+base's CI) keeps §2: a skipped attempt there is not a pass.
+
+Why this holds against an agent: a label adds a skipped run, which adds no pass and removes none, and a failed
+attempt on the same head still fails the row; a run it provokes that has not finished fails the row until it does
+(a delay, not a forgery). The passing attempt is one of the pull request the admin merged (§3).
+
+**A2. E22 on a head not under `plan/`.** If the merged PR's head branch starts with `plan/`, the job must pass
+(A1; a skip alone is no pass). Otherwise a pass is judged by A1, and a job whose every attempt was skipped is
+accepted only when the project's workflow at the default head is byte for byte the base's
+`templates/workflows/plan-gate.yml` at the lock's pinned base (a verified object read, as every object here).
+A base with no such template, or a workflow that differs, shows no row (a row problem, not an error). Then the
+skip is the template's own condition, whose behaviour the base's tests pin.
+
+**A3. `--server`** applies A1 to E2 to E4 through the same function. E22's project half stays exempt there
+(ADR 0063 Amendment 4).
+
+### Options considered
+
+- **Skipped always neutral, with no pass needed.** Rejected: a PR that only ever got labels would show E2 to E4
+  with no review ever run.
+- **Skipped neutral on every row, the `push` ones included.** Rejected: widens a fact that needed no change.
+- **Filter label events at the trigger.** Rejected: not expressible, and it needs a project workflow change.
+- **E22: judge the latest merged `plan/*` PR.** Rejected: needs a paged search of pull requests and an ancestry
+  read the shallow `--server` fetch cannot give; it judges an old merge under an old workflow; and a project that
+  has just adopted `plan-gate` has no such PR, so E22 could not show and the first plan run would never start.
+- **E22: a skip on a non-plan head is vacuous, with no template check.** Rejected: a workflow edited to
+  `if: false` would show E22. Template identity is the stricter fact, and the admin-merged file is pinned.
+- **E22: read the `if` out of the workflow's YAML.** Rejected: parses a project's file in the gate for a weaker
+  fact than byte equality.
+
+### Consequences
+
+- E2 to E4 and E22 can be shown on the PR behind the head as projects really run. No project or template change.
+- **Accepted:** a bump that changes `plan-gate.yml` in the base leaves E22 unshown on a non-plan head until the
+  project copies the new template; an adapted gate shows E22 only on a merged `plan/*` PR whose run passed.
+- **Accepted:** a cancelled attempt fails the row, so a project's review workflow must not cancel its `review` or
+  `facts` run when a label arrives (a `concurrency` group that cancels in progress would).
+- **Residual:** a job skipped because an earlier job failed is also a skip; it is neutral only beside a passing
+  attempt of the same job, which is itself a real run.
+- Two more object reads (the template, only for E22's skipped case); unmeasured (ENG-6.1).

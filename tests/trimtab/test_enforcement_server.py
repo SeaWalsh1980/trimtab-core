@@ -79,6 +79,13 @@ class ServerPullRequestRows(PullRequestWorld, ServerWorld):
 
         self.assertEqual(list(self.shown(self.gh())), ["E3"])
 
+    def test_counts_a_skipped_label_run_as_neutral_beside_a_passing_one(self):
+        self.assertEqual(self.shown(self.gh(extra={"E2": "skipped", "E3": "skipped", "E4": "skipped"})), {})
+
+    def test_shows_no_row_whose_runs_were_all_skipped_or_whose_skip_hides_a_failure(self):
+        self.assertEqual(list(self.shown(self.gh(only_skipped=("E2",)))), ["E2"])
+        self.assertEqual(list(self.shown(self.gh(extra={"E3": "skipped", "E4": "failure"}))), ["E4"])
+
     def test_e22_needs_no_run_of_its_own_here(self):
         self.assertEqual(self.shown(self.gh(failing="E22")), {})
 
