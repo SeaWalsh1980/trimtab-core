@@ -120,6 +120,57 @@ class ReadsTheCheckedOutBranch(Repo):
                 self.git.symbolic_head(self.repo)
 
 
+class TrustsOnlyARootOnlyRepository(unittest.TestCase):
+    INSTANCE = "/opt/trimtab/instance"
+
+    def setUp(self):
+        self.git = tools.Git(binary="/usr/bin/git", environ={})
+
+    def argv(self, repo, tree=True, owned=lambda path: True):
+        with mock.patch.object(tools, "_root_only_tree", return_value=tree) as judged, \
+                mock.patch.object(tools, "_root_only", side_effect=owned):
+            argv = self.git.argv(Path(repo), "rev-parse", "HEAD")
+        return argv, judged
+
+    def test_marks_a_root_only_repository_safe(self):
+        argv, _ = self.argv(self.INSTANCE)
+
+        self.assertIn(f"safe.directory={os.path.realpath(self.INSTANCE)}", argv)
+
+    def test_marks_nothing_safe_for_a_repository_a_session_can_write(self):
+        argv, _ = self.argv("/home/u/repo", tree=False)
+
+        self.assertFalse(any(a.startswith("safe.directory") for a in argv))
+
+    def test_marks_nothing_safe_when_the_git_directory_is_the_sessions(self):
+        argv, _ = self.argv(self.INSTANCE, owned=lambda path: not path.endswith(".git"))
+
+        self.assertFalse(any(a.startswith("safe.directory") for a in argv))
+
+    def test_marks_nothing_safe_when_the_repository_config_is_the_sessions(self):
+        config = os.path.join(".git", "config")
+        argv, _ = self.argv(self.INSTANCE, owned=lambda path: not path.endswith(config))
+
+        self.assertFalse(any(a.startswith("safe.directory") for a in argv))
+
+    def test_never_marks_every_directory_safe(self):
+        argv, _ = self.argv(self.INSTANCE)
+
+        self.assertNotIn("safe.directory=*", argv)
+
+    def test_runs_git_in_the_resolved_path_it_judged(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(tmp)])
+        (tmp / "target").mkdir()
+        (tmp / "link").symlink_to(tmp / "target")
+        resolved = os.path.realpath(tmp / "target")
+
+        argv, judged = self.argv(tmp / "link")
+
+        self.assertEqual(argv[argv.index("-C") + 1], resolved)
+        judged.assert_called_once_with(resolved)
+
+
 class BuildsItsEnvironment(unittest.TestCase):
     def test_git_keeps_no_steering_or_config_variable(self):
         env = tools.git_env({"HOME": "/h", "GIT_DIR": "/x", "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a",

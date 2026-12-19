@@ -157,6 +157,9 @@ enforcement: a part too big for its session costs a stop, never a weaker gate.
       forge the API.
     - Each object read has a 10 s deadline and a 64 MiB cap, so a FIFO or a forged size fails
       the read rather than hanging it.
+    - A root-only repository, such as the locked `/opt/trimtab/instance`, is marked safe on the
+      command line for its resolved path alone: see
+      [ADR 0100](0100-the-gate-trusts-a-root-only-repository-for-gits-ownership-check.md).
   - **gh never reads its own config.** The token is taken once, from `GH_TOKEN` or
     `GITHUB_TOKEN`, else `gh auth token -h github.com` (with the session's D-Bus and runtime dir,
     so a keyring-held token is found). That one read uses the user's gh config and can only pick

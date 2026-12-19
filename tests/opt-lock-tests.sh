@@ -265,6 +265,43 @@ expect "operator's git reads the root-owned instance (safe.directory)" as_op git
 expect "without safe.directory git refuses it (why install adds it)" \
   bash -c '! "$@" >/dev/null 2>&1' _ setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups \
   env -i HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 PATH=/usr/bin:/bin git -C "$OPT/instance" rev-parse HEAD
+# The gate's own git (trimtab.enforcement.tools.Git) reads no global config, so
+# it cannot use install's safe.directory: it marks a root-only repository safe
+# itself (ADR 0100). That needs uid 0 on every directory up to /, and here the
+# real root shows as the overflow uid. So this case runs in a chroot whose /,
+# /opt and /opt/trimtab are this namespace's root's, with $OPT bound at
+# /opt/trimtab: the gate sees the path a real install has. /usr there is the
+# host's (overflow uid too), so git is passed by path: the binary trust check
+# (tools.trusted) is NOT covered by this case; the unit tests cover it.
+jail=$SBX/jail
+mkdir -p "$jail/usr" "$jail/dev" "$jail/opt/trimtab" "$jail/py"
+chmod 0755 "$jail" "$jail/usr" "$jail/dev" "$jail/opt" "$jail/opt/trimtab" "$jail/py"
+for l in bin lib lib64 sbin; do if [[ -e "/$l" ]]; then ln -sfn "usr/$l" "$jail/$l"; fi; done
+: > "$jail/dev/null"
+cp -R -- "$repo/trimtab" "$jail/py/trimtab"
+chmod -R a+rX,go-w "$jail/py"
+mount --bind /usr "$jail/usr" && mount -o remount,bind,ro "$jail/usr"
+mount --bind /dev/null "$jail/dev/null"
+mount --bind "$OPT" "$jail/opt/trimtab"
+gate_git='import sys
+sys.path.insert(0, "/py")
+from pathlib import Path
+from trimtab.enforcement.tools import Git
+print(Git(binary="/usr/bin/git", environ={"HOME": "/nonexistent"})(Path("/opt/trimtab/instance"), "rev-parse", "HEAD").strip())'
+# chroot is in sbin on Debian and in bin with Ubuntu's Rust coreutils; neither
+# sbin is on this run's PATH, so look in both.
+chroot_bin=$(PATH=/usr/sbin:/sbin:/usr/bin:/bin command -v chroot || true)
+if [[ -z "$chroot_bin" ]]; then
+  rc=127; out="no chroot in /usr/sbin, /sbin, /usr/bin or /bin"
+else
+  out=$("$chroot_bin" "$jail" setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups \
+          env -i HOME=/nonexistent PATH=/usr/bin:/bin /usr/bin/python3 -I -c "$gate_git" 2>&1) && rc=0 || rc=$?
+fi
+[[ $rc -eq 0 ]] || echo "$out" | sed 's/^/      | /'
+expect "the gate's git reads the locked /opt/trimtab/instance with no global config" \
+  bash -c '[[ $1 -eq 0 && "$2" =~ ^[0-9a-f]{40}$ ]]' _ "$rc" "$out"
+umount "$jail/opt/trimtab" "$jail/dev/null" "$jail/usr"
+
 expect "operator can read settings.json" as_op cat "$C/settings.json" >/dev/null
 expect "operator can read the rules through the link" as_op ls "$C/rules/" >/dev/null
 expect "operator cannot chmod settings.json back" bash -c '! "$@" 2>/dev/null' _ setpriv --reuid "$OPUID" --regid "$OPUID" --clear-groups chmod 666 "$C/settings.json"
