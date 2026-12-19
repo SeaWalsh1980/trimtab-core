@@ -163,7 +163,12 @@ attempt on the same head still fails the row; a run it provokes that has not fin
 accepted only when the project's workflow at the default head is byte for byte the base's
 `templates/workflows/plan-gate.yml` at the lock's pinned base (a verified object read, as every object here).
 A base with no such template, or a workflow that differs, shows no row (a row problem, not an error). Then the
-skip is the template's own condition, whose behaviour the base's tests pin.
+skip is the template's own condition, whose behaviour the base's tests pin. The row then means "the gate is
+installed intact", not "this pull request was gated": the head's branch name only picks which of the two
+judgements applies, and a name that merely resembles `plan/` (`planning/x`, `Plan/x`) is not under it.
+
+A1 and A2 reach no other row: the instance reader refuses a pull-request event on any row but E2, E3, E4 and
+E22 (§1), and the lock's field is compared whole with what the instance gives.
 
 **A3. `--server`** applies A1 to E2 to E4 through the same function. E22's project half stays exempt there
 (ADR 0063 Amendment 4).

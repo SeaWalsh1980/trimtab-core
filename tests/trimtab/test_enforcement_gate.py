@@ -935,7 +935,7 @@ class PullRequestRows(PullRequestWorld, World):
         self.head = commit_all(self.proj, "a gate that never runs")
         git(self.proj, "update-ref", "refs/remotes/origin/main", self.head)
 
-        self.assertEqual(list(self.found(self.gh(only_skipped=("E22",)))), ["E22"])
+        self.assertIn("is not the pinned base's", self.found(self.gh(only_skipped=("E22",)))["E22"])
 
     def test_shows_no_e22_when_the_base_ships_no_template(self):
         git(self.code, "rm", "-q", gate.PLAN_GATE_TEMPLATE)
@@ -943,19 +943,39 @@ class PullRequestRows(PullRequestWorld, World):
         self.trimtab_sha = self.commit_instance()
         self.head = self.commit_lock(self.trimtab_sha)
 
-        self.assertEqual(list(self.found(self.gh(only_skipped=("E22",)))), ["E22"])
+        self.assertIn("ships no", self.found(self.gh(only_skipped=("E22",)))["E22"])
+
+    def test_refuses_a_base_tree_it_cannot_read_for_the_template(self):
+        real = tools.Objects.file
+
+        def unreadable(objects, commit, path):
+            if path == gate.PLAN_GATE_TEMPLATE:
+                raise tools.ToolError("the object store is unreadable")
+            return real(objects, commit, path)
+
+        with mock.patch.object(tools.Objects, "file", unreadable), self.assertRaises(GateError):
+            self.found(self.gh(only_skipped=("E22",)))
 
     def test_shows_no_e22_for_a_skipped_run_on_a_plan_head(self):
         pull = self.pull(head={"sha": PR_HEAD, "ref": "plan/x"})
 
         fake = self.gh(pulls=[pull], run_branch="plan/x", only_skipped=("E22",))
 
-        self.assertEqual(list(self.found(fake)), ["E22"])
+        found = self.found(fake)["E22"]
+        self.assertIn("was skipped; none passed", found)
+        self.assertNotIn("pinned base", found)
+
+    def test_treats_a_head_branch_that_only_resembles_plan_as_not_under_it(self):
+        for ref in ("plan", "planning/x", "Plan/x"):
+            with self.subTest(ref):
+                pull = self.pull(head={"sha": PR_HEAD, "ref": ref})
+
+                self.assertEqual(self.found(self.gh(pulls=[pull], run_branch=ref, only_skipped=("E22",))), {})
 
     def test_shows_no_e22_when_a_skipped_run_sits_beside_a_failed_one(self):
         fake = self.gh(only_skipped=("E22",), extra={"E22": "failure"})
 
-        self.assertEqual(list(self.found(fake)), ["E22"])
+        self.assertIn("not a completed, passing", self.found(fake)["E22"])
 
     def test_shows_a_passing_plan_gate_on_any_head_as_before(self):
         self.assertEqual(self.found(self.gh(extra={"E22": "skipped"})), {})

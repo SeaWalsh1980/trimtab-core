@@ -150,6 +150,17 @@ class CountsSkipsAsNeutralOnRequest(unittest.TestCase):
                 self.assertIn("not a completed", problem([run(1), run(2)], {1: [job()], 2: [odd]},
                                                          neutral_skips=True))
 
+    def test_passes_a_skip_beside_a_pass_in_one_run(self):
+        self.assertIsNone(problem([run()], {1: [job(), skipped_job()]}, neutral_skips=True))
+
+    def test_refuses_a_skip_that_has_not_completed_or_is_for_another_head(self):
+        for name, odd in {"unfinished": job(conclusion="", status="in_progress", steps=0, runner_id=None,
+                                            runner_name=""),
+                          "another head": skipped_job(head="e" * 40)}.items():
+            with self.subTest(name):
+                self.assertIn("not a completed", problem([run(1), run(2)], {1: [job()], 2: [odd]},
+                                                         neutral_skips=True))
+
     def test_counts_a_skip_as_no_pass_unless_asked(self):
         self.assertIn("not a completed, passing", problem([run()], {1: [job(), skipped_job()]}))
 
