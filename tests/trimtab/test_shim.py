@@ -42,11 +42,13 @@ def full_document(sha):
     """An instance.json that uses every key the package reads, at every level."""
     return {"schema_version": 1, "repo": "owner/inst", "base": {"repo": BASE_REPO, "sha": sha},
             "guards": {"secrets_packs": "none", "secrets_patterns": "private/patterns.tsv"},
-            "accounts": {"admin": "some-owner", "agent": "some-agent", "approver": "some-app[bot]"},
+            "accounts": {"admin": "some-owner", "agent": "some-agent", "approver": "some-app[bot]",
+                         "agent_git": {"name": "Some Agent", "email": "agent@example.invalid"}},
             "enforcement": {"record": RECORD, "projects": {"owner/proj": {
                 "E1": JOB, "E2": {**JOB, "event": "pull_request_target"}}}},
             "secret_scan": JOB, "review": REVIEW,
-            "fix_limits": {"markers": ["# noqa"], "thresholds": [r"fail_under\s*=\s*\d+"]}}
+            "fix_limits": {"markers": ["# noqa"], "thresholds": [r"fail_under\s*=\s*\d+"]},
+            "review_loop": {"exempt": ["owner/core"]}}
 
 
 class Level:
@@ -80,7 +82,8 @@ def levels(sha):
         ("TOP", ()), ("BASE", ("base",)), ("GUARDS", ("guards",)), ("ACCOUNTS", ("accounts",)),
         ("ENFORCEMENT", ("enforcement",)), ("ROW_JOB", row), ("JOB", ("secret_scan",)),
         ("REVIEW", ("review",)), ("RUN_JOB", ("review", "run")), ("JOB", ("review", "facts")),
-        ("TAGS", ("review", "tags")), ("FIX_LIMITS", ("fix_limits",)))]
+        ("TAGS", ("review", "tags")), ("FIX_LIMITS", ("fix_limits",)),
+        ("AGENT_GIT", ("accounts", "agent_git")), ("REVIEW_LOOP", ("review_loop",)))]
 
 
 def package_verdict(data):

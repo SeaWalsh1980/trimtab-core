@@ -24,12 +24,19 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$")  # a user's: an App's `[bot]` can't match
 APP_LOGIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,33}\[bot\]$")  # an App's name stops at 34 characters
-TOP = {"schema_version", "repo", "base", "guards", "accounts", "enforcement", "secret_scan", "review", "fix_limits"}
+TOP = {"schema_version", "repo", "base", "guards", "accounts", "enforcement", "secret_scan", "review", "fix_limits",
+       "review_loop"}
 BASE = {"repo", "sha"}
 # secrets_packs is accepted and ignored, whatever its value: guard-secrets read it and is gone
 # (ADR 0095). It stays a known key so an instance.json that still lists it loads.
 GUARDS = {"secrets_packs", "secrets_patterns"}
-ACCOUNTS = {"admin", "agent", "approver"}
+ACCOUNTS = {"admin", "agent", "approver", "agent_git"}
+AGENT_GIT = {"name", "email"}  # ADR 0105 decision 5: the identity the agent's commits carry
+GIT_NAME = re.compile(r"^[^\x00-\x1f\x7f<>]{1,100}$")
+GIT_EMAIL = re.compile(r"^[^\x00-\x20\x7f<>@]+@[^\x00-\x20\x7f<>@]+$")
+GIT_EMAIL_LIMIT = 254
+REVIEW_LOOP = {"exempt"}  # ADR 0105 decision 3: repositories the pre-PR gate does not hold
+EXEMPT_LIMIT = 50
 NO_ID_FIELDS = {"cloud", "routines"}
 ENFORCEMENT = {"record", "projects"}
 JOB = {"workflow", "job"}
@@ -97,6 +104,14 @@ class FixLimits:
     thresholds: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class AgentGit:
+    """The author name and email the agent's commits carry (ADR 0105 decision 5)."""
+
+    name: str
+    email: str
+
+
 class InstanceFileError(Exception):
     """instance.json is missing, unreadable, or breaks its schema."""
 
@@ -118,6 +133,9 @@ class InstanceFile:
     review: ReviewConfig | None = None
     # ADR 0063 §5 E18: what a `plan/*` push may not add or lower.
     fix_limits: FixLimits | None = None
+    # ADR 0105: the agent's commit identity, and the repositories the review loop's PR gate does not hold.
+    agent_git: AgentGit | None = None
+    review_exempt: tuple[str, ...] = ()
 
 
 def _keys(obj: dict, allowed: set[str], where: str) -> None:
@@ -155,6 +173,31 @@ def _app_login(value: object, key: str) -> str:
     if not isinstance(value, str) or not APP_LOGIN.fullmatch(value):
         raise InstanceFileError(f"{key} must be a GitHub App's login, ending [bot]")
     return value
+
+
+def _agent_git(value: object) -> AgentGit:
+    if not isinstance(value, dict):
+        raise InstanceFileError("accounts.agent_git must be an object with name and email")
+    _keys(value, AGENT_GIT, "accounts.agent_git.")
+    name, email = value.get("name"), value.get("email")
+    if not isinstance(name, str) or not GIT_NAME.fullmatch(name):
+        raise InstanceFileError("accounts.agent_git.name must be 1-100 printable characters, without < or >")
+    if not isinstance(email, str) or len(email) > GIT_EMAIL_LIMIT or not GIT_EMAIL.fullmatch(email):
+        raise InstanceFileError("accounts.agent_git.email must be one address, without spaces, < or >")
+    return AgentGit(name, email)
+
+
+def _review_loop(value: object) -> tuple[str, ...]:
+    if not isinstance(value, dict):
+        raise InstanceFileError("review_loop must be an object")
+    _keys(value, REVIEW_LOOP, "review_loop.")
+    exempt = value.get("exempt", [])
+    if not isinstance(exempt, list) or len(exempt) > EXEMPT_LIMIT:
+        raise InstanceFileError(f"review_loop.exempt must be a list of at most {EXEMPT_LIMIT} repositories")
+    repos = tuple(_repo(r, "review_loop.exempt: each entry") for r in exempt)
+    if len({r.casefold() for r in repos}) != len(repos):  # GitHub compares names without case
+        raise InstanceFileError("review_loop.exempt names a repository twice")
+    return repos
 
 
 def _accounts(accounts: object) -> tuple[str, str | None, str | None]:
@@ -331,6 +374,8 @@ def parse(data: object) -> InstanceFile:
         secret_scan=_job_ref(data["secret_scan"], "secret_scan") if "secret_scan" in data else None,
         review=_review(data["review"]) if "review" in data else None,
         fix_limits=_fix_limits(data["fix_limits"]) if "fix_limits" in data else None,
+        agent_git=_agent_git(data["accounts"]["agent_git"]) if "agent_git" in data.get("accounts", {}) else None,
+        review_exempt=_review_loop(data["review_loop"]) if "review_loop" in data else (),
     )
 
 

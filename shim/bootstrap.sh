@@ -203,6 +203,27 @@ def fix_limits(obj):
             re.compile(pattern)
         except re.error:
             bad("fix_limits.thresholds: a pattern does not compile")
+def agent_git(obj):
+    if not isinstance(obj, dict):
+        bad("accounts.agent_git must be an object with name and email")
+    keys(obj, ("name", "email"), "accounts.agent_git.")
+    name, email = obj.get("name"), obj.get("email")
+    if not isinstance(name, str) or not re.fullmatch(r"[^\x00-\x1f\x7f<>]{1,100}", name):
+        bad("accounts.agent_git.name must be 1-100 printable characters, without < or >")
+    if (not isinstance(email, str) or len(email) > 254
+            or not re.fullmatch(r"[^\x00-\x20\x7f<>@]+@[^\x00-\x20\x7f<>@]+", email)):
+        bad("accounts.agent_git.email must be one address, without spaces, < or >")
+def review_loop(obj):
+    if not isinstance(obj, dict):
+        bad("review_loop must be an object")
+    keys(obj, ("exempt",), "review_loop.")
+    exempt = obj.get("exempt", [])
+    if not isinstance(exempt, list) or len(exempt) > 50:
+        bad("review_loop.exempt must be a list of at most 50 repositories")
+    if not all(repo(r) for r in exempt):
+        bad("review_loop.exempt: each entry must be owner/name, never a URL, and no part may be . or ..")
+    if len({r.casefold() for r in exempt}) != len(exempt):
+        bad("review_loop.exempt names a repository twice")
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
 except (OSError, ValueError):
@@ -213,7 +234,7 @@ for key in data:
     if key in ("cloud", "routines"):
         bad(f"{key}: no file holds routine or environment IDs; remove the key")
     if key not in ("schema_version", "repo", "base", "guards", "accounts", "enforcement", "secret_scan", "review",
-                   "fix_limits"):
+                   "fix_limits", "review_loop"):
         bad(f"{key}: unknown key")
 version = data.get("schema_version")
 if type(version) is not int or version != 1:
@@ -234,7 +255,7 @@ if "accounts" in data:
     for key in accounts:
         if key in ("cloud", "routines"):
             bad(f"accounts.{key}: no file holds routine or environment IDs; remove the key")
-        if key not in ("admin", "agent", "approver"):
+        if key not in ("admin", "agent", "approver", "agent_git"):
             bad(f"accounts.{key}: unknown key")
     for key in ("admin", "agent"):
         login = accounts.get(key)
@@ -244,6 +265,8 @@ if "accounts" in data:
         bad("accounts.agent and accounts.admin must be different logins")
     if "approver" in accounts and (not isinstance(accounts["approver"], str) or not APP_LOGIN.fullmatch(accounts["approver"])):
         bad("accounts.approver must be a GitHub App's login, ending [bot]")
+    if "agent_git" in accounts:
+        agent_git(accounts["agent_git"])
 guards = data.get("guards", {})
 if not isinstance(guards, dict):
     bad("guards must be an object")
@@ -266,6 +289,8 @@ if "review" in data:
     review(data["review"])
 if "fix_limits" in data:
     fix_limits(data["fix_limits"])
+if "review_loop" in data:
+    review_loop(data["review_loop"])
 print(base["repo"], sha)
 PY
 ) || die "instance.json is invalid (see above); nothing was changed"
