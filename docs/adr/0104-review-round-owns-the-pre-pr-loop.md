@@ -47,7 +47,9 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    check call the same function.
 3. **Triage selection (operator: option a).** The hook records the Skill calls as made, by full skill name. The
    command re-runs triage from facts only (merge-base, head, instance configuration, items from `rules-for` over the
-   changed paths, as the review-triage skill's step 3 derives them without a plan) and requires the recorded passes
+   changed paths, as the review-triage skill's step 3 derives them without a plan; the rules are read from the
+   work tree, and an uncommitted change to them or the project lock decides nothing, until PR B reads them at the
+   head) and requires the recorded passes
    to include every recalculated one. The agent may add a pass, never drop one. A required bare name (`code-review`)
    is met by that skill or by `code-review:code-review`, never by another plugin's skill of the same name. Each
    selected row is one requirement, met when every one of its recommended skills ran, or any one alternative the
@@ -81,7 +83,8 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    is theirs when its name, without test affixes, matches one of them (RVL-1 names no mapping). The plan run's E18
    rules, with no line excepted: no suppression or skip marker (the instance's `fix_limits.markers`, else E18's
    defaults), no deleted test file, no fewer test definitions, no lowered threshold (`fix_limits.thresholds`), no
-   binary test or threshold file. Also: no change to a test line present at the merge-base; no dependency
+   binary test or threshold file. Also: no change to a test line present at the merge-base (its lines read as raw
+   blobs by id, so no attribute or textconv can hide them); no dependency
    file (triage's manifests and the lock and build files of the common ecosystems, by name); only the change's files and their tests; none of `.github/`, `.claude/`, the project's rules
    directory, authorised plans, CODEOWNERS, an instruction file, a scanner exemption list or instance configuration.
    The classes are anchored as a repository that uses Trimtab lays them out, so an application's `app/hooks/` is
@@ -96,8 +99,10 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    session posts it. Unless the repository is known to be private, a finding any security pass raised (matched on
    the skill's name without its plugin prefix) or whose category reads as security shows neither its text, fix,
    location nor rule, and the reason names neither its location nor its category. So does one citing a SEC rule,
-   whatever pass raised it. Security categories are matched on whole words (`sql-injection`, not
-   `author-attribution`). Finding text is HTML-escaped and stripped of links (marked up or bare: a URL scheme,
+   whatever pass raised it. Security categories are matched in two halves: unambiguous stems anywhere
+   (`remote-code-execution`, `insecure-default`, `sqlinjection`), short words only whole (`auth`, not
+   `author-attribution`). A denylist, not an allowlist: withholding every category would empty the comment on a
+   public repository for findings that are not security. Finding text is HTML-escaped and stripped of links (marked up or bare: a URL scheme,
    `www.`, a commit id), images, code spans, references, mentions and cell breaks. "Known to be private" is GitHub's
    `visibility` reading `private` (an `internal` repository is not), read with a root-owned `gh` only; any failed
    read is "not known", said on stderr. The comment lists every round's findings, the round the loop stopped on

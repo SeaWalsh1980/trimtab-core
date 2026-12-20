@@ -39,12 +39,19 @@ LINE = re.compile(r"[1-9][0-9]{0,6}")
 # A finding is withheld from a comment on a repository not known to be private when any pass that raised it is
 # a security pass (matched on the skill's own name, any plugin prefix dropped) or its category reads as one.
 SECURITY_SKILLS = ("security-review", "security-auditor", "security-and-hardening", "security-implementation")
-# Matched on whole words of the category (`sql-injection`), so `author-attribution` is not caught by `auth`.
+# Two halves. Stems that cannot be mistaken match anywhere in the category (`remote-code-execution`,
+# `insecure-default`, `sqlinjection`); short words that could (`auth` in `author`, `dos` in `dosage`) match only
+# as whole words of it. Withholding too much costs detail; too little discloses it.
+SECURITY_STEMS = re.compile(
+    r"secur|inject|secret|authent|authori[sz]|unauth|crypt|travers|exec|deserial|privilege|privesc|escalat"
+    r"|symlink|toctou|permission|credential|leak|disclos|exposure|vuln|sandbox|password|redirect|clickjack"
+    r"|forger|spoof|tamper|overflow|xss|csrf|ssrf|sqli|ssti|xxe|idor|redos|traversal|pii|privacy|unsafe|tls|ssl"
+    r"|saniti|hardcod|hash|escap|input-valid|untrusted|taint")
 SECURITY_CATEGORIES = re.compile(
     r"(?:^|-)(?:secur\w*|inject\w*|secrets?|auth[nz]?|authenticat\w*|authori[sz]\w*|crypt\w*|xss|csrf|ssrf"
     r"|travers\w*|rce|exec|deserial\w*|privilege\w*|escalat\w*|symlinks?|toctou|permissions?|credentials?"
     r"|tokens?|leak\w*|exposure|disclosure|vuln\w*|sandbox\w*|sqli|ssti|xxe|idor|redos|pii|privacy|redirect\w*"
-    r"|access|cors|csp|dos|race|clickjack\w*|session\w*|csrf|password\w*|keys?)(?:-|$)")
+    r"|access|cors|csp|dos|race|eval|clickjack\w*|session\w*|csrf|password\w*|keys?)(?:-|$)")
 # Dependency files a fix may not change, by name, beyond the caller's manifests (RVL-1: no new dependency).
 DEPENDENCY_FILES = re.compile(
     r"(?:^|/)(?:requirements[\w.-]*\.(?:txt|in)|requirements/[^/]+\.(?:txt|in)|constraints[\w.-]*\.txt"
@@ -444,8 +451,9 @@ def is_security(f: Finding) -> bool:
 
 def _secret(f: Finding) -> bool:
     """A security pass raised it, its category reads as security, or it cites a security rule (SEC-*)."""
-    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(f.category))
-            or f.rule.startswith("SEC-"))
+    category = f.category.lower()
+    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(category))
+            or bool(SECURITY_STEMS.search(category)) or f.rule.startswith("SEC-"))
 
 
 # Markdown a finding's text could use to link, embed an image, mention or reference, written as entities.

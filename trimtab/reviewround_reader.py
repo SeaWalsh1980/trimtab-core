@@ -28,7 +28,7 @@ from pathlib import Path
 from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, roots
 from trimtab import review_triage_config as triage_config
-from trimtab.enforcement.tools import Git, ToolError, trusted
+from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
 from trimtab.planrows import Change, FactsError
 from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
@@ -121,24 +121,36 @@ class Facts:
         return tuple(out)
 
     def lines_at(self, commit: str, paths: list[str]) -> dict[str, frozenset[str]]:
-        """Each file's non-blank lines at `commit`, in two git calls whatever the number of files (ENG-6.2);
-        none for a file the commit does not have. Any other failed read raises, so a test line is never judged
-        absent because git could not be asked."""
+        """Each file's non-blank lines at `commit`: one `ls-tree` for the blob ids, then each blob by id through
+        one `cat-file --batch` that re-hashes it (ENG-6.2). Blobs are read raw, so no attribute, textconv or grep
+        setting can hide a file's lines. None for a file the commit does not have; any other failed read
+        raises, so a test line is never judged absent because git could not be asked."""
         if not paths:
             return {}
-        present = set(self._git("ls-tree", "-r", "--full-tree", "--name-only", "--end-of-options", commit,
-                                "--", *paths).splitlines())
         out: dict[str, set[str]] = {p: set() for p in paths}
-        wanted = sorted(p for p in paths if p in present)
-        if wanted:
-            # `-z` ends the "commit:path" name with a NUL; "" matches every line; -I leaves binaries out (E18
-            # refuses a binary test file anyway)
-            text = self._git("grep", "--no-color", "--full-name", "-I", "-z", "-e", "", commit, "--", *wanted)
-            prefix = f"{commit}:"
-            for line in text.split("\n"):
-                name, sep, content = line.partition("\0")
-                if sep and name.startswith(prefix) and name[len(prefix):] in out and content.strip():
-                    out[name[len(prefix):]].add(content)
+        blobs: dict[str, str] = {}
+        listing = self._git("-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--full-tree", "--end-of-options",
+                            commit, "--", *paths)
+        for entry in filter(None, listing.split("\0")):
+            meta, sep, name = entry.partition("\t")
+            fields = meta.split(" ")
+            if not sep or len(fields) != 3:
+                raise ReadError(f"git ls-tree at {commit[:12]} gave an entry it cannot read")
+            if name in out and fields[1] == "blob":
+                blobs[name] = fields[2]
+        if blobs:
+            try:
+                objects = Objects(self.git, self.root)
+            except ToolError as err:
+                raise ReadError(str(err)) from err
+            try:
+                for name, sha in blobs.items():
+                    body = objects.get(sha, "blob").decode("utf-8", errors="replace")
+                    out[name] = {line for line in body.splitlines() if line.strip()}
+            except ToolError as err:
+                raise ReadError(str(err)) from err
+            finally:
+                objects.close()
         return {p: frozenset(lines) for p, lines in out.items()}
 
     def is_instance(self) -> bool:
@@ -158,6 +170,13 @@ class Facts:
                 if problems:
                     raise ReadError(f"the project's .claude/trimtab.json: {problems[0]}")
                 rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
+                # Read from the work tree, so it must hold what HEAD holds there: an uncommitted edit to the
+                # rules or the project lock would otherwise choose the review it is judged by.
+                dirty = self._git("status", "--porcelain", "-z", "--untracked-files=all", "--",
+                                  project_config.PATH, rules_dir)
+                if dirty:
+                    raise ReadError(f"the work tree's project configuration or {rules_dir} differs from HEAD; "
+                                    "commit or discard that change first")
                 base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
                 self._rules = (rules_for.corpus(self.root, rules_dir, base_root), rules_dir)
             except (OSError, ValueError, roots.InstanceNotSet, roots.InstanceInvalid) as err:

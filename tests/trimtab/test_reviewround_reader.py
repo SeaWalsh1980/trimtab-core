@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from trimtab import config as project_config
+
 from test_enforcement_tools import git
 from test_scrub import isolate_git
 from trimtab import cli
@@ -262,6 +264,30 @@ class Fixes(Command):
         _, out, _ = self.run_cli("check-fixes", where=self.repo / "app")
 
         self.assertIn("changes a test line present at the merge-base: tests/test_x.py", json.loads(out)["breaches"])
+
+    def test_a_test_file_marked_binary_by_attributes_still_breaches(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, ".gitattributes", "tests/test_x.py binary\n")
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.full_round(git(self.repo, "rev-parse", "HEAD"))
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 2\n")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertTrue(json.loads(out)["breaches"])
+
+    def test_an_uncommitted_rule_file_decides_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        rules = self.repo / project_config.ProjectConfig.rules_dir
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / "Planted.md").write_text("# planted\n", encoding="utf-8")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
 
     def test_with_no_instance_named_the_fix_limits_decide_nothing(self):
         self.full_round(self.head)

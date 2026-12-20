@@ -697,6 +697,14 @@ class Comment(unittest.TestCase):
         self.assertLessEqual(len(text), rr.MAX_COMMENT_CHARS)
         self.assertIn("left out", text)
 
+    def test_security_words_inside_longer_categories_are_withheld(self):
+        for category in ("remote-code-execution", "insecure-default", "unauthenticated-endpoint", "sqlinjection",
+                         "path-traversal-risk", "Command-Injection", "unsafe-eval", "weak-tls", "hardcoded-key",
+                         "missing-sanitisation", "unescaped-output"):
+            with self.subTest(category=category):
+                hist = (round_(found=[finding(category=category, text="Detail here.")]), round_(number=2, head=H2))
+                self.assertNotIn("Detail here.", rr.render_comment(H2, hist, private=False))
+
     def test_privacy_and_access_categories_are_withheld(self):
         for category in ("pii-logged", "privacy", "idor", "open-redirect", "access-control", "cors", "csp",
                          "dos", "race-condition"):
