@@ -58,7 +58,8 @@ def choose(remotes: dict[str, dict[str, list[str]]]) -> str | None:
         if remote == REWRITE:
             continue
         urls = fields.get("url", []) + fields.get("pushurl", [])
-        if any(prefix and url.startswith(prefix) for url in urls for prefix in rewrites):
+        # An empty prefix matches every URL, as git reads it, so it refuses too.
+        if any(url.startswith(prefix) for url in urls for prefix in rewrites):
             raise RepoError(f"a url.*.insteadOf rewrites remote {remote!r}, so its URL is not where it pushes")
         found = {github_repo(u) for u in urls}
         repos = {r for r in found if r}

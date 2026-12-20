@@ -71,6 +71,12 @@ class Choose(unittest.TestCase):
         with self.assertRaises(RepoError):
             rr.choose(rr.parse_config(raw))
 
+    def test_an_empty_rewrite_prefix_is_refused(self):
+        raw = "remote.origin.url\nhttps://github.com/owner/proj.git\0url.https://github.com/other/proj.insteadof\n\0"
+
+        with self.assertRaises(RepoError):
+            rr.choose(rr.parse_config(raw))
+
     def test_a_rewrite_that_does_not_apply_to_origin_is_ignored(self):
         raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
                "url.git@gitlab.com:.insteadof\nhttps://gitlab.com/\0")
