@@ -41,8 +41,9 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    check call the same function.
 3. **Triage selection (operator: option a).** The hook records the Skill calls as made, by full skill name. The
    command re-runs triage from facts only (merge-base, head, instance configuration, items from `rules-for` over the
-   changed paths) and requires the recorded passes to include every recalculated one. The agent may add a pass, never
-   drop one.
+   changed paths, as the review-triage skill's step 3 derives them without a plan) and requires the recorded passes
+   to include every recalculated one. The agent may add a pass, never drop one. A required bare name (`code-review`)
+   is met by that skill or by `code-review:code-review`, never by another plugin's skill of the same name.
 4. **A pass has run** when a `findings` submission for that skill on that head is recorded, empty if it found
    nothing. Findings use a block under the marker `trimtab-round-findings v1`, all four severities, keyed by
    `planreview.thread_key` and deduplicated on key plus line (ADR 0088 Amendment 1).
@@ -57,8 +58,10 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    adds, 4–10 fix CRITICAL and HIGH there and file MEDIUM and LOW once; a filed finding is never refiled or counted
    as stuck. Stops: failed or empty triage, a missing pass, a CRITICAL or HIGH off the added lines, one in round 10, a
    stuck finding, a secret-scan failure, a fix-limit breach.
-8. **Fix limits** (`check-fixes`), over each round's fixes and the whole diff since the merge-base: no suppression or
-   skip marker; no change to a test line present at the merge-base; no dependency manifest; only the change's files
+8. **Fix limits** (`check-fixes`), over every fix so far: the whole diff from round 1's head to the current head,
+   checked before any verdict. "The change's files" are those changed from the merge-base to round 1's head; a test
+   is theirs when its name, without test affixes, matches one of them (RVL-1 names no mapping). No suppression or
+   skip marker (the instance's `fix_limits.markers`, else E18's defaults); no change to a test line present at the merge-base; no dependency manifest; only the change's files
    and their tests; none of the harness, SEC-7, instruction-file, instance-configuration, plan or enforcement-source
    path classes.
 9. **The command is read-only:** `trimtab review-round status|verdict|check-fixes|comment`. `status` reports whether
@@ -70,6 +73,21 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
     without `done` on the exact head; repositories exempt by operator-owned instance configuration, trimtab-core the
     only one proposed). D: `trimtab lint references` refuses a backticked `trimtab <word>` that is no subcommand.
     The interactive escape for an unreviewed PR is decided with B.
+
+## What PR A builds, and what it leaves to PR B
+
+- **Built:** the ledger (`trimtab/reviewround_ledger.py`), the decisions (`trimtab/reviewround.py`: the
+  `trimtab-round-findings v1` block, `decide`, `check_fixes`, `added_lines`, `render_comment`) and the read-only
+  command (`trimtab/reviewround_reader.py`). guard-tests cases show every write route to
+  `guard-state/review-rounds/` refused, with Read and a look-alike path outside `guard-state/` as controls.
+- **Not yet:** nothing writes the ledger outside tests, so `verdict` stops with "report only" (no session call)
+  and `status` exits 1 naming PR B. The loop stays prohibited, failing closed.
+- **Not yet read:** the user's commits as server facts (decision 6). Until PR B reads them, none counts, so a
+  commit no recorder saw stops the loop rather than passing it.
+- **For PR B:** `trimtab.registry.rules_for` imports `yaml`, which a hook running Python with `-I -S` cannot
+  load; the PR-create check must derive the items another way or run the command outside the hook. The
+  recompute reads project rule files from the working tree, not from the round's head; PR B reads them at the
+  head. Its cost against the 6 s adapter deadline is measured there (ENG-6.1).
 
 ## Options considered
 
@@ -89,6 +107,7 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
 | Extend `check-enforcement` to require the command | Blocks plan runs on an unrelated command and widens E20 beyond its text. The lint in D catches the same gap. |
 | Amend ADR 0088 | 0088 describes the ready loop; ENG-7.3 prefers a new record for a new decision. |
 | A new hook file | The manifest's Guard owner names only guard-paths and guard-github (ADR 0063 §2). |
+| Fix limits checked on the whole diff from the merge-base | It would refuse the change itself (a dependency the user asked for, a test the user asked to rewrite), not only the loop's fixes. |
 | Exempt repositories by the presence of `.claude/trimtab.json` | The agent can delete it, and an agent-written fact may only refuse, never lift. |
 
 ## Consequences
