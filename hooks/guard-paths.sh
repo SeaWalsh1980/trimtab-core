@@ -1,5 +1,6 @@
 #!/bin/bash
 # PreToolUse hook, matcher: Read|Grep|Edit|Write|MultiEdit|NotebookEdit|Bash
+# Also PreToolUse and PostToolUse, matcher: Skill (ADR 0103).
 #
 # Path policy: refuses to touch protected files by location or filename.
 # Exit 2 = blocked, stderr is fed back to Claude. Exit 0 = allowed.
@@ -1017,8 +1018,8 @@ esac
 # It is a branch of this guard rather than a hook of its own because the
 # enforcement manifest's "Guard" owner names only guard-paths.sh and
 # guard-github.sh, so a new hook file could never show its row (ADR 0063 §2).
-# Registering this hook for the Skill tool is the operator's control change
-# (ADR 0011); until that lands this branch never runs.
+# This hook is registered for the Skill tool on PreToolUse and PostToolUse in
+# settings.base.json (ADR 0103), so this branch runs on every Skill call.
 #
 # A Skill call carries no path and no command, so nothing below this point
 # applies to it either way.
