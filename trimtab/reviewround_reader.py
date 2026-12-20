@@ -20,7 +20,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -28,7 +27,8 @@ from pathlib import Path
 
 from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, roots
-from trimtab.enforcement.tools import Git, ToolError
+from trimtab import review_triage_config as triage_config
+from trimtab.enforcement.tools import Git, ToolError, trusted
 from trimtab.planrows import Change, FactsError
 from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
@@ -37,10 +37,6 @@ MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged i
 GH_TIMEOUT = 20
 # Whether the recorders and the PR-create gate this command relies on are in this base. ADR 0104 PR B sets it.
 RECORDERS_BUILT = False
-# The hook registrations the loop's enforcement needs: (file, event, matcher).
-NEEDED_HOOKS = (("guard-paths.sh", "PreToolUse", "Skill"), ("guard-paths.sh", "PostToolUse", "Skill"),
-                ("guard-github.sh", "PreToolUse", "Bash"), ("bash-writes.sh", "PostToolUse", "Bash"))
-LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
 # one, the scan is never shown to pass, so no head is `done`.
@@ -62,13 +58,15 @@ class Facts:
                  environ=os.environ):
         self.repo, self.branch, self.base, self.environ = repo, branch, base, environ
         self.git = git or Git()
-        self.root = root
+        self.root = root  # only to ask git for the top of the work tree, next
         # Every path below is read from the top of the work tree, wherever the command was run (a subdirectory
         # would otherwise read a test file at the merge-base as absent, and pass it).
         self.root = Path(self._git("rev-parse", "--show-toplevel").strip())
         self.ledger = Ledger(config, repo, branch, clock=_now)
         # ENG-6.2: one unit of work reads each fact once; none of these changes while the command runs.
+        self._diffs: dict[tuple[str, str], review_triage.DiffInfo] = {}
         self._changes: dict[tuple[str, str], tuple[Change, ...]] = {}
+        self._triage_config: tuple[object, str] | None = None
         self._required: dict[tuple[str, str], tuple[frozenset, str]] = {}
         self._rules: tuple[list, str] | None = None
 
@@ -91,7 +89,8 @@ class Facts:
         return tuple(reversed(out))
 
     def added(self, base: str, head: str) -> dict[str, frozenset[int]]:
-        patch = self._git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        patch = self._git(*review_triage.GIT_DIFF_CONFIG, "diff", "-U0", "--no-color", "--no-ext-diff",
+                          "--no-textconv", "--no-renames",
                           "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, head)
         return reviewround.added_lines(patch)
 
@@ -100,13 +99,19 @@ class Facts:
             self._changes[(base, head)] = self._read_changes(base, head)
         return self._changes[(base, head)]
 
+    def diff(self, base: str, head: str) -> review_triage.DiffInfo:
+        """base..head as triage reads it, read once: triage's recompute and the fix limits share it."""
+        if (base, head) not in self._diffs:
+            def git(args: list[str]) -> str:
+                return self._git(*args)
+            try:
+                self._diffs[(base, head)] = review_triage.collect_diff(base, head, git=git)
+            except review_triage.TriageError as err:
+                raise ReadError(str(err)) from err
+        return self._diffs[(base, head)]
+
     def _read_changes(self, base: str, head: str) -> tuple[Change, ...]:
-        def git(args: list[str]) -> str:
-            return self._git(*args)
-        try:
-            diff = review_triage.collect_diff(base, head, git=git)
-        except review_triage.TriageError as err:
-            raise ReadError(str(err)) from err
+        diff = self.diff(base, head)
         out: list[Change] = []
         for fc in diff.files:
             status = fc.status if fc.status in ("A", "D") else "M"
@@ -115,13 +120,34 @@ class Facts:
                 out.append(Change(fc.old_path, "D"))
         return tuple(out)
 
-    def lines_at(self, commit: str, path: str) -> frozenset[str]:
-        """The file's non-blank lines at `commit`; none when the commit has no such file. Any other failed
-        read raises, so a test line is never judged absent because git could not be asked."""
-        if not self._git("ls-tree", "--full-tree", "--name-only", "--end-of-options", commit, "--", path).strip():
-            return frozenset()
-        text = self._git("show", "--end-of-options", f"{commit}:{path}")
-        return frozenset(line for line in text.split("\n") if line.strip())
+    def lines_at(self, commit: str, paths: list[str]) -> dict[str, frozenset[str]]:
+        """Each file's non-blank lines at `commit`, in two git calls whatever the number of files (ENG-6.2);
+        none for a file the commit does not have. Any other failed read raises, so a test line is never judged
+        absent because git could not be asked."""
+        if not paths:
+            return {}
+        present = set(self._git("ls-tree", "-r", "--full-tree", "--name-only", "--end-of-options", commit,
+                                "--", *paths).splitlines())
+        out: dict[str, set[str]] = {p: set() for p in paths}
+        wanted = sorted(p for p in paths if p in present)
+        if wanted:
+            # `-z` ends the "commit:path" name with a NUL; "" matches every line; -I leaves binaries out (E18
+            # refuses a binary test file anyway)
+            text = self._git("grep", "--no-color", "--full-name", "-I", "-z", "-e", "", commit, "--", *wanted)
+            prefix = f"{commit}:"
+            for line in text.split("\n"):
+                name, sep, content = line.partition("\0")
+                if sep and name.startswith(prefix) and name[len(prefix):] in out and content.strip():
+                    out[name[len(prefix):]].add(content)
+        return {p: frozenset(lines) for p, lines in out.items()}
+
+    def is_instance(self) -> bool:
+        """Whether this checkout is the instance repository itself. It only adds protected paths; an unset or
+        unreadable instance is a failed read here, as for the fix limits."""
+        try:
+            return self.root.resolve() == roots.instance_root(None, self.environ).resolve()
+        except (roots.InstanceNotSet, roots.InstanceInvalid, OSError) as err:
+            raise ReadError(f"the instance: {err}") from err
 
     def rules(self) -> tuple[list, str]:
         """The rule corpus and the project's rules directory, read once. The project's rule files are read from
@@ -160,12 +186,26 @@ class Facts:
             self._required[(base, head)] = self._recompute(base, head)
         return self._required[(base, head)]
 
+    def triage_config(self) -> tuple[object, str]:
+        """The instance's review-triage config, read once from the instance this command's environment names,
+        or why it could not be read."""
+        if self._triage_config is None:
+            try:
+                config = triage_config.load(roots.instance_root(None, self.environ))
+                self._triage_config = (config, "")
+            except (triage_config.TriageConfigError, roots.InstanceNotSet, roots.InstanceInvalid, OSError) as err:
+                self._triage_config = (None, str(err))
+        return self._triage_config
+
     def _recompute(self, base: str, head: str) -> tuple[frozenset, str]:
         args = review_triage.parse_args(["--base", base, "--head", head, "--items", self.items(base, head)])
+        config, failed = self.triage_config()
+        if failed:
+            return frozenset(), failed
+        edges = review_triage.Edges(diff_source=self.diff, load_config=lambda: config)
         try:
-            config = review_triage.load_instance_config()
-            report = review_triage.triage(args, review_triage.Edges(load_config=lambda: config))
-        except (review_triage.TriageError, review_triage.TriageConfigError, OSError, ValueError) as err:
+            report = review_triage.triage(args, edges)
+        except (review_triage.TriageError, OSError, ValueError) as err:
             return frozenset(), str(err)
         if report.get("fail_closed"):
             return frozenset(), f"fail_closed: {report.get('error') or 'no reason given'}"
@@ -174,8 +214,7 @@ class Facts:
             if not entry.get("skills"):
                 return frozenset(), f"row {entry.get('row')} has no skill configured"
             rt = review_triage.effective_type(entry["row"], config)
-            alternatives = rt.alternatives if rt.substitution == "yes" else ()
-            out.add(reviewround.Requirement(tuple(rt.recommended) or tuple(entry["skills"]), tuple(alternatives)))
+            out.add(reviewround.Requirement(tuple(rt.recommended), review_triage.substitutes(rt)))
         return frozenset(out), ""
 
 
@@ -204,7 +243,9 @@ def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Ro
         events = facts.ledger.session_events()
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
-    return reviewround.bind(events, facts.commits(base, head), head, frozenset(r.head for r in rounds))
+    typed = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
+                                      sha=e.get("sha", "")) for e in events]
+    return reviewround.bind(typed, facts.commits(base, head), head, frozenset(r.head for r in rounds))
 
 
 def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], head: str,
@@ -215,18 +256,17 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
     start = rounds[0].head
     change_files = frozenset(c.path for c in facts.changes(base, start))
     fixes = facts.changes(start, head)
-    base_lines = {c.path: facts.lines_at(base, c.path) for c in fixes if reviewround.TEST_FILE.search(c.path)}
+    base_lines = facts.lines_at(base, sorted({c.path for c in fixes if reviewround.TEST_FILE.search(c.path)}))
     markers, thresholds = limits
     return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
-                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules()[1])
+                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules()[1],
+                                   instance_repo=facts.is_instance())
 
 
 def _limits(environ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
-    markers and no threshold. No instance set means the defaults; an instance that is set but unreadable is a
-    failed read (ENG-2)."""
-    if not environ.get(roots.ENV):
-        return instance.DEFAULT_FIX_MARKERS, ()
+    markers and no threshold. No instance named, or one that cannot be read, is a failed read (ENG-2): the
+    thresholds would be unknown, and a lowered one would pass."""
     try:
         found = instance.load(roots.instance_root(None, environ))
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
@@ -236,71 +276,69 @@ def _limits(environ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return found.fix_limits.markers, found.fix_limits.thresholds
 
 
-def _private(repo: str) -> bool:
-    """Whether GitHub says the repository is private. Any failed read counts as not known to be private."""
+def _gh(args: list[str]) -> subprocess.CompletedProcess:
+    """One `gh` call: the one network read this command makes (a GET), by a root-owned `gh` only, so nothing on
+    PATH decides what is withheld."""
     try:
-        done = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".private"], capture_output=True,
-                              text=True, timeout=GH_TIMEOUT, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+        gh = trusted("gh")
+    except ToolError as err:
+        raise OSError(str(err)) from err
+    return subprocess.run([gh, *args], capture_output=True, text=True, timeout=GH_TIMEOUT, check=False)
+
+
+def _private(repo: str) -> bool:
+    """Whether GitHub says the repository is private. Any failed read counts as not known to be private, and
+    says why on stderr."""
+    try:
+        done = _gh(["api", f"repos/{repo}", "--jq", ".visibility"])  # `internal` is not private
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"review-round: the repository's visibility could not be read ({type(err).__name__}); it is "
+              "treated as not known to be private", file=sys.stderr)
         return False
-    return done.returncode == 0 and done.stdout.strip() == "true"
+    if done.returncode != 0:
+        print(f"review-round: gh exited {done.returncode} reading the repository's visibility; it is treated as "
+              "not known to be private", file=sys.stderr)
+        return False
+    return done.stdout.strip() == "private"
 
 
-def _settings(path: Path) -> dict | None:
+def _settings(path: Path) -> tuple[dict | None, str]:
+    """The settings file, or why it could not be read (the caller reports it)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None  # reported by the caller as a hook that is not registered
-    return data if isinstance(data, dict) else None
-
-
-def _registered(data: dict | None, file: str, event: str, matcher: str) -> bool:
-    hooks = data.get("hooks") if data else None
-    entries = hooks.get(event) if isinstance(hooks, dict) else None
-    for entry in entries or []:
-        if not isinstance(entry, dict) or entry.get("matcher") != matcher:
-            continue
-        for hook in entry.get("hooks") or []:
-            if isinstance(hook, dict) and _hook_file(hook.get("command")) == file:
-                return True
-    return False
-
-
-def _hook_file(command: object) -> str:
-    """The file name of the script a hook command runs: its first word, as the shell would split it."""
-    try:
-        words = shlex.split(command) if isinstance(command, str) else []
+    except OSError as err:
+        return None, type(err).__name__
     except ValueError:
-        return ""
-    return words[0].rpartition("/")[2] if words else ""
+        return None, "not JSON"
+    return (data, "") if isinstance(data, dict) else (None, "not a JSON object")
 
 
 def status(facts: Facts, config: Path, environ) -> dict:
-    """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live."""
-    problems: list[str] = []
-    if not RECORDERS_BUILT:
-        problems.append("the round recorders and the PR-create gate are not in this base (ADR 0104 PR B)")
+    """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live. Reads the
+    facts; `reviewround.enforcement_problems` judges them."""
     try:
         facts.ledger.rounds()
         facts.ledger.session_events()
+        ledger_error = ""
     except LedgerError as err:
-        problems.append(f"the ledger is unreadable: {err}")
+        ledger_error = str(err)
     settings = config / "settings.json"
-    data = _settings(settings)
-    if data and data.get("disableAllHooks") is True:
-        problems.append(f"{settings} disables all hooks")
-    for file, event, matcher in NEEDED_HOOKS:
-        if not _registered(data, file, event, matcher):
-            problems.append(f"{file} is not registered for {event} {matcher} in {settings}")
-    for name in LIFTS:
-        if environ.get(name):
-            problems.append(f"{name} is set, so a guard the loop relies on is lifted")
-    return {"v": reviewround.VERSION, "command": "review-round", "enforced": not problems, "problems": problems}
+    data, unreadable = _settings(settings)
+    problems = reviewround.enforcement_problems(
+        recorders_built=RECORDERS_BUILT, ledger_error=ledger_error, settings=data, settings_error=unreadable,
+        settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)])
+    return {"enforced": not problems, "problems": problems}
+
+
+def _emit(action: str, body: dict) -> None:
+    """One envelope for every JSON output (ADR 0104 decision 10)."""
+    print(json.dumps({"v": reviewround.OUTPUT_VERSION, "command": "review-round", "action": action, **body},
+                     indent=2, sort_keys=True))
 
 
 def _finding(f: reviewround.Finding) -> dict:
     return {"skill": f.skill, "severity": f.severity, "path": f.path, "line": f.line, "category": f.category,
-            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix}
+            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix, "security": reviewround.is_security(f)}
 
 
 def main(argv: list[str], environ=os.environ) -> int:
@@ -321,14 +359,14 @@ def main(argv: list[str], environ=os.environ) -> int:
         facts = Facts(root, args.repo, branch, args.base, config, environ=environ)
         if args.action == "status":
             report = status(facts, config, environ)
-            print(json.dumps(report, indent=2, sort_keys=True))
+            _emit("status", report)
             return 0 if report["enforced"] else 1
         head = facts.sha(args.head)
         base = facts.merge_base(head)
         rounds = _rounds(facts, base)
         breaches = _breaches(facts, base, rounds, head, _limits(environ))
         if args.action == "check-fixes":
-            print(json.dumps({"v": reviewround.VERSION, "head": head, "breaches": list(breaches)}, indent=2))
+            _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 0
         v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds), breaches, scan=NO_SCAN)
         if args.action == "comment":
@@ -337,7 +375,10 @@ def main(argv: list[str], environ=os.environ) -> int:
     except (ReadError, ToolError, FactsError, LedgerError) as err:
         print(f"review-round: {err}; nothing is decided", file=sys.stderr)
         return 2
-    print(json.dumps({"v": reviewround.VERSION, "verdict": v.kind, "round": v.round, "head": v.head, "reason": v.reason,
+    except OSError as err:  # a read no layer above typed: still a failed read, never a pass (SEC-2.5)
+        print(f"review-round: a read failed ({type(err).__name__}); nothing is decided", file=sys.stderr)
+        return 2
+    _emit("verdict", {"verdict": v.kind, "code": v.code, "round": v.round, "head": v.head, "reason": v.reason,
                       "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
-                      "file": [_finding(f) for f in v.to_file]}, indent=2, sort_keys=True))
+                      "file": [_finding(f) for f in v.to_file]})
     return 0

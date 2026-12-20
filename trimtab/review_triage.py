@@ -796,6 +796,12 @@ def effort_level(selection: Selection, changed_lines: int) -> str:
 UNCONFIGURED = "(no skill configured for this row)"
 
 
+def substitutes(rt: ReviewType) -> tuple[str, ...]:
+    """The alternatives that may stand in for the row's recommended skills: none where AGW-2 names the pass.
+    `resolve` and the review loop's recompute (`trimtab review-round`) both read it, so they cannot differ."""
+    return rt.alternatives if rt.substitution == "yes" else ()
+
+
 def resolve(
     rt: ReviewType,
     available: frozenset[str] | None,
@@ -812,7 +818,7 @@ def resolve(
     missing = [s for s in rt.recommended if s not in available]
     if ok:
         return ok, missing, "resolved"
-    alts = rt.alternatives if rt.substitution == "yes" else ()
+    alts = substitutes(rt)
     alt = next((s for s in alts if s in available), None)
     if alt:
         return [alt], missing, "alternative"

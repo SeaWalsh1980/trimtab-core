@@ -319,6 +319,49 @@ class Atomic(LedgerCase):
         self.assertFalse([n for n in os.listdir(led.root) if n.startswith(rl.guardstate.TEMP_PREFIX)])
 
 
+    def test_a_create_past_the_size_bound_is_refused(self):
+        led = self.ledger()
+        led.triage(H1)
+
+        with self.assertRaises(rl.guardstate.GuardStateError):
+            rl.guardstate.create(led.root / "round-02.jsonl", "x" * (rl.guardstate.MAX_BYTES + 1))
+
+    def test_a_create_that_fails_leaves_no_temporary_file(self):
+        led = self.ledger()
+        led.triage(H1)
+
+        with self.assertRaises(rl.guardstate.GuardStateError):
+            rl.guardstate.create(led.root / "no-such-dir" / "f", "x\n")
+        self.assertFalse([n for n in os.listdir(led.root) if n.startswith(rl.guardstate.TEMP_PREFIX)])
+
+    def test_a_link_at_a_level_above_the_ledger_is_refused_not_read_as_absent(self):
+        elsewhere = self.cfg / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        (self.cfg / "guard-state").mkdir(mode=0o700)
+        os.symlink(elsewhere / "missing", self.cfg / "guard-state" / "review-rounds")
+
+        with self.assertRaisesRegex(rl.LedgerError, "not a private directory"):
+            self.ledger().rounds()
+
+    def test_an_empty_round_file_is_refused(self):
+        led = self.ledger()
+        led.triage(H1)
+        (led.root / "round-01.jsonl").write_text("")
+
+        with self.assertRaisesRegex(rl.LedgerError, "exactly one triage"):
+            led.rounds()
+
+    def test_a_round_with_two_triages_is_refused(self):
+        led = self.ledger()
+        led.triage(H1)
+        path = led.root / "round-01.jsonl"
+        with open(path, "a") as fh:
+            fh.write(path.read_text())
+
+        with self.assertRaisesRegex(rl.LedgerError, "exactly one triage"):
+            led.rounds()
+
+
 class Escape(LedgerCase):
     def test_the_operators_escape_is_held_with_its_head(self):
         led = self.ledger()

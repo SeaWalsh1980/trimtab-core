@@ -94,6 +94,21 @@ class Block(unittest.TestCase):
         with self.assertRaises(FactsError):
             rr.parse_findings(CODE, block(row(text="a | b")), read_line)
 
+    def test_a_header_out_of_shape_fails(self):
+        body = "\n".join([rr.OPEN, "| severity | path |", rr.HEADER[1], rr.CLOSE])
+
+        with self.assertRaises(FactsError):
+            rr.parse_findings(CODE, body, read_line)
+
+    def test_a_line_number_past_seven_digits_fails(self):
+        with self.assertRaises(FactsError):
+            rr.parse_findings(CODE, block(row(line="12345678")), read_line)
+
+    def test_crlf_line_endings_are_read(self):
+        body = block(row()).replace("\n", "\r\n")
+
+        self.assertEqual(len(rr.parse_findings(CODE, body, read_line)), 1)
+
     def test_a_block_closed_before_it_opens_fails(self):
         body = "\n".join([rr.CLOSE, rr.OPEN, *rr.HEADER])
 
@@ -165,11 +180,11 @@ S1, S2 = "1" * 64, "2" * 64
 
 
 def call(session, head):
-    return {"type": "call", "session": session, "head": head}
+    return rr.SessionEvent(type="call", session=session, head=head)
 
 
 def made(sha, session):
-    return {"type": "commit", "sha": sha, "session": session}
+    return rr.SessionEvent(type="commit", session=session, sha=sha)
 
 
 class Bind(unittest.TestCase):
@@ -197,6 +212,19 @@ class Bind(unittest.TestCase):
         who = rr.bind([made(C1, S2), call(S1, H1)], (C1,), H1, frozenset())
 
         self.assertEqual(who.session, frozenset())
+
+
+class Replay(unittest.TestCase):
+    def test_rounds_out_of_order_stop(self):
+        self.assertEqual(decide([round_(number=2)]).code, "ledger_order")
+
+    def test_two_rounds_on_one_head_stop(self):
+        self.assertEqual(decide([round_(), round_(number=2)]).code, "ledger_order")
+
+    def test_an_earlier_round_left_incomplete_stops(self):
+        rs = [round_(submitted={CODE}), round_(number=2, head=H2)]
+
+        self.assertEqual(decide(rs).code, "incomplete_round")
 
 
 class Completeness(unittest.TestCase):
@@ -347,14 +375,13 @@ class LateRounds(unittest.TestCase):
         self.assertEqual(v.reason, "round 10 was the last; the head moved after it")
 
 
-    def test_a_filed_finding_that_comes_back_blocking_is_judged_again(self):
+    def test_a_filed_finding_that_comes_back_blocking_stops_as_it_may_be_neither_fixed_nor_refiled(self):
         filed = finding(severity="low", line=4, key="l" * 64)
         rs = [round_(found=[filed]), round_(number=2, head=H2, found=[finding(severity="critical", line=4, key="l" * 64)])]
 
         v = decide(rs)
 
-        self.assertEqual(v.kind, "stop")
-        self.assertIn("critical", v.reason)
+        self.assertEqual((v.kind, v.code), ("stop", "filed_blocker"))
 
 
 class Stuck(unittest.TestCase):
@@ -370,6 +397,15 @@ class Stuck(unittest.TestCase):
         rs = [round_(found=[finding(key="a" * 64)]), round_(number=2, head=H2, found=[finding(key="b" * 64)])]
 
         self.assertIn("stuck", decide(rs).reason)
+
+    def test_a_finding_fixed_in_round_three_that_comes_back_medium_in_round_four_is_stuck(self):
+        rs = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(severity="low", line=3, category=f"c{i}",
+                                                                        key=f"k{i}".ljust(64, "0"))])
+              for i in range(2)]
+        rs.append(round_(number=3, head=H1, found=[finding(severity="medium")]))
+        rs.append(round_(number=4, head=H2, found=[finding(severity="medium")]))
+
+        self.assertEqual(decide(rs).code, "stuck")
 
     def test_a_different_finding_in_the_next_round_is_not_stuck(self):
         rs = [round_(found=[finding()]), round_(number=2, head=H2, found=[finding(category="naming")])]
@@ -387,9 +423,10 @@ class Breaches(unittest.TestCase):
 
 # ---- the fix limits (RVL-1) --------------------------------------------------------------------------------
 
-def check(*changes, files=frozenset({FILE, "app/y.py"}), base_lines=None, thresholds=(), rules_dir=".claude/rules"):
+def check(*changes, files=frozenset({FILE, "app/y.py"}), base_lines=None, thresholds=(), rules_dir=".claude/rules",
+          instance_repo=False):
     return rr.check_fixes(changes, files, base_lines or {}, markers=DEFAULT_FIX_MARKERS, thresholds=thresholds,
-                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir)
+                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir, instance_repo=instance_repo)
 
 
 class FixLimits(unittest.TestCase):
@@ -446,6 +483,13 @@ class FixLimits(unittest.TestCase):
 
         self.assertTrue(check(Change(path, "M", ("x",), 0), files=frozenset({path}), rules_dir="docs/rules"))
 
+    def test_the_instance_repositorys_own_harness_is_protected_there(self):
+        for path in ("rules/ReviewLoop.md", "skills/x/SKILL.md", "agents/a.md", "guards/g.sh", "routines/r.json",
+                     "settings.instance.json", "machine.json", "trimtab.json", "HARNESS.md", "write-allowlist",
+                     "bootstrap.sh"):
+            with self.subTest(path=path):
+                self.assertTrue(check(Change(path, "M", ("x",), 0), files=frozenset({path}), instance_repo=True))
+
     def test_an_app_file_named_like_harness_is_not_protected(self):
         for path in ("app/hooks/x.py", "src/settings.json", "rules/pricing.py", "docs/plan.md", "skills/x.py"):
             with self.subTest(path=path):
@@ -468,6 +512,12 @@ class FixLimits(unittest.TestCase):
                       thresholds=("fail_under",))
 
         self.assertEqual(found, ())
+
+    def test_a_dependency_file_beyond_the_triage_manifests_breaches(self):
+        for path in ("requirements-dev.txt", "requirements/base.txt", "Gemfile.lock", "pom.xml", "build.gradle.kts",
+                     "composer.json", "app/app.csproj"):
+            with self.subTest(path=path):
+                self.assertTrue(check(Change(path, "M", ("x",), 0), files=frozenset({path})))
 
     def test_a_binary_test_file_breaches(self):
         self.assertTrue(check(Change("tests/test_x.py", "M", (), 0, True)))
@@ -495,6 +545,17 @@ class AddedLines(unittest.TestCase):
 
     def test_a_quoted_file_name_fails_rather_than_dropping_the_file(self):
         patch = 'diff --git "a/x y.py" "b/x y.py"\n--- "a/x y.py"\n+++ "b/x y.py"\n@@ -0,0 +1 @@\n+a\n'
+
+        with self.assertRaises(FactsError):
+            rr.added_lines(patch)
+
+    def test_a_hunk_with_no_count_adds_one_line(self):
+        patch = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -3 +3 @@\n-a\n+b\n"
+
+        self.assertEqual(rr.added_lines(patch), {"x.py": frozenset({3})})
+
+    def test_a_hunk_header_out_of_shape_fails(self):
+        patch = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ nonsense @@\n+b\n"
 
         with self.assertRaises(FactsError):
             rr.added_lines(patch)
@@ -583,6 +644,66 @@ class Comment(unittest.TestCase):
         for raw in ("<script>", "](http", "![", "`c`", " #12"):
             self.assertNotIn(raw, text)
 
+    def test_a_finding_citing_a_security_rule_is_withheld_whatever_pass_raised_it(self):
+        hist = (round_(found=[finding(skill=TESTS, category="logging", rule="SEC-2", text="Token logged.")]),
+                round_(number=2, head=H2))
+
+        self.assertNotIn("Token logged", rr.render_comment(H2, hist, private=False))
+
+    def test_a_stop_on_a_withheld_finding_names_no_category_either(self):
+        hist = (round_(found=[finding(skill=SECURITY, category="sql-injection")]), round_(number=2, head=H2))
+        verdict = rr.Verdict(kind="stop", round=2, head=H2, reason="stuck finding: sql-injection at app/x.py:2")
+
+        text = rr.render_comment(H2, hist, private=False, verdict=verdict)
+
+        self.assertNotIn("sql-injection", text)
+
+    def test_a_trailing_backslash_cannot_escape_the_cell_break(self):
+        hist = (round_(found=[finding(text="ends in \\")]), round_(number=2, head=H2))
+
+        text = rr.render_comment(H2, hist, private=True)
+
+        self.assertNotIn("\\ |", text)
+
+    def test_a_plain_finding_is_shown_in_full_on_a_public_repository(self):
+        hist = (round_(found=[finding(category="author-attribution", rule="ENG-2", text="Name says little.")]),
+                round_(number=2, head=H2))
+
+        self.assertIn("Name says little.", rr.render_comment(H2, hist, private=False))
+
+    def test_bare_links_and_commit_ids_are_not_linked(self):
+        hist = (round_(found=[finding(text="see https://e.io www.e.io abcdef1234567")]), round_(number=2, head=H2))
+
+        text = rr.render_comment(H2, hist, private=True)
+
+        for raw in ("https://", "www.e", "abcdef1234567"):
+            self.assertNotIn(raw, text)
+
+    def test_the_round_that_stops_the_loop_still_lists_its_findings(self):
+        hist = (round_(found=[finding(severity="critical", line=9, text="Off the change.")]),)
+        verdict = rr.decide(H1, hist, mine(), (), scan="")
+
+        text = rr.render_comment(H1, hist, private=True, verdict=verdict)
+
+        self.assertIn("Off the change.", text)
+
+    def test_a_comment_past_its_size_bound_says_how_many_findings_it_left_out(self):
+        many = [finding(severity="low", line=1 + i % 3, category=f"c{i}", key=f"{i:064x}", text="x" * 400,
+                        fix="y" * 400) for i in range(200)]
+        hist = tuple(round_(number=n + 1, head=f"{n + 5:040x}", found=many) for n in range(3))
+
+        text = rr.render_comment(H2, hist, private=True)
+
+        self.assertLessEqual(len(text), rr.MAX_COMMENT_CHARS)
+        self.assertIn("left out", text)
+
+    def test_privacy_and_access_categories_are_withheld(self):
+        for category in ("pii-logged", "privacy", "idor", "open-redirect", "access-control", "cors", "csp",
+                         "dos", "race-condition"):
+            with self.subTest(category=category):
+                hist = (round_(found=[finding(category=category, text="Detail here.")]), round_(number=2, head=H2))
+                self.assertNotIn("Detail here.", rr.render_comment(H2, hist, private=False))
+
     def test_a_stop_on_a_withheld_finding_does_not_name_its_location(self):
         hist = (round_(found=[finding(skill=SECURITY, path="app/db.py", line=3)]), round_(number=2, head=H2))
         verdict = rr.Verdict(kind="stop", round=2, head=H2, reason="stuck finding: injection at app/db.py:3")
@@ -595,11 +716,40 @@ class Comment(unittest.TestCase):
         self.assertTrue(rr.render_comment(H2, self.history(), private=True).startswith(rr.COMMENT_MARKER))
 
 
+class Enforcement(unittest.TestCase):
+    def test_guard_paths_must_guard_the_write_tools_too(self):
+        settings = {"hooks": {"PreToolUse": [
+            {"matcher": "Skill", "hooks": [{"command": "x/hooks/guard-paths.sh"}]},
+            {"matcher": "Bash", "hooks": [{"command": "x/hooks/guard-github.sh"}]}],
+            "PostToolUse": [{"matcher": "Skill", "hooks": [{"command": "x/hooks/guard-paths.sh"}]},
+                            {"matcher": "Bash", "hooks": [{"command": "x/hooks/bash-writes.sh post"}]}]}}
+
+        problems = rr.enforcement_problems(recorders_built=True, ledger_error="", settings=settings,
+                                           settings_name="s", lifted=())
+
+        self.assertIn("guard-paths.sh is not registered for PreToolUse Write in s", problems)
+
+    def test_a_matcher_naming_several_tools_registers_each(self):
+        hook = [{"command": '"$HOME/.claude/hooks/guard-paths.sh"'}]
+        settings = {"hooks": {"PreToolUse": [{"matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash", "hooks": hook}]}}
+
+        problems = rr.enforcement_problems(recorders_built=True, ledger_error="", settings=settings,
+                                           settings_name="s", lifted=())
+
+        self.assertFalse([p for p in problems if "guard-paths.sh is not registered for PreToolUse Edit" in p])
+
+    def test_settings_that_cannot_be_read_are_named_as_such(self):
+        problems = rr.enforcement_problems(recorders_built=True, ledger_error="", settings=None,
+                                           settings_name="s.json", lifted=(), settings_error="not JSON")
+
+        self.assertIn("s.json cannot be read: not JSON", problems)
+
+
 class Imports(unittest.TestCase):
     def test_the_decisions_load_where_a_hook_runs_python_isolated(self):
         root = str(Path(__file__).resolve().parents[2])
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import trimtab.reviewround; "
-                "print('yaml' in sys.modules)")
+                "print('yaml' in sys.modules or 'trimtab.guardstate' in sys.modules)")
 
         out = subprocess.run([sys.executable, "-I", "-S", "-c", code, root], capture_output=True, text=True,
                              check=True).stdout

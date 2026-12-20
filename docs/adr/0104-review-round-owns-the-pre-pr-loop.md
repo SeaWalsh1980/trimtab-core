@@ -39,8 +39,10 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    `round-NN.findings-<16 hex of sha256 skill>.jsonl`, created whole and exclusively (`guardstate.create`: a
    temporary file hard-linked to the name). So no file nears `guardstate.MAX_BYTES`, no round is left
    part-written by a killed hook, and of two racing submissions from one pass the first stands and a different
-   second is refused. Session and tool-use ids are stored only as SHA-256. Rows per submission and finding text
-   are bounded.
+   second is refused. Session ids are stored only as SHA-256. Rows per submission and finding text are bounded. A
+   level of the ledger that is there but is a link, not a directory or open to others is refused; only an absent
+   level under private ones reads as no ledger. The shape of a finding is one module (`reviewround_shape`) that
+   the decisions and the ledger both import, so the decisions never import the ledger's storage.
 2. **No stored verdict.** The verdict is a pure function of the ledger and git facts. The command and the PR-create
    check call the same function.
 3. **Triage selection (operator: option a).** The hook records the Skill calls as made, by full skill name. The
@@ -48,8 +50,9 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    changed paths, as the review-triage skill's step 3 derives them without a plan) and requires the recorded passes
    to include every recalculated one. The agent may add a pass, never drop one. A required bare name (`code-review`)
    is met by that skill or by `code-review:code-review`, never by another plugin's skill of the same name. Each
-   selected row is one requirement: its recommended skills, or any one alternative the row allows
-   (`review_triage.resolve`), since the recompute cannot know which skills the session had.
+   selected row is one requirement, met when every one of its recommended skills ran, or any one alternative the
+   row allows did (`review_triage.substitutes`, which `resolve` reads too). This is stricter than `resolve`, which
+   runs the recommended skills the session has: the recompute cannot know which it had, so it asks for all.
 4. **A pass has run** when a `findings` submission for that skill on that head is recorded, empty if it found
    nothing. Findings use a block under the marker `trimtab-round-findings v1`, all four severities, keyed by
    `planreview.thread_key` and deduplicated on key plus line (ADR 0088 Amendment 1).
@@ -64,12 +67,14 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    only refuse). A commit counts as the user's only on a server fact: pushed by the user's account, or a signature
    GitHub verifies.
 7. **Policy and stops,** as RVL-1 sets them: one to ten rounds; rounds 1–3 fix every finding on a line the change
-   adds, 4–10 fix CRITICAL and HIGH there and file MEDIUM and LOW once; a filed finding is never refiled or counted
-   as stuck, unless it comes back CRITICAL or HIGH, when it is judged again (fixed on an added line, a stop off
-   one). Stops: failed or empty triage, a missing pass, the head moving while a round is incomplete, a CRITICAL or
-   HIGH off the added lines, one in round 10, a stuck finding, a secret-scan failure, a fix-limit breach. A finding
-   is stuck when last round listed it to fix and it comes back with the same key, or at the same path, line,
-   category and rule (a fix that edits the anchored line changes the key). The secret scan is checked where the
+   adds, 4–10 fix CRITICAL and HIGH there and file MEDIUM and LOW once; a filed MEDIUM or LOW that recurs is
+   skipped, never refiled or stuck. A filed finding that comes back CRITICAL or HIGH is a stop: RVL-1 prohibits
+   fixing a filed finding and filing it again, so nothing else is left, and skipping it would pass a blocker.
+   Stops: failed or empty triage, a missing pass, the head moving while a round is incomplete, a CRITICAL or HIGH
+   off the added lines, a filed finding back as one, one in round 10, a stuck finding, a secret-scan failure, a
+   fix-limit breach. A finding is stuck when last round listed it to fix and it comes back, at any severity, with
+   the same key, or at the same path, line, category and rule (a fix that edits the anchored line changes the
+   key). The secret scan is checked where the
    verdict would be `done`, the one verdict that lets a PR open; until a scan result is read, no head is `done`.
 8. **Fix limits** (`check-fixes`), over every fix so far: the whole diff from round 1's head to the current head,
    checked before any verdict. "The change's files" are those changed from the merge-base to round 1's head; a test
@@ -77,21 +82,41 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
    rules, with no line excepted: no suppression or skip marker (the instance's `fix_limits.markers`, else E18's
    defaults), no deleted test file, no fewer test definitions, no lowered threshold (`fix_limits.thresholds`), no
    binary test or threshold file. Also: no change to a test line present at the merge-base; no dependency
-   manifest; only the change's files and their tests; none of `.github/`, `.claude/`, the project's rules
+   file (triage's manifests and the lock and build files of the common ecosystems, by name); only the change's files and their tests; none of `.github/`, `.claude/`, the project's rules
    directory, authorised plans, CODEOWNERS, an instruction file, a scanner exemption list or instance configuration.
    The classes are anchored as a repository that uses Trimtab lays them out, so an application's `app/hooks/` is
-   not caught.
+   not caught. In the instance repository itself (its checkout is the instance the environment names) its root
+   harness is added: `rules/`, `skills/`, `agents/`, `commands/`, `hooks/`, `guards/`, `routines/`,
+   `settings.instance.json`, `machine.json`, `trimtab.json`, `HARNESS.md`, `write-allowlist`, `bootstrap.sh`.
+   That fact may only add protection. With no instance named, or one that cannot be read, the limits are a failed
+   read: the thresholds would be unknown.
 9. **The command is read-only:** `trimtab review-round status|verdict|check-fixes|comment`. `status` reports whether
    the command is installed from the pinned base, the ledger is private, and the hooks it needs are live; it exits
    non-zero otherwise. `comment` prints the one PR comment RVL-1 allows, ending with the verdict and its reason; the
    session posts it. Unless the repository is known to be private, a finding any security pass raised (matched on
    the skill's name without its plugin prefix) or whose category reads as security shows neither its text, fix,
-   location nor rule, and the reason names no location. Finding text is HTML-escaped and stripped of links,
-   images, code spans, references, mentions and cell breaks.
-10. **Versions.** Ledger lines, the findings block and the comment carry v1 markers; the command's JSON carries
-    `"v": 1`. Within v1 a field may be added, never renamed or removed. A v2 comes with a base that reads v1 and v2
-    for at least one pin; a base that meets a version it does not read refuses the ledger (a stop, never a
-    skip), so an older base fails closed, and a loop in flight restarts on a new branch.
+   location nor rule, and the reason names neither its location nor its category. So does one citing a SEC rule,
+   whatever pass raised it. Security categories are matched on whole words (`sql-injection`, not
+   `author-attribution`). Finding text is HTML-escaped and stripped of links (marked up or bare: a URL scheme,
+   `www.`, a commit id), images, code spans, references, mentions and cell breaks. "Known to be private" is GitHub's
+   `visibility` reading `private` (an `internal` repository is not), read with a root-owned `gh` only; any failed
+   read is "not known", said on stderr. The comment lists every round's findings, the round the loop stopped on
+   included, and stays under 60,000 characters, saying how many rows it left out. Each finding in `verdict` carries
+   `security`, so the session knows which it may not file on a tracker not known to be private. `status` requires
+   guard-paths on the write tools (Write, Edit, MultiEdit, NotebookEdit, Bash) as well as on Skill, matching each
+   tool inside a `A|B` matcher.
+10. **Versions and output.** Four contracts, each with its own version, all 1: the ledger's lines
+    (`reviewround_ledger.VERSION`), the findings block and the comment (markers built from `BLOCK_VERSION` and
+    `COMMENT_VERSION`), and the command's JSON (`OUTPUT_VERSION`). Every JSON output is one envelope,
+    `{"v", "command": "review-round", "action", ...}`: `status` adds `enforced` and `problems`; `check-fixes` adds
+    `head` and `breaches`; `verdict` adds `verdict` (review, fix, done, stop), `code`, `round`, `head`, `reason`,
+    `missing`, `fix` and `file`. `code` names the reason for a consumer that must branch on it (`report_only`,
+    `fix_limits`, `stuck`, `secret_scan`, ...); `reason` is prose. Exit codes: 0 the read succeeded, whatever
+    the verdict; 1 `status` found the loop not enforced; 2 a read failed or the arguments were refused, and
+    nothing is decided, with the reason on stderr. Within a version a field or a code may be added, never renamed
+    or removed. A v2 comes with a base that reads v1 and v2 for at least one pin; a base that meets a version it
+    does not read refuses the ledger (a stop, never a skip), so an older base fails closed, and a loop in flight
+    restarts on a new branch.
 11. **PR split.** A: ledger, decision, command, this record; `status` reports "not enforced" until B, so the loop
     stays prohibited. B: the recorders and the PR-create gate (guard-github refuses PR creation outside `plan/*`
     without `done` on the exact head; repositories exempt by operator-owned instance configuration, trimtab-core the
@@ -143,6 +168,12 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
 | One findings file per round with fewer rows per pass | A round with many passes still nears `MAX_BYTES`, and cutting rows below `reviewfindings.MAX_ROWS` drops findings. |
 | Match a stuck finding on its key alone | A fix that edits the anchored line changes the key, so the finding would never be stuck. Path, category and rule alone catch distinct findings in one file. |
 | Check the secret scan on every verdict | Nothing could be reviewed or fixed until a scan is read; `done` is the only verdict that lets a PR open. |
+| Fix a filed finding that comes back CRITICAL or HIGH | RVL-1 prohibits fixing a filed finding and filing it again. Skipping it instead (the first draft) let a blocker through as `done`. |
+| The command posts the comment itself | A write to GitHub from a read-only command (SEC-2.3); RVL-1 gives the post to the session, once the PR exists. |
+| Unversioned JSON output, as the sibling commands have | ENG-4 requires a version on a contract a gate and a plan run consume. |
+| One version for all four contracts | They change at different times; one number would force a v2 on all of them for a change to one. |
+| The verdict's reason as prose only | A consumer would branch on string matches; `code` is stable where prose is not. |
+| Refuse the loop outright in the instance repository | The instance is a repository that uses Trimtab; protecting its harness paths keeps the loop for its other changes. |
 | Reset the round count per loop within a branch | Nothing an agent cannot write marks where a loop ends; a branch is the PR's loop. |
 | Protect root `rules/`, `skills/`, `hooks/`, `settings.json` anywhere | Those are trimtab-core's own layout, and trimtab-core does not loop; in a consuming repository they catch application files. |
 

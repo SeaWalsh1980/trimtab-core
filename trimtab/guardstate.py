@@ -131,24 +131,26 @@ def create(path: Path, text: str) -> bool:
     wins."""
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise GuardStateError("a guard-state file would pass the size any this base reads")
-    fd, temp = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=path.parent)  # 0600, O_EXCL
+    try:
+        fd, temp = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=path.parent)  # 0600, O_EXCL
+    except OSError as err:
+        raise GuardStateError(f"a guard-state file cannot be created ({type(err).__name__})") from err
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        try:
-            os.link(temp, path, follow_symlinks=False)
-        except FileExistsError:
-            return False
-        except OSError as err:
-            raise GuardStateError(f"a guard-state file cannot be created ({type(err).__name__})") from err
-        return True
+        os.link(temp, path, follow_symlinks=False)
+    except FileExistsError:
+        return False
+    except OSError as err:
+        raise GuardStateError(f"a guard-state file cannot be created ({type(err).__name__})") from err
     finally:
         try:
             os.unlink(temp)
         except FileNotFoundError:
-            pass  # never made; any original error is re-raised
+            pass  # never left behind; any original error is re-raised
+    return True
 
 
 def write(path: Path, text: str) -> None:

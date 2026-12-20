@@ -25,27 +25,22 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
 from trimtab import guardstate
+from trimtab.reviewround_shape import CATEGORY, MAX_ITEMS, MAX_ROUNDS, MAX_TEXT, PRINTABLE, RULE, SEVERITIES
 
 VERSION = 1
 SUBDIR = "review-rounds"
-MAX_ROUNDS = 10
 SESSION_FILE = "session.jsonl"
 ROUND_FILE = re.compile(r"round-(?P<n>[0-9]{2})\.jsonl")
 FINDINGS_FILE = re.compile(r"round-(?P<n>[0-9]{2})\.findings-(?P<skill>[0-9a-f]{16})\.jsonl")
 SHA = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?")
-SEVERITIES = ("critical", "high", "medium", "low")
-CATEGORY = re.compile(r"[a-z0-9-]{1,64}")
-RULE = re.compile(r"-|[A-Z]{2,6}-[0-9]+(?:\.[0-9]+)?")
 PATH = re.compile(r"[A-Za-z0-9._/@+-]{1,512}")
-MAX_ITEMS = 200  # rows in one findings submission, as `reviewfindings.MAX_ROWS`; one file per pass keeps it in bounds
-MAX_TEXT = 500  # characters in a finding's text or its recommended fix
-PRINTABLE = re.compile(r"[\x20-\x7e]*")
 
 SESSION_TYPES = {
     "commit": {"sha": str, "session": str},
@@ -129,15 +124,24 @@ class Ledger:
         self.root = self._config.joinpath(guardstate.ROOT, *self._parts)
 
     def _dir(self, create: bool) -> Path | None:
-        """The branch's directory, or None when nothing is there at all. A bad level raises."""
+        """The branch's directory, or None when a level of it is absent below levels that are all private
+        directories. Any level that is there but is a link, not a directory or open to others raises: a
+        tampered ledger never reads as no ledger."""
+        if not create:
+            level = self._config
+            for part in (guardstate.ROOT, *self._parts):
+                level = level / part
+                try:
+                    st = os.lstat(level)
+                except FileNotFoundError:
+                    return None
+                except OSError as err:
+                    raise LedgerError(f"the ledger cannot be read ({type(err).__name__})") from err
+                if not stat.S_ISDIR(st.st_mode) or not guardstate.private(st):
+                    raise LedgerError("a level of the ledger is not a private directory")
         try:
             return guardstate.directory(self._config, *self._parts, create=create)
-        except guardstate.GuardStateError as err:
-            if not create:
-                try:
-                    os.lstat(self.root)
-                except FileNotFoundError:
-                    return None  # absent is not unreadable; a level that is there but bad still raises
+        except (guardstate.GuardStateError, OSError) as err:
             raise LedgerError(str(err)) from err
 
     def _read(self, name: str, types: dict) -> list[dict]:

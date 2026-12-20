@@ -116,6 +116,14 @@ class Status(Command):
 
         self.assertTrue(any(p.startswith("HOOK_ALLOW_PATHS is set") for p in json.loads(out)["problems"]))
 
+    def test_an_unreadable_ledger_is_named(self):
+        self.ledger.triage(self.head)
+        os.chmod(self.ledger.root / "round-01.jsonl", 0o644)
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertTrue(any(p.startswith("the ledger is unreadable") for p in json.loads(out)["problems"]))
+
     def test_the_report_carries_its_version(self):
         _, out, _ = self.run_cli("status")
 
@@ -173,7 +181,7 @@ class Verdicts(Command):
         before = {p: p.read_bytes() for p in self.ledger.root.iterdir()}
 
         for action in ("status", "verdict", "check-fixes", "comment"):
-            with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+            with mock.patch("trimtab.reviewround_reader._gh", side_effect=OSError):
                 self.run_cli(action)
 
         self.assertEqual({p: p.read_bytes() for p in self.ledger.root.iterdir()}, before)
@@ -185,6 +193,16 @@ class Verdicts(Command):
         v = self.verdict()
 
         self.assertEqual((v["verdict"], v["missing"]), ("review", ["security-review"]))
+
+    def test_each_finding_says_whether_it_is_a_security_finding(self):
+        self.bind()
+        item = {"severity": "medium", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+
+        v = self.verdict()
+
+        self.assertEqual([f["security"] for f in v["fix"]], [True])
 
     def test_a_finding_on_an_added_line_is_listed_to_fix(self):
         self.bind()
@@ -245,6 +263,37 @@ class Fixes(Command):
 
         self.assertIn("changes a test line present at the merge-base: tests/test_x.py", json.loads(out)["breaches"])
 
+    def test_with_no_instance_named_the_fix_limits_decide_nothing(self):
+        self.full_round(self.head)
+        commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+
+        with mock.patch.dict(os.environ):
+            del os.environ["TRIMTAB_INSTANCE"]
+            code, out, err = self.run_cli("check-fixes")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("instance", err)
+
+    def test_a_fix_that_lowers_an_instance_threshold_breaches(self):
+        inst = Path(os.environ["TRIMTAB_INSTANCE"])
+        data = json.loads((inst / "instance.json").read_text())
+        (inst / "instance.json").write_text(json.dumps({**data, "fix_limits": {"thresholds": ["fail_under"]}}))
+        first = commit(self.repo, "app/cov.cfg", "fail_under = 90\n")
+        self.full_round(first)
+        commit(self.repo, "app/cov.cfg", "fail_under = 70\n")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertTrue(any("threshold" in b for b in json.loads(out)["breaches"]))
+
+    def test_a_change_to_a_file_with_a_non_ascii_name_is_judged(self):
+        commit(self.repo, "app/caf\u00e9.py", "x = 1\n")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual(code, 0, err)
+
     def test_a_fix_that_deletes_a_test_file_breaches(self):
         first = commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
         self.full_round(first)
@@ -257,10 +306,42 @@ class Fixes(Command):
 
 
 class Comment(Command):
+    def test_a_repository_github_reports_private_shows_security_detail(self):
+        item = {"severity": "low", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+        answer = mock.Mock(returncode=0, stdout="private\n")
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=answer):
+            _, out, _ = self.run_cli("comment")
+
+        self.assertIn("Input reaches the query.", out)
+
+    def test_an_internal_repository_is_not_private(self):
+        item = {"severity": "low", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=0, stdout="internal\n")):
+            _, out, _ = self.run_cli("comment")
+
+        self.assertNotIn("Input reaches the query.", out)
+
+    def test_a_failed_read_of_the_repository_withholds_security_detail(self):
+        item = {"severity": "low", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=1, stdout="")):
+            _, out, err = self.run_cli("comment")
+
+        self.assertNotIn("Input reaches the query.", out)
+        self.assertIn("not known to be private", err)
+
     def test_the_comment_opens_with_its_marker_and_names_the_head(self):
         self.full_round(self.head)
 
-        with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=OSError):
             code, out, _ = self.run_cli("comment")
 
         self.assertEqual(code, 0)
@@ -270,7 +351,7 @@ class Comment(Command):
     def test_the_comment_ends_with_the_verdict(self):
         self.full_round(self.head)
 
-        with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=OSError):
             _, out, _ = self.run_cli("comment")
 
         self.assertIn("**Result:** stop", out)
