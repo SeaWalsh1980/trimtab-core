@@ -289,6 +289,45 @@ class Fixes(Command):
 
         self.assertEqual((code, "differs from HEAD" in err), (2, True))
 
+    def test_a_rule_file_hidden_by_a_local_exclude_decides_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        rules = self.repo / project_config.ProjectConfig.rules_dir
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / "Planted.md").write_text("# planted\n", encoding="utf-8")
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("Planted.md\n", encoding="utf-8")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_rule_file_git_is_told_to_skip_decides_nothing(self):
+        rule = f"{project_config.ProjectConfig.rules_dir}/Local.md"
+        commit(self.repo, rule, "# local\n")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+        self.full_round(head)
+        (self.repo / rule).write_text("# changed after the commit\n", encoding="utf-8")
+        git(self.repo, "update-index", "--skip-worktree", rule)
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_merge_base_test_line_holding_a_carriage_return_is_still_matched(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\r  # pinned\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.full_round(git(self.repo, "rev-parse", "HEAD"))
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 2\n")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertIn("changes a test line present at the merge-base: tests/test_x.py", json.loads(out)["breaches"])
+
     def test_with_no_instance_named_the_fix_limits_decide_nothing(self):
         self.full_round(self.head)
         commit(self.repo, "app/x.py", "def f():\n    return 2\n")

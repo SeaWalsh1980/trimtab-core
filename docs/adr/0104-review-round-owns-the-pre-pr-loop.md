@@ -48,8 +48,8 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
 3. **Triage selection (operator: option a).** The hook records the Skill calls as made, by full skill name. The
    command re-runs triage from facts only (merge-base, head, instance configuration, items from `rules-for` over the
    changed paths, as the review-triage skill's step 3 derives them without a plan; the rules are read from the
-   work tree, and an uncommitted change to them or the project lock decides nothing, until PR B reads them at the
-   head) and requires the recorded passes
+   work tree, and an uncommitted change to them or the project lock decides nothing, ignored files and index
+   entries marked skip-worktree or assume-unchanged included, until PR B reads them at the head) and requires the recorded passes
    to include every recalculated one. The agent may add a pass, never drop one. A required bare name (`code-review`)
    is met by that skill or by `code-review:code-review`, never by another plugin's skill of the same name. Each
    selected row is one requirement, met when every one of its recommended skills ran, or any one alternative the

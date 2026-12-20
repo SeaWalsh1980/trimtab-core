@@ -146,7 +146,9 @@ class Facts:
             try:
                 for name, sha in blobs.items():
                     body = objects.get(sha, "blob").decode("utf-8", errors="replace")
-                    out[name] = {line for line in body.splitlines() if line.strip()}
+                    # Split on "\n" only, as the diff parser does: `splitlines` would also break at \r, \v or
+                    # U+2028, so a base line could never equal the removed line it is compared with.
+                    out[name] = {line for line in body.split("\n") if line.strip()}
             except ToolError as err:
                 raise ReadError(str(err)) from err
             finally:
@@ -172,9 +174,14 @@ class Facts:
                 rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
                 # Read from the work tree, so it must hold what HEAD holds there: an uncommitted edit to the
                 # rules or the project lock would otherwise choose the review it is judged by.
-                dirty = self._git("status", "--porcelain", "-z", "--untracked-files=all", "--",
-                                  project_config.PATH, rules_dir)
-                if dirty:
+                watched = ("--", project_config.PATH, rules_dir)
+                # Ignored files count too (a local exclude could hide a planted rule), and so does any index
+                # entry git is told not to look at (assume-unchanged shows a lowercase tag, skip-worktree "S").
+                dirty = self._git("status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching",
+                                  *watched)
+                hidden = [e for e in self._git("ls-files", "-v", "-z", *watched).split("\0")
+                          if e and (e[0].islower() or e[0] == "S")]
+                if dirty or hidden:
                     raise ReadError(f"the work tree's project configuration or {rules_dir} differs from HEAD; "
                                     "commit or discard that change first")
                 base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
