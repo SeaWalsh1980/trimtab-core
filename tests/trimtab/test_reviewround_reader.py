@@ -1,0 +1,485 @@
+"""`trimtab review-round` end to end on a real repository and a real ledger (ADR 0104). The ledger is written
+here through its own API, as the hooks of PR B will write it; the command only reads it."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from trimtab import config as project_config
+
+from test_enforcement_tools import git
+from test_scrub import isolate_git
+from trimtab import cli
+from trimtab.reviewround_ledger import Ledger
+
+REPO, BRANCH = "owner/proj", "feat/x"
+BASE_SETTINGS = Path(__file__).resolve().parents[2] / "settings.base.json"
+LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
+SESSION = "session-a"
+FLOOR = ("code-review", "trimtab-review", "security-review")
+NOW = "2026-12-20T10:00:00+00:00"
+PAST_NS = 946_684_800 * 10**9  # 2000-01-01, a file time well before any index this test writes
+
+
+def commit(repo: Path, name: str, text: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    git(repo, "add", name)
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", name)
+    return git(repo, "rev-parse", "HEAD")
+
+
+class Command(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        isolate_git(self, root)
+        self.cfg = root / "config"
+        self.cfg.mkdir(mode=0o700)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        # A temporary instance with no review-triage.json: triage selects the AGW-2 floor only, whatever
+        # instance the machine running the tests has (TST-1).
+        inst = root / "instance"
+        (inst / "rules").mkdir(parents=True)
+        (inst / "instance.json").write_text(json.dumps(
+            {"schema_version": 1, "repo": "owner/instance", "base": {"repo": "owner/base", "sha": "0" * 40}}))
+        os.environ["TRIMTAB_INSTANCE"] = str(inst)
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        commit(self.repo, "app/base.py", "x = 1\n")
+        git(self.repo, "switch", "-q", "-c", BRANCH)
+        self.head = commit(self.repo, "app/x.py", "def f():\n    return 1\n")
+        self.ledger = Ledger(self.cfg, REPO, BRANCH, clock=lambda: NOW)
+
+    def run_cli(self, action: str, *extra: str, where: Path | None = None, repo: str = REPO) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.chdir(where or self.repo), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["review-round", action, "--repo", repo, "--base", "main", *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def verdict(self) -> dict:
+        code, out, err = self.run_cli("verdict")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def bind(self, *commits: str, head: str | None = None) -> None:
+        for c in commits or (self.head,):
+            self.ledger.commit(c, SESSION)
+        self.ledger.call(SESSION, head or self.head)
+
+    def full_round(self, head: str, passes=FLOOR, findings=None) -> None:
+        self.ledger.triage(head)
+        for skill in passes:
+            self.ledger.review_pass(head, skill)
+            self.ledger.findings(head, skill, f"{FLOOR.index(skill) + 1:064x}", (findings or {}).get(skill, []))
+
+
+class Status(Command):
+    def test_status_reports_the_loop_not_enforced_until_the_recorders_land(self):
+        code, out, _ = self.run_cli("status")
+
+        report = json.loads(out)
+        self.assertEqual((code, report["enforced"]), (1, False))
+        self.assertTrue(any("PR B" in p for p in report["problems"]))
+
+    def test_status_names_each_hook_that_is_not_registered(self):
+        _, out, _ = self.run_cli("status")
+
+        problems = json.loads(out)["problems"]
+        self.assertTrue(any("guard-paths.sh is not registered for PostToolUse Skill" in p for p in problems))
+
+    def test_the_base_settings_register_every_hook_the_loop_needs(self):
+        shutil.copy(BASE_SETTINGS, self.cfg / "settings.json")
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertFalse([p for p in json.loads(out)["problems"] if "registered" in p])
+
+    def test_settings_that_disable_all_hooks_are_named(self):
+        (self.cfg / "settings.json").write_text(json.dumps({"disableAllHooks": True}))
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertTrue(any("disables all hooks" in p for p in json.loads(out)["problems"]))
+
+    def test_a_lifted_guard_is_named(self):
+        with mock.patch.dict(os.environ, {"HOOK_ALLOW_PATHS": "1"}):
+            _, out, _ = self.run_cli("status")
+
+        self.assertTrue(any(p.startswith("HOOK_ALLOW_PATHS is set") for p in json.loads(out)["problems"]))
+
+    def test_an_unreadable_ledger_is_named(self):
+        self.ledger.triage(self.head)
+        os.chmod(self.ledger.root / "round-01.jsonl", 0o644)
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertTrue(any(p.startswith("the ledger is unreadable") for p in json.loads(out)["problems"]))
+
+    def test_the_report_carries_its_version(self):
+        _, out, _ = self.run_cli("status")
+
+        self.assertEqual(json.loads(out)["v"], 1)
+
+
+class Verdicts(Command):
+    def test_a_bound_change_with_no_round_asks_for_round_one(self):
+        self.bind()
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["round"]), ("review", 1))
+
+    def test_with_no_session_call_the_loop_only_reports(self):
+        v = self.verdict()
+
+        self.assertEqual(v["verdict"], "stop")
+        self.assertIn("report only", v["reason"])
+
+    def test_a_commit_no_recorder_saw_stops_the_loop(self):
+        self.ledger.call(SESSION, self.head)
+
+        v = self.verdict()
+
+        self.assertEqual(v["verdict"], "stop")
+        self.assertIn(self.head[:12], v["reason"])
+
+    def test_a_clean_round_is_not_done_until_a_secret_scan_is_read(self):
+        self.bind()
+        self.full_round(self.head)
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["reason"][:12]), ("stop", "secret scan:"))
+
+    def test_the_verdict_carries_its_version(self):
+        self.assertEqual(self.verdict()["v"], 1)
+
+    def test_a_repository_name_out_of_shape_decides_nothing(self):
+        code, out, err = self.run_cli("verdict", repo="owner/../x")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("owner/name", err)
+
+    def test_an_instance_that_cannot_be_read_decides_nothing(self):
+        with mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": str(self.repo / "no-instance")}):
+            code, out, _ = self.run_cli("verdict")
+
+        self.assertEqual((code, out), (2, ""))
+
+    def test_the_read_only_commands_write_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        before = {p: p.read_bytes() for p in self.ledger.root.iterdir()}
+
+        for action in ("status", "verdict", "check-fixes", "comment"):
+            with mock.patch("trimtab.reviewround_reader._gh", side_effect=OSError):
+                self.run_cli(action)
+
+        self.assertEqual({p: p.read_bytes() for p in self.ledger.root.iterdir()}, before)
+
+    def test_a_pass_triage_selects_but_never_ran_keeps_the_round_open(self):
+        self.bind()
+        self.full_round(self.head, passes=("code-review", "trimtab-review"))
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["missing"]), ("review", ["security-review"]))
+
+    def test_each_finding_says_whether_it_is_a_security_finding(self):
+        self.bind()
+        item = {"severity": "medium", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+
+        v = self.verdict()
+
+        self.assertEqual([f["security"] for f in v["fix"]], [True])
+
+    def test_a_finding_on_an_added_line_is_listed_to_fix(self):
+        self.bind()
+        item = {"severity": "high", "path": "app/x.py", "line": 2, "category": "naming", "rule": "-",
+                "key": "a" * 64, "text": "Return says nothing.", "fix": "Name it."}
+        self.full_round(self.head, findings={"code-review": [item]})
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], [f["line"] for f in v["fix"]]), ("fix", [2]))
+
+    def test_a_ledger_that_cannot_be_read_decides_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        os.chmod(self.ledger.root / "round-01.jsonl", 0o644)
+
+        code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("nothing is decided", err)
+
+
+class Fixes(Command):
+    def test_a_fix_outside_the_changes_files_is_a_breach_and_stops(self):
+        first = self.head
+        self.full_round(first, findings={"code-review": [
+            {"severity": "high", "path": "app/x.py", "line": 2, "category": "naming", "rule": "-",
+             "key": "a" * 64, "text": "Return says nothing.", "fix": "Name it."}]})
+        second = commit(self.repo, "app/base.py", "x = 2\n")
+        self.bind(first, second, head=second)
+
+        code, out, _ = self.run_cli("check-fixes")
+        v = self.verdict()
+
+        self.assertEqual(code, 1)  # a caller gating on the exit code alone still refuses a breach
+        self.assertEqual(json.loads(out)["breaches"], ["edits outside the change's files and their tests: app/base.py"])
+        self.assertEqual(v["verdict"], "stop")
+
+    def test_a_fix_inside_the_changes_files_is_no_breach(self):
+        first = self.head
+        self.full_round(first)
+        commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+
+        code, out, _ = self.run_cli("check-fixes")
+
+        self.assertEqual(code, 0)
+
+        self.assertEqual(json.loads(out)["breaches"], [])
+
+    def test_a_fix_that_weakens_a_test_from_the_merge_base_breaches_from_a_subdirectory_too(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        first = git(self.repo, "rev-parse", "HEAD")
+        self.full_round(first)
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 2\n")
+
+        _, out, _ = self.run_cli("check-fixes", where=self.repo / "app")
+
+        self.assertIn("changes a test line present at the merge-base: tests/test_x.py", json.loads(out)["breaches"])
+
+    def test_a_test_file_marked_binary_by_attributes_still_breaches(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, ".gitattributes", "tests/test_x.py binary\n")
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.full_round(git(self.repo, "rev-parse", "HEAD"))
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 2\n")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertTrue(json.loads(out)["breaches"])
+
+    def test_an_uncommitted_rule_file_decides_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        rules = self.repo / project_config.ProjectConfig.rules_dir
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / "Planted.md").write_text("# planted\n", encoding="utf-8")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_rule_file_hidden_by_a_local_exclude_decides_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        rules = self.repo / project_config.ProjectConfig.rules_dir
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / "Planted.md").write_text("# planted\n", encoding="utf-8")
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("Planted.md\n", encoding="utf-8")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_rule_file_git_is_told_to_skip_decides_nothing(self):
+        rule = f"{project_config.ProjectConfig.rules_dir}/Local.md"
+        commit(self.repo, rule, "# local\n")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+        self.full_round(head)
+        (self.repo / rule).write_text("# changed after the commit\n", encoding="utf-8")
+        git(self.repo, "update-index", "--skip-worktree", rule)
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def committed_rule(self) -> str:
+        rule = f"{project_config.ProjectConfig.rules_dir}/Local.md"
+        commit(self.repo, rule, "# local\n")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+        self.full_round(git(self.repo, "rev-parse", "HEAD"))
+        return rule
+
+    def test_a_same_size_rule_edit_hidden_by_repository_settings_decides_nothing(self):
+        rule = self.committed_rule()
+        git(self.repo, "config", "core.checkStat", "minimal")
+        git(self.repo, "config", "core.trustctime", "false")
+        past = (PAST_NS, PAST_NS)  # older than the index, so git's racy-timestamp check does not look closer
+        os.utime(self.repo / rule, ns=past)
+        git(self.repo, "update-index", "--refresh")
+        (self.repo / rule).write_text("# LOCAL\n", encoding="utf-8")  # same size
+        os.utime(self.repo / rule, ns=past)
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--", rule), "")  # git is blind to it
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_rule_file_marked_assume_unchanged_decides_nothing(self):
+        rule = self.committed_rule()
+        (self.repo / rule).write_text("# changed after the commit\n", encoding="utf-8")
+        git(self.repo, "update-index", "--assume-unchanged", rule)
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_deleted_rule_file_decides_nothing(self):
+        rule = self.committed_rule()
+        (self.repo / rule).unlink()
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_link_in_place_of_a_rule_file_decides_nothing(self):
+        rule = self.committed_rule()
+        (self.repo / "elsewhere.md").write_text("# local\n", encoding="utf-8")
+        (self.repo / rule).unlink()
+        (self.repo / rule).symlink_to(self.repo / "elsewhere.md")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_committed_rules_left_as_they_are_decide(self):
+        self.committed_rule()
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual(code, 0, err)
+
+    def test_a_merge_base_test_line_holding_a_carriage_return_is_still_matched(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\r  # pinned\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.full_round(git(self.repo, "rev-parse", "HEAD"))
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 2\n")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertIn("changes a test line present at the merge-base: tests/test_x.py", json.loads(out)["breaches"])
+
+    def test_with_no_instance_named_the_fix_limits_decide_nothing(self):
+        self.full_round(self.head)
+        commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+
+        with mock.patch.dict(os.environ):
+            del os.environ["TRIMTAB_INSTANCE"]
+            code, out, err = self.run_cli("check-fixes")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("instance", err)
+
+    def test_a_fix_that_lowers_an_instance_threshold_breaches(self):
+        inst = Path(os.environ["TRIMTAB_INSTANCE"])
+        data = json.loads((inst / "instance.json").read_text())
+        (inst / "instance.json").write_text(json.dumps({**data, "fix_limits": {"thresholds": ["fail_under"]}}))
+        first = commit(self.repo, "app/cov.cfg", "fail_under = 90\n")
+        self.full_round(first)
+        commit(self.repo, "app/cov.cfg", "fail_under = 70\n")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertTrue(any("threshold" in b for b in json.loads(out)["breaches"]))
+
+    def test_a_change_to_a_file_with_a_non_ascii_name_is_judged(self):
+        commit(self.repo, "app/caf\u00e9.py", "x = 1\n")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual(code, 0, err)
+
+    def test_a_fix_that_deletes_a_test_file_breaches(self):
+        first = commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
+        self.full_round(first)
+        git(self.repo, "rm", "-q", "tests/test_x.py")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "rm")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertTrue(any("deletes a test file" in b for b in json.loads(out)["breaches"]))
+
+
+class Comment(Command):
+    def test_a_repository_github_reports_private_shows_security_detail(self):
+        item = {"severity": "low", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+        answer = mock.Mock(returncode=0, stdout="private\n")
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=answer):
+            _, out, _ = self.run_cli("comment")
+
+        self.assertIn("Input reaches the query.", out)
+
+    def test_an_internal_repository_is_not_private(self):
+        item = {"severity": "low", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=0, stdout="internal\n")):
+            _, out, _ = self.run_cli("comment")
+
+        self.assertNotIn("Input reaches the query.", out)
+
+    def test_a_failed_read_of_the_repository_withholds_security_detail(self):
+        item = {"severity": "low", "path": "app/x.py", "line": 2, "category": "injection", "rule": "SEC-4",
+                "key": "a" * 64, "text": "Input reaches the query.", "fix": "Bind it."}
+        self.full_round(self.head, findings={"security-review": [item]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=1, stdout="")):
+            _, out, err = self.run_cli("comment")
+
+        self.assertNotIn("Input reaches the query.", out)
+        self.assertIn("not known to be private", err)
+
+    def test_the_comment_opens_with_its_marker_and_names_the_head(self):
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=OSError):
+            code, out, _ = self.run_cli("comment")
+
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("<!-- trimtab-review-round v1 -->"))
+        self.assertIn(self.head, out)
+
+    def test_the_comment_ends_with_the_verdict(self):
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=OSError):
+            _, out, _ = self.run_cli("comment")
+
+        self.assertIn("**Result:** stop", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
