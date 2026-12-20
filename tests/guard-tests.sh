@@ -3954,13 +3954,20 @@ echo "== guard-paths registration (settings.base.json) =="
 # a file to read or write, and Bash.
 python3 - "$REPO/settings.base.json" <<'PY'
 import json, re, sys
-groups = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"]
+events = json.load(open(sys.argv[1]))["hooks"]
+groups = events["PreToolUse"]
 want = '"$HOME/.claude/hooks/guard-paths.sh"'
-found = [(g.get("matcher"), h) for g in groups for h in g["hooks"] if h.get("command") == want]
+# The Skill matcher is registered separately (ADR 0103); the file-tool matcher is judged here.
+found = [(g.get("matcher"), h) for g in groups for h in g["hooks"]
+         if h.get("command") == want and g.get("matcher") != "Skill"]
 def case(ok, label):
     print("%s  %-14s %s" % ("PASS" if ok else "FAIL", "registration", label))
     return 0 if ok else 1
 fails = case(len(found) == 1, "guard-paths is registered exactly once")
+for event in ("PreToolUse", "PostToolUse"):
+    skill = [h for g in events[event] if g.get("matcher") == "Skill" for h in g["hooks"] if h.get("command") == want]
+    fails += case(len(skill) == 1 and skill[0].get("timeout") == 10,
+                  "guard-paths is registered once on %s Skill with the 10 s timeout" % event)
 if len(found) == 1:
     matcher, hook = found[0]
     fails += case(hook.get("timeout") == 10, "guard-paths has the 10 s timeout")
