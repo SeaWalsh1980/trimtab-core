@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from trimtab import config as project_config
-from trimtab import guardstate, instance, review_triage, reviewround, roots
+from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
 from trimtab import review_triage_config as triage_config
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
 from trimtab.planrows import Change, FactsError
@@ -406,20 +406,37 @@ def _finding(f: reviewround.Finding) -> dict:
             "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix, "security": reviewround.is_security(f)}
 
 
+def _checkout_repo(root: Path, given: str | None) -> str:
+    """The repository the loop is judged for: the checkout's GitHub `origin` (ADR 0105 decision 6). A
+    `--repo` may only agree with it, since it decides whether `comment` withholds security detail."""
+    try:
+        raw = Git()(root, "config", "-z", "--list")
+        found = reviewround_repo.choose(reviewround_repo.parse_config(raw))
+    except reviewround_repo.RepoError as err:
+        raise ReadError(f"the checkout's repository: {err}") from err
+    if found is None:
+        raise ReadError("the checkout has no GitHub remote named origin, so it has no review loop")
+    if given is not None and given.casefold() != found.casefold():
+        raise ReadError(f"--repo {given} is not the checkout's origin, {found}")
+    return found
+
+
 def main(argv: list[str], environ=os.environ) -> int:
     parser = argparse.ArgumentParser(prog="trimtab review-round", allow_abbrev=False,
                                      description="the review loop's rounds, fix limits and verdict (ADR 0104)")
     parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment"))
-    parser.add_argument("--repo", required=True, help="owner/name")
+    parser.add_argument("--repo", help="owner/name; must be the checkout's origin, which is the default "
+                                       "(ADR 0105 decision 6)")
     parser.add_argument("--branch", help="the branch (default: the checkout's)")
     parser.add_argument("--head", default="HEAD", help="the head to judge (default: HEAD)")
     parser.add_argument("--base", default="origin/main", help="the ref the change is measured from")
     args = parser.parse_args(argv)
-    if not REPO.fullmatch(args.repo) or args.repo.split("/")[1] in (".", ".."):
+    if args.repo is not None and (not REPO.fullmatch(args.repo) or args.repo.split("/")[1] in (".", "..")):
         print("review-round: --repo must be owner/name; nothing is decided", file=sys.stderr)
         return 2
     root, config = Path.cwd(), guardstate.config_dir()
     try:
+        args.repo = _checkout_repo(root, args.repo)
         branch = args.branch or Git()(root, "symbolic-ref", "--short", "HEAD").strip()
         facts = Facts(root, args.repo, branch, args.base, config, environ=environ)
         if args.action == "status":

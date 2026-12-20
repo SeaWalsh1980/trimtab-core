@@ -57,15 +57,18 @@ class Command(unittest.TestCase):
         self.repo = root / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "remote", "add", "origin", f"https://github.com/{REPO}.git")
         commit(self.repo, "app/base.py", "x = 1\n")
         git(self.repo, "switch", "-q", "-c", BRANCH)
         self.head = commit(self.repo, "app/x.py", "def f():\n    return 1\n")
         self.ledger = Ledger(self.cfg, REPO, BRANCH, clock=lambda: NOW)
 
-    def run_cli(self, action: str, *extra: str, where: Path | None = None, repo: str = REPO) -> tuple[int, str, str]:
+    def run_cli(self, action: str, *extra: str, where: Path | None = None,
+                repo: str | None = REPO) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
+        named = ["--repo", repo] if repo is not None else []
         with contextlib.chdir(where or self.repo), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["review-round", action, "--repo", repo, "--base", "main", *extra])
+            code = cli.main(["review-round", action, *named, "--base", "main", *extra])
         return code, out.getvalue(), err.getvalue()
 
     def verdict(self) -> dict:
@@ -171,6 +174,30 @@ class Verdicts(Command):
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("owner/name", err)
+
+    def test_the_repository_defaults_to_the_checkouts_origin(self):
+        code, out, err = self.run_cli("verdict", repo=None)
+
+        self.assertEqual(code, 0, err)
+
+    def test_a_repo_other_than_the_checkouts_origin_decides_nothing(self):
+        code, out, err = self.run_cli("comment", repo="other/private")
+
+        self.assertEqual((code, out, "is not the checkout's origin" in err), (2, "", True))
+
+    def test_a_checkout_with_no_github_origin_decides_nothing(self):
+        git(self.repo, "remote", "set-url", "origin", "/srv/git/proj")
+
+        code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "no GitHub remote" in err), (2, True))
+
+    def test_a_second_github_remote_decides_nothing(self):
+        git(self.repo, "remote", "add", "upstream", "https://github.com/other/proj.git")
+
+        code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "origin" in err), (2, True))
 
     def test_an_instance_that_cannot_be_read_decides_nothing(self):
         with mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": str(self.repo / "no-instance")}):

@@ -44,7 +44,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from trimtab import reviewround_repo
 from trimtab.adapters.pr_monitor import READ_FLAGS, PrMonitorError, _private, config_dir, state_dir
+from trimtab.reviewround_ledger import Ledger, LedgerError, utc_now
 
 SNAPSHOT_VERSION = 3
 STATE_PARTS = ("guard-state", "bash-writes")
@@ -447,6 +449,25 @@ class Repo:
                        "--root", "-c", stdin="".join(f"{c}\n" for c in commits).encode("ascii"))
         return sorted({os.fsdecode(p) for p in out.split(b"\0") if p})
 
+    def made_on_head(self, before: list[str], taken: int) -> list[str]:
+        """The commits the call made on HEAD's branch: reachable from HEAD and from no tip before, committed
+        since the snapshot was taken (the same test as `committed`)."""
+        head = self.head()
+        if head is None or head in before:
+            return []
+        out = self.out("rev-list", f"--max-count={MAX_COMMITS + 1}", f"--max-age={taken - 1}", head,
+                       "--not", *before, "--")
+        commits = [c for c in out.decode("ascii", errors="replace").split() if SHA.fullmatch(c)]
+        if len(commits) > MAX_COMMITS:
+            raise BashWritesError(f"the call made more than {MAX_COMMITS} commits; too many to record")
+        return commits
+
+    def github_repo(self) -> str | None:
+        """The GitHub repository the review loop names this checkout by (ADR 0105 decision 6), or None when
+        it has no GitHub remote. A choice between remotes raises."""
+        _, out = self.run("config", "-z", "--get-regexp", reviewround_repo.CONFIG_PATTERN, ok=(0, 1))
+        return reviewround_repo.choose(reviewround_repo.parse_config(out.decode("utf-8", errors="replace")))
+
     def merge_base(self) -> str | None:
         rc, ref = self.run("symbolic-ref", "-q", "refs/remotes/origin/HEAD", ok=(0, 1))
         if rc != 0:
@@ -647,13 +668,14 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
         if root is None:
             return 0, ""  # the call started outside any repository
         repo = Repo(root, deadline)
+        unrecorded = record_commits(repo, data, payload.get("session_id"), config)
         def on_disk(path: str) -> bool:
             return os.path.lexists(os.path.join(root, path))
 
         paths = sorted(set(moved(data["paths"], repo.listed(), on_disk))
                        | set(repo.committed(data["tips"], data["taken"])))
         if not paths:
-            return 0, ""
+            return (2, unrecorded) if unrecorded else (0, "")
         root_branch = repo.branch()
         autonomous = judged_mode(data["mode"], mode, data["branch"], root_branch)
         plan_list, plan_problem = None, ""
@@ -669,7 +691,37 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
         reason = err if isinstance(err, BashWritesError) else type(err).__name__
         return 2, (f"bash-writes: this call's writes could not be judged ({reason}). Check `git status` for "
                    f"changes outside the write allowlist before going on (CFG-2).")
-    return (2, report(found, autonomous)) if found else (0, "")
+    message = "\n".join(m for m in (report(found, autonomous) if found else "", unrecorded) if m)
+    return (2, message) if message else (0, "")
+
+
+def record_commits(repo: Repo, data: dict, session_id: object, config: Path) -> str:
+    """Record the commits the call made on the checked-out branch in the review-round ledger, for the
+    session (ADR 0104 decision 6). Only on a branch of a checkout with one GitHub remote: elsewhere no
+    loop can be judged. Returns why they were not recorded, or "": the commit has happened, so a failure is
+    reported, and the loop, missing the commit, fails closed later."""
+    branch = repo.branch()
+    if not branch:
+        return ""
+    try:
+        name = repo.github_repo()
+    except reviewround_repo.RepoError:
+        return ""  # the gate refuses a PR from such a checkout, so there is no loop to record for
+    if name is None:
+        return ""
+    commits = repo.made_on_head(data["tips"], data["taken"])
+    if not commits:
+        return ""
+    if not isinstance(session_id, str) or not session_id:
+        return "bash-writes: this call's commits were not recorded for the review loop (no session id)"
+    try:
+        ledger = Ledger(config, name, branch, clock=utc_now)
+        for sha in reversed(commits):  # oldest first
+            ledger.commit(sha, session_id)
+    except LedgerError as err:
+        return (f"bash-writes: this call's commits were not recorded for the review loop ({err}); the loop will "
+                "not count them as this session's")
+    return ""
 
 
 def _plan_scope(repo: Repo, branch: str, base: str | None) -> tuple[str | None, str]:

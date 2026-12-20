@@ -71,6 +71,9 @@ about_github+="|(^|[^A-Za-z0-9_])(pr[[:space:]]+${opt}(create|new|review|close|m
 # adapter; the match stays linear because a scan from a `{` stops at the next brace of either kind.
 about_github+="|(^|[^A-Za-z0-9_.-])(push|send-pack|http-push)([^A-Za-z0-9_.-]|$)|(^|[^A-Za-z0-9_.-])git[[:space:]]+(-[^[:space:]]+[[:space:]]+)*[^[:space:]]*[\$\`]"
 about_github+="|git-(push|send-pack|http-push)|\{[^{}]*,[^{}]*\}|\{[^{}]*\.\.[^{}]*\}"
+# `trimtab review-round` goes to the adapter, which records the call for the review loop (ADR 0104 §5). A
+# literal match only: a call this misses is not recorded, and the loop then decides nothing (fails closed).
+about_github+="|review-round"
 # The regex's time grows steeply with a long crafted command (over 20 s at 140 KB,
 # ADR 0055), and a hook that outlives its timeout fails open. So a long payload
 # goes to the adapter, which stops itself and blocks.
