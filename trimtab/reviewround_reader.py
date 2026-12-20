@@ -47,6 +47,10 @@ REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
 # one, the scan is never shown to pass, so no head is `done`.
 MANAGED_SETTINGS = Path("/etc/claude-code/managed-settings.json")
+# What a scan job reads from the repository besides its workflow: local actions, other workflows it calls, and
+# the scanners' exemption lists (SEC-7). A change touching any of them is not judged by its own scan.
+SCAN_INPUT_DIRS = (".github/",)
+SCAN_INPUT_FILES = frozenset({".gitleaks.toml", ".trivyignore", ".bandit-allowlist.yml"})
 
 
 class ReadError(Exception):
@@ -478,13 +482,18 @@ def _instance(environ) -> instance.InstanceFile:
         raise ReadError(f"the instance: {err}") from err
 
 
-def _scan(facts: Facts, head: str, found: instance.InstanceFile) -> str:
+def _scan(facts: Facts, base: str, head: str, found: instance.InstanceFile) -> str:
     """Why the secret scan does not show `head` clean, or "" (ADR 0105 decision 7). The instance's
     `secret_scan` job must have passed on the exact head, and the workflow that runs it must be the default
-    branch's byte for byte (the same blob), so a change cannot weaken the scan that judges it."""
+    branch's byte for byte (the same blob), so a change cannot weaken the scan that judges it. A change that
+    touches anything else the scan reads (SCAN_INPUT_DIRS, SCAN_INPUT_FILES) is not shown clean by it either."""
     scan = found.secret_scan
     if scan is None:
         return "the instance names no secret_scan job"
+    touched = sorted(c.path for c in facts.changes(base, head)
+                     if c.path.startswith(SCAN_INPUT_DIRS) or c.path.rpartition("/")[2] in SCAN_INPUT_FILES)
+    if touched:
+        return f"the change edits {touched[0]}, which the scan reads, so its own scan cannot show it clean"
     entry = facts.blob_at(head, scan.workflow)
     default = _gh_json([f"repos/{facts.repo}/contents/{urllib.parse.quote(scan.workflow)}"],
                        "the default branch's secret-scan workflow")
@@ -705,7 +714,7 @@ def main(argv: list[str], environ=os.environ) -> int:
         who = _authorship(facts, base, head, rounds, found)
         v = reviewround.decide(head, rounds, who, breaches, scan="")
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
-            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, head, found))
+            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found))
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
             return 0

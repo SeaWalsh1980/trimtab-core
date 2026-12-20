@@ -63,7 +63,10 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
 7. **Secret scan (Q6).** `done` requires the instance's `secret_scan` job to have passed on the exact head, read as
    `planfacts.secret_scan` reads it, so the head is pushed first (a draft push is medium blast radius, AGW-3). The
    scan workflow at the head must be byte-identical to the default branch's, so a change cannot weaken its own
-   scan. No job configured, pending, failed or unreadable is the `secret_scan` stop.
+   scan. No job configured, pending, failed or unreadable is the `secret_scan` stop. A change that touches anything
+   else the scan reads from the repository (the Actions folder, which holds local actions and called workflows, or
+   a scanner exemption list from SEC-7's table) is not shown clean by its own scan either: such a change goes
+   through the escape, with a human review.
 8. **Latency.** Before B5 wires the gate, the wall time of `review-round verdict` is measured on a representative
    consuming repository. Over about 5 s (guard-github's adapter has 6 s), B5 stops and the operator decides; raising
    the hook's timeout in `settings.base.json` is a SEC-7 change in its own PR (S1).

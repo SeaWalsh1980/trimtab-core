@@ -238,12 +238,21 @@ class Scan(Command):
         inst = Path(os.environ["TRIMTAB_INSTANCE"])
         data = json.loads((inst / "instance.json").read_text())
         (inst / "instance.json").write_text(json.dumps({**data, "secret_scan": {"workflow": SCAN, "job": "scan"}}))
-        self.head = commit(self.repo, SCAN, "on: push\n")
-        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
-        self.full_round(self.head)
-        self.blob = git(self.repo, "rev-parse", f"HEAD:{SCAN}")
+        self.blob = self.on_main(SCAN, "on: push\n")
+        self.bind()
+
+    def on_main(self, name, text):
+        """Commit `name` on main and rebase the branch onto it, so the change does not touch it."""
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, name, text)
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        return git(self.repo, "rev-parse", f"HEAD:{name}")
 
     def verdict_with(self, state, default_blob=None):
+        if not self.ledger.rounds():
+            self.full_round(self.head)
         answer = mock.Mock(returncode=0, stdout=json.dumps({"sha": default_blob or self.blob}))
         with mock.patch("trimtab.reviewround_reader._gh", return_value=answer), \
                 mock.patch("trimtab.reviewround_reader._scan_reader", return_value=FakeScan(state)):
@@ -266,12 +275,33 @@ class Scan(Command):
         self.assertEqual((v["code"], "not the default branch's" in v["reason"]), ("secret_scan", True))
 
     def test_a_failed_read_of_the_default_workflow_decides_nothing(self):
+        self.full_round(self.head)
+
         with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=1, stdout="")):
             code, out, _ = self.run_cli("verdict")
 
         self.assertEqual((code, out), (2, ""))
 
+    def test_a_change_to_a_scanner_exemption_list_stops(self):
+        head = commit(self.repo, ".gitleaks.toml", "[allowlist]\n")
+        self.head = head
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split(), head=head)
+
+        v = self.verdict_with("pass")
+
+        self.assertEqual((v["code"], ".gitleaks.toml" in v["reason"]), ("secret_scan", True))
+
+    def test_a_change_to_a_local_action_the_scan_may_use_stops(self):
+        action = ".github/actions/scan/action.yml"
+        self.head = commit(self.repo, action, "runs: {using: composite, steps: []}\n")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split(), head=self.head)
+
+        v = self.verdict_with("pass")
+
+        self.assertEqual((v["code"], action in v["reason"]), ("secret_scan", True))
+
     def test_a_verdict_short_of_done_reads_no_scan(self):
+        self.full_round(self.head)
         later = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
         self.ledger.call(SESSION, later)
         self.ledger.commit(later, SESSION)
