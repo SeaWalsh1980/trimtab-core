@@ -52,5 +52,8 @@ in the task, PreToolUse `Skill` in chat when the second gap was found.
 - Because the two PreToolUse Skill hooks run in parallel, `rule-usage.sh` may log a Skill call that `guard-paths.sh`
   refuses. Accepted: the log is advisory and the refusal still blocks the call.
 - Adding a manifest hook without a base registration fails CI.
+- `tests/guard-tests.sh` now judges the broad guard-paths entry apart from `Skill` and requires exactly one `Skill`
+  entry, timeout 10, per event, because the gate needs that separate entry. The base branch's copy still asserts one
+  entry in all, so `lint-test`'s base-expectation steps go red on this PR by design (ADR 0054); a human merges over it.
 - The test imports a private gate helper; a rename in `gate.py` breaks it loudly, which is intended.
 - After merge the install must be refreshed (`update.sh`) for the registrations to become live.
