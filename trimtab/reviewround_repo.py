@@ -17,7 +17,11 @@ _URL = re.compile(
     rf"(?P<owner>{_PART})/(?P<name>{_PART}?)(?:\.git)?/?$", re.I)
 # `git config -z --get-regexp` lines: key, newline, value.
 REMOTE_KEY = re.compile(r"^remote\.(?P<remote>.+)\.(?P<field>url|pushurl|gh-resolved)$", re.I)
-CONFIG_PATTERN = r"^remote\..*\.(url|pushurl|gh-resolved)$"
+# `url.<base>.insteadOf` rewrites a remote's URL before git or gh uses it, so the literal URL is not where the
+# push goes. Kept under the remote name REWRITE.
+REWRITE_KEY = re.compile(r"^url\..+\.(?:insteadof|pushinsteadof)$", re.I)
+REWRITE = "\0rewrites"
+CONFIG_PATTERN = r"^(remote\..*\.(url|pushurl|gh-resolved)|url\..*\.(insteadof|pushinsteadof))$"
 
 
 class RepoError(Exception):
@@ -40,15 +44,22 @@ def parse_config(raw: str) -> dict[str, dict[str, list[str]]]:
         m = REMOTE_KEY.fullmatch(key)
         if m:
             out.setdefault(m["remote"], {}).setdefault(m["field"].lower(), []).append(value)
+        elif REWRITE_KEY.fullmatch(key):
+            out.setdefault(REWRITE, {}).setdefault("prefix", []).append(value)
     return out
 
 
 def choose(remotes: dict[str, dict[str, list[str]]]) -> str | None:
     """The repository, or None when the checkout has no GitHub remote at all. Raises RepoError when the
     answer would be a choice."""
+    rewrites = remotes.get(REWRITE, {}).get("prefix", [])
     named: dict[str, set[str]] = {}
     for remote, fields in remotes.items():
+        if remote == REWRITE:
+            continue
         urls = fields.get("url", []) + fields.get("pushurl", [])
+        if any(prefix and url.startswith(prefix) for url in urls for prefix in rewrites):
+            raise RepoError(f"a url.*.insteadOf rewrites remote {remote!r}, so its URL is not where it pushes")
         found = {github_repo(u) for u in urls}
         repos = {r for r in found if r}
         if repos:

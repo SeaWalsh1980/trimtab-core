@@ -192,6 +192,13 @@ class Verdicts(Command):
 
         self.assertEqual((code, "no GitHub remote" in err), (2, True))
 
+    def test_a_url_rewrite_of_origin_decides_nothing(self):
+        git(self.repo, "config", "url.https://github.com/other/.insteadOf", "https://github.com/owner/")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "insteadOf" in err), (2, True))
+
     def test_a_second_github_remote_decides_nothing(self):
         git(self.repo, "remote", "add", "upstream", "https://github.com/other/proj.git")
 

@@ -57,6 +57,26 @@ class Choose(unittest.TestCase):
 
         self.assertEqual(found, REPO)
 
+    def test_a_rewrite_of_origins_url_is_refused(self):
+        raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
+               "url.https://github.com/attacker/.insteadof\nhttps://github.com/owner/\0")
+
+        with self.assertRaises(RepoError):
+            rr.choose(rr.parse_config(raw))
+
+    def test_a_push_rewrite_of_origins_url_is_refused(self):
+        raw = ("remote.origin.url\ngit@github.com:owner/proj.git\0"
+               "url.git@github.com:other/.pushinsteadof\ngit@github.com:owner/\0")
+
+        with self.assertRaises(RepoError):
+            rr.choose(rr.parse_config(raw))
+
+    def test_a_rewrite_that_does_not_apply_to_origin_is_ignored(self):
+        raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
+               "url.git@gitlab.com:.insteadof\nhttps://gitlab.com/\0")
+
+        self.assertEqual(rr.choose(rr.parse_config(raw)), REPO)
+
     def test_parses_git_config_output(self):
         raw = "remote.origin.url\nhttps://github.com/owner/proj.git\0remote.origin.gh-resolved\nbase\0"
 
