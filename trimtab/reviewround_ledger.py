@@ -3,12 +3,15 @@
 `<config dir>/guard-state/review-rounds/<sha256 of owner/name>/<sha256 of branch>/`, append-only, written only
 by hooks, keyed by repository and branch (ADR 0088 l.91), never by session. Machine-local.
 
-Two kinds of file, so no one file nears `guardstate.MAX_BYTES` (ENG-6.2):
+Three kinds of file, so no one file nears `guardstate.MAX_BYTES` (ENG-6.2):
 
 - `session.jsonl`: `commit` (a commit a session's hook saw it make), `call` (a session ran `trimtab review-round`
   on a head) and `unreviewed` (the operator's escape on a head, PR B).
-- `round-NN.jsonl`, one per round: `triage` (the round's head), `pass` (a review skill called on it, by full
-  name) and `findings` (one pass's findings on it).
+- `round-NN.jsonl`, one per round: `triage` (the round's head) and `pass` (a review skill called on it, by full
+  name).
+- `round-NN.findings-<first 16 hex of sha256 of the skill>.jsonl`: one pass's one `findings` event on the round's
+  head. It is created whole and exclusively (`guardstate.create`), so a second, different submission is refused
+  even when two hooks race, and no round file is ever left part-written.
 
 guard-paths refuses agent writes to `guard-state/` by physical path (ADR 0029); a Bash write is the residual
 instance ADR 0055 accepts. Every unreadable, planted or malformed state raises `LedgerError`; nothing is
@@ -32,6 +35,7 @@ SUBDIR = "review-rounds"
 MAX_ROUNDS = 10
 SESSION_FILE = "session.jsonl"
 ROUND_FILE = re.compile(r"round-(?P<n>[0-9]{2})\.jsonl")
+FINDINGS_FILE = re.compile(r"round-(?P<n>[0-9]{2})\.findings-(?P<skill>[0-9a-f]{16})\.jsonl")
 SHA = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?")
@@ -39,7 +43,7 @@ SEVERITIES = ("critical", "high", "medium", "low")
 CATEGORY = re.compile(r"[a-z0-9-]{1,64}")
 RULE = re.compile(r"-|[A-Z]{2,6}-[0-9]+(?:\.[0-9]+)?")
 PATH = re.compile(r"[A-Za-z0-9._/@+-]{1,512}")
-MAX_ITEMS = 200  # rows in one findings submission, as `reviewfindings.MAX_ROWS`
+MAX_ITEMS = 200  # rows in one findings submission, as `reviewfindings.MAX_ROWS`; one file per pass keeps it in bounds
 MAX_TEXT = 500  # characters in a finding's text or its recommended fix
 PRINTABLE = re.compile(r"[\x20-\x7e]*")
 
@@ -51,6 +55,8 @@ SESSION_TYPES = {
 ROUND_TYPES = {
     "triage": {"head": str},
     "pass": {"head": str, "skill": str},
+}
+FINDINGS_TYPES = {
     "findings": {"head": str, "skill": str, "digest": str, "items": list},
 }
 ITEM_FIELDS = {"severity": str, "path": str, "line": int, "category": str, "rule": str, "key": str,
@@ -66,6 +72,11 @@ def session_hash(session_id: str) -> str:
     if not isinstance(session_id, str) or not session_id:
         raise LedgerError("a session id is needed")
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+
+
+def skill_file(n: int, skill: str) -> str:
+    """The file that holds `skill`'s findings in round `n`."""
+    return f"round-{n:02d}.findings-{hashlib.sha256(skill.encode('utf-8')).hexdigest()[:16]}.jsonl"
 
 
 def check_item(item: object) -> dict:
@@ -86,7 +97,7 @@ def check_item(item: object) -> dict:
 
 
 def _check(ev: object, types: dict) -> dict:
-    if not isinstance(ev, dict) or ev.get("v") != VERSION or ev.get("type") not in types \
+    if not isinstance(ev, dict) or type(ev.get("v")) is not int or ev["v"] != VERSION or ev.get("type") not in types \
             or not isinstance(ev.get("time"), str):
         raise LedgerError("a ledger line has an unknown shape or version")
     fields = types[ev["type"]]
@@ -145,24 +156,29 @@ class Ledger:
             out.append(_check(ev, types))
         return out
 
-    def _round_numbers(self) -> list[int]:
+    def _round_numbers(self) -> tuple[list[int], list[str]]:
+        """The round numbers, and every name in the directory."""
         if self._dir(create=False) is None:
-            return []
+            return [], []
         try:
             names = os.listdir(self.root)
         except OSError as err:
             raise LedgerError(f"the ledger cannot be listed ({type(err).__name__})") from err
-        numbers = []
+        numbers, findings = [], []
         for name in names:
-            m = ROUND_FILE.fullmatch(name)
+            m, f = ROUND_FILE.fullmatch(name), FINDINGS_FILE.fullmatch(name)
             if m:
                 numbers.append(int(m["n"]))
+            elif f:
+                findings.append(int(f["n"]))
             elif name != SESSION_FILE and not name.startswith(guardstate.TEMP_PREFIX):
                 raise LedgerError(f"the ledger holds a file it never writes: {name!r}")
         numbers.sort()
         if numbers != list(range(1, len(numbers) + 1)):
             raise LedgerError("the ledger's rounds are not numbered 1 to n without a gap")
-        return numbers
+        if any(n not in numbers for n in findings):
+            raise LedgerError("the ledger holds findings for a round it does not hold")
+        return numbers, names
 
     # ---- reads -----------------------------------------------------------------------------------------
 
@@ -175,10 +191,16 @@ class Ledger:
         """Each round's events, in round order. Every round opens with its one `triage` event, and every other
         event in it names that round's head."""
         out = []
-        for n in self._round_numbers():
+        numbers, names = self._round_numbers()
+        for n in numbers:
             events = self._read(f"round-{n:02d}.jsonl", ROUND_TYPES)
             if not events or events[0]["type"] != "triage" or sum(e["type"] == "triage" for e in events) != 1:
                 raise LedgerError(f"round {n} does not open with exactly one triage")
+            for name in sorted(x for x in names if (m := FINDINGS_FILE.fullmatch(x)) and int(m["n"]) == n):
+                found = self._read(name, FINDINGS_TYPES)
+                if len(found) != 1 or skill_file(n, found[0]["skill"]) != name:
+                    raise LedgerError(f"round {n} holds a findings file that is not one pass's one submission")
+                events.append(found[0])
             if any(e["head"] != events[0]["head"] for e in events):
                 raise LedgerError(f"round {n} holds an event on another head")
             out.append(events)
@@ -186,18 +208,30 @@ class Ledger:
 
     # ---- appends (hooks only) --------------------------------------------------------------------------
 
+    def _line(self, types: dict, event: dict) -> str:
+        return json.dumps(_check({"v": VERSION, "time": self._clock(), **event}, types), sort_keys=True) + "\n"
+
+    def _create(self, name: str, line: str) -> bool:
+        """Create `name` holding `line` whole, or report that it is already there."""
+        self._dir(create=True)
+        try:
+            return guardstate.create(self.root / name, line)
+        except guardstate.GuardStateError as err:
+            raise LedgerError(str(err)) from err
+
     def _append(self, name: str, types: dict, event: dict, *, once: tuple[str, ...] = (), create: bool = False) -> None:
-        """Add one event; with `once`, skip it when an earlier event agrees on every named field (REL-1)."""
-        line_event = _check({"v": VERSION, "time": self._clock(), **event}, types)
+        """Add one event; with `once`, skip it when an earlier event agrees on every named field (REL-1). Two
+        racing hooks may both add one: a duplicate `pass`, `commit` or `call` line changes no reading."""
+        line = self._line(types, event)
         self._dir(create=True)
         path = self.root / name
         existing = self._read(name, types)
         if once and any(all(e.get(k) == event.get(k) for k in ("type", *once)) for e in existing):
             return
-        line = json.dumps(line_event, sort_keys=True) + "\n"
+        if create and not (path.is_symlink() or path.exists()) and self._create(name, line):
+            return
         try:
-            exists = path.is_symlink() or path.exists()
-            guardstate.append(path, line, create=create and not exists)
+            guardstate.append(path, line)
         except guardstate.GuardStateError as err:
             raise LedgerError(str(err)) from err
 
@@ -223,25 +257,30 @@ class Ledger:
         if len(rounds) >= MAX_ROUNDS:
             raise LedgerError(f"an eleventh round: the loop allows at most {MAX_ROUNDS}")
         n = len(rounds) + 1
-        self._append(f"round-{n:02d}.jsonl", ROUND_TYPES, {"type": "triage", "head": head}, create=True)
+        if not self._create(f"round-{n:02d}.jsonl", self._line(ROUND_TYPES, {"type": "triage", "head": head})):
+            if self.rounds()[n - 1][0]["head"] != head:  # another hook opened it first, on another head
+                raise LedgerError(f"round {n} was opened on another head")
         return n
 
-    def _current(self, head: str) -> str:
+    def _current(self, head: str) -> int:
         rounds = self.rounds()
         if not rounds or rounds[-1][0]["head"] != head:
             raise LedgerError("no round is open on this head: run /review-triage first")
-        return f"round-{len(rounds):02d}.jsonl"
+        return len(rounds)
 
     def review_pass(self, head: str, skill: str) -> None:
-        self._append(self._current(head), ROUND_TYPES, {"type": "pass", "head": head, "skill": skill},
-                     once=("head", "skill"))
+        self._append(f"round-{self._current(head):02d}.jsonl", ROUND_TYPES,
+                     {"type": "pass", "head": head, "skill": skill}, once=("head", "skill"))
 
     def findings(self, head: str, skill: str, digest: str, items: list[dict]) -> None:
         """One pass's findings on the open round's head. A second submission for the same pass and head
         raises unless it is the same file: the first is what the pass found."""
-        name = self._current(head)
-        prior = [e for e in self._read(name, ROUND_TYPES) if e["type"] == "findings" and e["skill"] == skill]
-        if prior and prior[0]["digest"] != digest:
-            raise LedgerError(f"{skill} already submitted other findings on this head")
-        self._append(name, ROUND_TYPES, {"type": "findings", "head": head, "skill": skill, "digest": digest,
-                                         "items": items}, once=("head", "skill", "digest"))
+        if not isinstance(skill, str) or not SKILL.fullmatch(skill):
+            raise LedgerError("a ledger line names a skill out of shape")
+        name = skill_file(self._current(head), skill)
+        line = self._line(FINDINGS_TYPES, {"type": "findings", "head": head, "skill": skill, "digest": digest,
+                                           "items": items})
+        if not self._create(name, line):
+            prior = self._read(name, FINDINGS_TYPES)
+            if len(prior) != 1 or prior[0]["digest"] != digest:
+                raise LedgerError(f"{skill} already submitted other findings on this head")

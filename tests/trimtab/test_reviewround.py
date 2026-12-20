@@ -1,9 +1,14 @@
 """`trimtab review-round`'s pure decisions (ADR 0104): the findings block, the round policy, the fix limits and
 the PR comment. RVL-1 is the specification each test names."""
 
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from trimtab import reviewround as rr
+from trimtab.instance import DEFAULT_FIX_MARKERS
+from trimtab.review_triage import MANIFESTS
 from trimtab.planreview import thread_key
 from trimtab.planrows import Change, FactsError
 
@@ -36,9 +41,9 @@ def mine(*commits):
     return rr.Authorship(commits=commits or (C1,), session=frozenset(commits or (C1,)), user=frozenset())
 
 
-def decide(rounds, head=None, authorship=None, breaches=()):
+def decide(rounds, head=None, authorship=None, breaches=(), scan=""):
     head = head or rounds[-1].head if rounds else head or H1
-    return rr.decide(head, tuple(rounds), authorship or mine(), tuple(breaches))
+    return rr.decide(head, tuple(rounds), authorship or mine(), tuple(breaches), scan=scan)
 
 
 # ---- the findings block ------------------------------------------------------------------------------------
@@ -89,6 +94,16 @@ class Block(unittest.TestCase):
         with self.assertRaises(FactsError):
             rr.parse_findings(CODE, block(row(text="a | b")), read_line)
 
+    def test_a_block_closed_before_it_opens_fails(self):
+        body = "\n".join([rr.CLOSE, rr.OPEN, *rr.HEADER])
+
+        with self.assertRaises(FactsError):
+            rr.parse_findings(CODE, body, read_line)
+
+    def test_a_character_outside_printable_ascii_fails(self):
+        with self.assertRaises(FactsError):
+            rr.parse_findings(CODE, block(row(text="caf\u00e9")), read_line)
+
     def test_an_anchor_not_at_the_head_fails(self):
         for b in (row(path="app/gone.py"), row(line="99")):
             with self.subTest(b=b), self.assertRaises(FactsError):
@@ -114,7 +129,7 @@ class Block(unittest.TestCase):
 
 class Start(unittest.TestCase):
     def test_no_round_yet_asks_for_round_one(self):
-        v = rr.decide(H1, (), mine(), ())
+        v = rr.decide(H1, (), mine(), (), scan="")
 
         self.assertEqual((v.kind, v.round), ("review", 1))
 
@@ -144,6 +159,44 @@ class Authorship(unittest.TestCase):
         v = decide([round_()], authorship=rr.Authorship(commits=(), session=frozenset(), user=frozenset()))
 
         self.assertEqual(v.kind, "stop")
+
+
+S1, S2 = "1" * 64, "2" * 64
+
+
+def call(session, head):
+    return {"type": "call", "session": session, "head": head}
+
+
+def made(sha, session):
+    return {"type": "commit", "sha": sha, "session": session}
+
+
+class Bind(unittest.TestCase):
+    def test_the_session_with_a_call_on_the_head_owns_its_recorded_commits(self):
+        who = rr.bind([made(C1, S1), call(S1, H1)], (C1,), H1, frozenset())
+
+        self.assertEqual((who.unbound, who.session), ("", frozenset({C1})))
+
+    def test_calls_from_two_sessions_on_the_loops_heads_leave_it_unbound(self):
+        who = rr.bind([call(S1, H1), call(S2, H2)], (C1,), H2, frozenset({H1}))
+
+        self.assertEqual(who.unbound, "more than one session ran this loop")
+
+    def test_a_call_from_an_earlier_loop_on_another_head_is_not_counted(self):
+        who = rr.bind([call(S2, H3), call(S1, H1)], (C1,), H1, frozenset())
+
+        self.assertEqual(who.unbound, "")
+
+    def test_a_call_only_on_an_older_head_leaves_the_head_unbound(self):
+        who = rr.bind([call(S1, H1)], (C1,), H2, frozenset({H1}))
+
+        self.assertIn("no session call", who.unbound)
+
+    def test_another_sessions_commit_is_not_the_bound_sessions(self):
+        who = rr.bind([made(C1, S2), call(S1, H1)], (C1,), H1, frozenset())
+
+        self.assertEqual(who.session, frozenset())
 
 
 class Completeness(unittest.TestCase):
@@ -184,6 +237,31 @@ class Completeness(unittest.TestCase):
 
         self.assertEqual((v.kind, v.reason), ("stop", "triage failed: fail_closed"))
 
+    def test_a_rows_alternative_meets_it_when_the_recommended_skill_did_not_run(self):
+        need = rr.Requirement(all_of=("codebase-design",), any_of=("code-review-and-quality",))
+        r = round_(required=FLOOR | {need}, recorded=FLOOR | {"code-review-and-quality"},
+                   submitted=FLOOR | {"code-review-and-quality"})
+
+        self.assertEqual(decide([r]).kind, "done")
+
+    def test_a_row_with_neither_its_skill_nor_an_alternative_is_missing(self):
+        need = rr.Requirement(all_of=("codebase-design",), any_of=("code-review-and-quality",))
+
+        v = decide([round_(required=FLOOR | {need})])
+
+        self.assertEqual((v.kind, v.missing), ("review", ("codebase-design",)))
+
+    def test_the_head_moving_while_a_round_is_incomplete_stops(self):
+        v = decide([round_(submitted={CODE})], head=H2)
+
+        self.assertEqual(v.kind, "stop")
+        self.assertIn("incomplete", v.reason)
+
+    def test_a_secret_scan_failure_stops(self):
+        v = decide([round_()], scan="the secret scan found a credential")
+
+        self.assertEqual((v.kind, v.reason), ("stop", "secret scan: the secret scan found a credential"))
+
     def test_a_new_head_after_a_complete_round_asks_for_the_next_round(self):
         r1 = round_(found=[finding()])
 
@@ -221,7 +299,8 @@ class EarlyRounds(unittest.TestCase):
 
 class LateRounds(unittest.TestCase):
     def rounds(self, last_found, n=4):
-        early = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(line=1, key=f"k{i}".ljust(64, "0"))])
+        early = [round_(number=i + 1, head=f"{i + 5:040x}",
+                        found=[finding(line=1, category=f"c{i}", key=f"k{i}".ljust(64, "0"))])
                  for i in range(n - 1)]
         return early + [round_(number=n, head=HEAD, found=last_found)]
 
@@ -253,7 +332,29 @@ class LateRounds(unittest.TestCase):
         rs = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(key=f"k{i}".ljust(64, "0"))])
               for i in range(11)]
 
-        self.assertEqual(decide(rs).kind, "stop")
+        self.assertEqual(decide(rs).reason, "more than 10 rounds")
+
+    def test_round_ten_with_nothing_to_fix_ends_the_loop(self):
+        v = decide(self.rounds([finding(severity="low")], n=10))
+
+        self.assertEqual((v.kind, v.round), ("done", 10))
+
+    def test_the_head_moving_after_round_ten_stops(self):
+        rs = self.rounds([finding(severity="low")], n=10)
+
+        v = decide(rs, head=H3)
+
+        self.assertEqual(v.reason, "round 10 was the last; the head moved after it")
+
+
+    def test_a_filed_finding_that_comes_back_blocking_is_judged_again(self):
+        filed = finding(severity="low", line=4, key="l" * 64)
+        rs = [round_(found=[filed]), round_(number=2, head=H2, found=[finding(severity="critical", line=4, key="l" * 64)])]
+
+        v = decide(rs)
+
+        self.assertEqual(v.kind, "stop")
+        self.assertIn("critical", v.reason)
 
 
 class Stuck(unittest.TestCase):
@@ -264,6 +365,11 @@ class Stuck(unittest.TestCase):
 
         self.assertEqual(v.kind, "stop")
         self.assertIn("stuck", v.reason)
+
+    def test_a_finding_that_comes_back_after_its_line_was_edited_is_stuck(self):
+        rs = [round_(found=[finding(key="a" * 64)]), round_(number=2, head=H2, found=[finding(key="b" * 64)])]
+
+        self.assertIn("stuck", decide(rs).reason)
 
     def test_a_different_finding_in_the_next_round_is_not_stuck(self):
         rs = [round_(found=[finding()]), round_(number=2, head=H2, found=[finding(category="naming")])]
@@ -281,8 +387,9 @@ class Breaches(unittest.TestCase):
 
 # ---- the fix limits (RVL-1) --------------------------------------------------------------------------------
 
-def check(*changes, files=frozenset({FILE, "app/y.py"}), base_lines=None):
-    return rr.check_fixes(changes, files, rr.DEFAULT_MARKERS, base_lines or {})
+def check(*changes, files=frozenset({FILE, "app/y.py"}), base_lines=None, thresholds=(), rules_dir=".claude/rules"):
+    return rr.check_fixes(changes, files, base_lines or {}, markers=DEFAULT_FIX_MARKERS, thresholds=thresholds,
+                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir)
 
 
 class FixLimits(unittest.TestCase):
@@ -323,10 +430,44 @@ class FixLimits(unittest.TestCase):
 
     def test_each_protected_path_breaches(self):
         for path in (".github/workflows/ci.yml", "CODEOWNERS", ".claude/settings.json", "CLAUDE.md",
-                     "rules/Security.md", "skills/x/SKILL.md", "hooks/guard.sh", "docs/plans/authorised/p.md",
-                     ".gitleaks.toml", "trimtab.json", "AGENTS.md"):
+                     "docs/" "plans/authorised/p.md", ".gitleaks.toml", ".trivyignore", ".bandit-allowlist.yml",
+                     "AGENTS.md"):
             with self.subTest(path=path):
                 self.assertTrue(check(Change(path, "M", ("x",), 0), files=frozenset({path})))
+
+    def test_each_harness_path_under_the_claude_directory_breaches(self):
+        for path in ("docs/CODEOWNERS", "app/CLAUDE.md", ".claude/rules/Security.md", ".claude/skills/x/SKILL.md",
+                     ".claude/hooks/guard.sh", ".claude/trimtab.json", "review-triage.json", "instance.json"):
+            with self.subTest(path=path):
+                self.assertTrue(check(Change(path, "M", ("x",), 0), files=frozenset({path})))
+
+    def test_the_projects_own_rules_directory_is_protected(self):
+        path = "docs/rules/Pricing.md"
+
+        self.assertTrue(check(Change(path, "M", ("x",), 0), files=frozenset({path}), rules_dir="docs/rules"))
+
+    def test_an_app_file_named_like_harness_is_not_protected(self):
+        for path in ("app/hooks/x.py", "src/settings.json", "rules/pricing.py", "docs/plan.md", "skills/x.py"):
+            with self.subTest(path=path):
+                self.assertEqual(check(Change(path, "M", ("x",), 0), files=frozenset({path})), ())
+
+    def test_deleting_a_test_file_the_change_added_breaches(self):
+        self.assertTrue(check(Change("tests/test_x.py", "D", (), 3)))
+
+    def test_removing_more_test_definitions_than_it_adds_breaches(self):
+        self.assertTrue(check(Change("tests/test_x.py", "M", (), 1, False, ("def test_y():",))))
+
+    def test_lowering_a_threshold_breaches(self):
+        found = check(Change("app/y.py", "M", ("fail_under = 70",), 1, False, ("fail_under = 90",)),
+                      thresholds=("fail_under",))
+
+        self.assertTrue(found)
+
+    def test_raising_a_threshold_passes(self):
+        found = check(Change("app/y.py", "M", ("fail_under = 95",), 1, False, ("fail_under = 90",)),
+                      thresholds=("fail_under",))
+
+        self.assertEqual(found, ())
 
     def test_a_binary_test_file_breaches(self):
         self.assertTrue(check(Change("tests/test_x.py", "M", (), 0, True)))
@@ -345,6 +486,18 @@ class AddedLines(unittest.TestCase):
         patch = "diff --git a/old.py b/old.py\n--- a/old.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n"
 
         self.assertEqual(rr.added_lines(patch), {})
+
+    def test_an_added_line_that_starts_like_a_header_stays_in_its_hunk(self):
+        patch = ("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -0,0 +1,2 @@\n+++ b/other.py\n+b\n"
+                 "@@ -5 +7 @@\n-x\n+y\n")
+
+        self.assertEqual(rr.added_lines(patch), {"x.py": frozenset({1, 2, 7})})
+
+    def test_a_quoted_file_name_fails_rather_than_dropping_the_file(self):
+        patch = 'diff --git "a/x y.py" "b/x y.py"\n--- "a/x y.py"\n+++ "b/x y.py"\n@@ -0,0 +1 @@\n+a\n'
+
+        with self.assertRaises(FactsError):
+            rr.added_lines(patch)
 
     def test_a_hunk_that_only_removes_adds_nothing(self):
         patch = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -3 +2,0 @@\n-a\n"
@@ -375,8 +528,83 @@ class Comment(unittest.TestCase):
         self.assertNotIn("SQL built", text)
         self.assertNotIn("Bind the parameter", text)
 
+    def test_a_plugin_security_pass_is_withheld_too(self):
+        hist = (round_(found=[finding(skill="plugin:security-review", category="naming",
+                                      text="Token logged.", fix="Drop it.")],
+                       recorded=FLOOR | {"plugin:security-review"},
+                       submitted=FLOOR | {"plugin:security-review"}), round_(number=2, head=H2))
+
+        self.assertNotIn("Token logged", rr.render_comment(H2, hist, private=False))
+
+    def test_a_finding_a_security_pass_also_raised_is_withheld(self):
+        same = dict(category="naming", text="Token logged.", fix="Drop it.", key="s" * 64)
+        hist = (round_(found=[finding(skill=CODE, **same), finding(skill=SECURITY, severity="low", **same)]),
+                round_(number=2, head=H2))
+
+        self.assertNotIn("Token logged", rr.render_comment(H2, hist, private=False))
+
+    def test_a_withheld_finding_shows_no_location_or_rule_either(self):
+        hist = (round_(found=[finding(skill=SECURITY, category="injection", path="app/db.py", rule="SEC-2")]),
+                round_(number=2, head=H2))
+
+        text = rr.render_comment(H2, hist, private=False)
+
+        self.assertNotIn("app/db.py", text)
+        self.assertNotIn("SEC-2", text)
+
+    def test_a_cell_cannot_break_the_table_or_mention_anyone(self):
+        hist = (round_(found=[finding(text="a | b @someone", fix="Do x.")]), round_(number=2, head=H2))
+
+        text = rr.render_comment(H2, hist, private=True)
+
+        self.assertIn("a \\| b @\u200bsomeone", text)
+
+    def test_the_comment_ends_with_the_verdict_and_its_reason(self):
+        verdict = rr.Verdict(kind="stop", round=1, head=H2, reason="stuck finding: x")
+
+        text = rr.render_comment(H2, self.history(), private=True, verdict=verdict)
+
+        self.assertIn("stop: stuck finding: x", text)
+
+    def test_a_fix_on_the_current_head_is_open_and_one_after_it_unreviewed(self):
+        hist = (round_(found=[finding()]),)
+
+        on_head = rr.render_comment(H1, hist, private=True)
+        moved = rr.render_comment(H2, hist, private=True)
+
+        self.assertEqual(("| open |" in on_head, "| fixed (unreviewed) |" in moved), (True, True))
+
+    def test_markup_in_a_finding_is_escaped(self):
+        hist = (round_(found=[finding(text="<script>x</script> [a](http://e) ![i](http://e) `c` #12")]),
+                round_(number=2, head=H2))
+
+        text = rr.render_comment(H2, hist, private=True)
+
+        for raw in ("<script>", "](http", "![", "`c`", " #12"):
+            self.assertNotIn(raw, text)
+
+    def test_a_stop_on_a_withheld_finding_does_not_name_its_location(self):
+        hist = (round_(found=[finding(skill=SECURITY, path="app/db.py", line=3)]), round_(number=2, head=H2))
+        verdict = rr.Verdict(kind="stop", round=2, head=H2, reason="stuck finding: injection at app/db.py:3")
+
+        text = rr.render_comment(H2, hist, private=False, verdict=verdict)
+
+        self.assertNotIn("app/db.py", text)
+
     def test_the_comment_opens_with_its_marker(self):
         self.assertTrue(rr.render_comment(H2, self.history(), private=True).startswith(rr.COMMENT_MARKER))
+
+
+class Imports(unittest.TestCase):
+    def test_the_decisions_load_where_a_hook_runs_python_isolated(self):
+        root = str(Path(__file__).resolve().parents[2])
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import trimtab.reviewround; "
+                "print('yaml' in sys.modules)")
+
+        out = subprocess.run([sys.executable, "-I", "-S", "-c", code, root], capture_output=True, text=True,
+                             check=True).stdout
+
+        self.assertEqual(out.strip(), "False")
 
 
 if __name__ == "__main__":

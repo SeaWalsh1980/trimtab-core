@@ -123,6 +123,34 @@ def _lock(fd: int) -> None:
     raise GuardStateError("a guard-state file stayed locked by another process")
 
 
+def create(path: Path, text: str) -> bool:
+    """Create the file with all of `text`, or leave an existing one alone: True when this call created it.
+
+    A private temporary file is written whole, then hard-linked to the name, which fails when the name exists
+    (a file, or a planted link). So the file never exists part-written, and of two racing creators exactly one
+    wins."""
+    if len(text.encode("utf-8")) > MAX_BYTES:
+        raise GuardStateError("a guard-state file would pass the size any this base reads")
+    fd, temp = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=path.parent)  # 0600, O_EXCL
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(temp, path, follow_symlinks=False)
+        except FileExistsError:
+            return False
+        except OSError as err:
+            raise GuardStateError(f"a guard-state file cannot be created ({type(err).__name__})") from err
+        return True
+    finally:
+        try:
+            os.unlink(temp)
+        except FileNotFoundError:
+            pass  # never made; any original error is re-raised
+
+
 def write(path: Path, text: str) -> None:
     """Replace the file atomically: a private temporary file, then a rename over the name."""
     fd, temp = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=path.parent)  # 0600, O_EXCL

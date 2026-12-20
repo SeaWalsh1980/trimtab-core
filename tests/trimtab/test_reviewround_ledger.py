@@ -236,6 +236,105 @@ class Planted(LedgerCase):
         with self.assertRaises(rl.LedgerError):
             led.rounds()
 
+    def test_a_findings_file_for_a_round_the_ledger_lacks_is_refused(self):
+        led = self.ledger()
+        led.triage(H1)
+        name = rl.skill_file(2, "code-review")
+        (led.root / name).write_text("")
+        os.chmod(led.root / name, 0o600)
+
+        with self.assertRaises(rl.LedgerError):
+            led.rounds()
+
+    def test_a_findings_file_under_another_skills_name_is_refused(self):
+        led = self.ledger()
+        led.triage(H1)
+        led.findings(H1, "code-review", DIGEST, [])
+        os.rename(led.root / rl.skill_file(1, "code-review"), led.root / rl.skill_file(1, "security-review"))
+
+        with self.assertRaises(rl.LedgerError):
+            led.rounds()
+
+    def test_a_findings_file_with_two_submissions_is_refused(self):
+        led = self.ledger()
+        led.triage(H1)
+        led.findings(H1, "code-review", DIGEST, [])
+        path = led.root / rl.skill_file(1, "code-review")
+        with open(path, "a") as fh:
+            fh.write(path.read_text())
+
+        with self.assertRaises(rl.LedgerError):
+            led.rounds()
+
+    def test_lines_out_of_shape_are_each_refused(self):
+        good = {"v": 1, "type": "pass", "time": NOW, "head": H1, "skill": "code-review"}
+        cases = {
+            "another version": {**good, "v": 2},
+            "a version that is a bool": {**good, "v": True},
+            "no time": {k: v for k, v in good.items() if k != "time"},
+            "an extra field": {**good, "note": "x"},
+            "a short head": {**good, "head": "1" * 12},
+            "a skill out of shape": {**good, "skill": "../x"},
+            "an unknown type": {**good, "type": "verdict"},
+        }
+        for name, line in cases.items():
+            with self.subTest(name):
+                led = self.ledger(branch=name)
+                led.triage(H1)
+                with open(led.root / "round-01.jsonl", "a") as fh:
+                    fh.write(json.dumps(line) + "\n")
+
+                with self.assertRaises(rl.LedgerError):
+                    led.rounds()
+
+
+class Atomic(LedgerCase):
+    def test_a_second_creator_of_one_file_leaves_the_first_whole(self):
+        led = self.ledger()
+        led.triage(H1)
+        path = led.root / "round-02.jsonl"
+
+        first = rl.guardstate.create(path, "one\n")
+        second = rl.guardstate.create(path, "two\n")
+
+        self.assertEqual((first, second, path.read_text()), (True, False, "one\n"))
+
+    def test_a_create_over_a_planted_link_does_not_write_through_it(self):
+        led = self.ledger()
+        led.triage(H1)
+        target = self.cfg / "elsewhere"
+        target.write_text("")
+        os.symlink(target, led.root / "round-02.jsonl")
+
+        made = rl.guardstate.create(led.root / "round-02.jsonl", "x\n")
+
+        self.assertEqual((made, target.read_text()), (False, ""))
+
+    def test_a_create_leaves_no_temporary_file(self):
+        led = self.ledger()
+        led.triage(H1)
+
+        led.findings(H1, "code-review", DIGEST, [])
+
+        self.assertFalse([n for n in os.listdir(led.root) if n.startswith(rl.guardstate.TEMP_PREFIX)])
+
+
+class Escape(LedgerCase):
+    def test_the_operators_escape_is_held_with_its_head(self):
+        led = self.ledger()
+
+        led.unreviewed(SESSION, H1)
+
+        self.assertEqual([(e["type"], e["head"]) for e in led.session_events()], [("unreviewed", H1)])
+
+    def test_the_same_call_twice_is_held_once(self):
+        led = self.ledger()
+
+        led.call(SESSION, H1)
+        led.call(SESSION, H1)
+
+        self.assertEqual(len(led.session_events()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

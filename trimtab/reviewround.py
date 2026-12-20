@@ -3,7 +3,9 @@ limits and the one PR comment.
 
 Pure: no I/O. `trimtab.reviewround_reader` reads the ledger, git and GitHub and calls these, as `planfacts`
 does for `planreview` (ARC-3). The verdict is never stored: the command and the PR-create guard (PR B) call the
-same `decide` on the same facts, so they cannot disagree. Standard library only (ENG-3).
+same `decide` on the same facts, so they cannot disagree. Standard library only (ENG-3), and it imports only
+leaf modules (`planreview`, `planrows`, `reviewfindings`, `reviewround_ledger`), so a hook that runs Python with
+`-I -S` can load it. The caller passes the instance's markers and the dependency manifests in.
 """
 
 from __future__ import annotations
@@ -14,35 +16,35 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from trimtab.instance import DEFAULT_FIX_MARKERS
-from trimtab.planreview import TEST_FILE, thread_key
-from trimtab.planrows import Change, FactsError
-from trimtab.review_triage import MANIFESTS
+from trimtab.planreview import TEST_FILE, check_e18, thread_key
+from trimtab.planrows import Change, FactsError, Refusal
 from trimtab.reviewfindings import path_ok
+# One source for the shape of a finding: the block and the ledger hold the same values (ENG-4).
+from trimtab.reviewround_ledger import CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_TEXT, PRINTABLE, RULE, SEVERITIES
 
+VERSION = 1  # of the command's JSON output, the block and the comment; ADR 0104 states the upgrade path
 OPEN = "<!-- trimtab-round-findings v1 -->"
 CLOSE = "<!-- /trimtab-round-findings -->"
 HEADER = ("| severity | path | line | category | rule | finding | fix |", "|---|---|---|---|---|---|---|")
 COMMENT_MARKER = "<!-- trimtab-review-round v1 -->"
-SEVERITIES = ("critical", "high", "medium", "low")
 BLOCKING = ("critical", "high")
-MAX_ROWS = 200  # ENG-6.2: the block is model output
-MAX_TEXT = 500
-MAX_ROUNDS = 10
 FIX_ALL_ROUNDS = 3  # rounds 1-3 fix every in-scope finding; 4-10 only CRITICAL and HIGH (RVL-1)
-DEFAULT_MARKERS = DEFAULT_FIX_MARKERS
 LINE = re.compile(r"[1-9][0-9]{0,6}")
-CATEGORY = re.compile(r"[a-z0-9-]{1,64}")
-RULE = re.compile(r"-|[A-Z]{2,6}-[0-9]+(?:\.[0-9]+)?")
-PRINTABLE = re.compile(r"[\x20-\x7e]*")
-SECURITY_SKILLS = ("security-review",)
-SECURITY_CATEGORIES = re.compile(r"security|injection|secret|auth|crypto|xss|csrf|ssrf|traversal")
-# Paths no fix may touch (RVL-1): SEC-7 controls, the instruction file, the harness, instance configuration,
-# authorised plans and the sources of enforcement.
+# A finding is withheld from a comment on a repository not known to be private when any pass that raised it is
+# a security pass (matched on the skill's own name, any plugin prefix dropped) or its category reads as one.
+SECURITY_SKILLS = ("security-review", "security-auditor", "security-and-hardening", "security-implementation")
+SECURITY_CATEGORIES = re.compile(r"secur|inject|secret|auth|crypt|xss|csrf|ssrf|travers|rce|exec|deserial|privilege"
+                                 r"|escalat|symlink|toctou|permission|credential|token|leak|exposure|vuln|sandbox")
+# Paths no fix may touch (RVL-1), as a repository that uses Trimtab lays them out: SEC-7 controls, the
+# instruction files, the harness under `.claude/` (settings, hooks, rules, skills, `trimtab.json`), authorised
+# plans and instance configuration. The project's own rules directory is added by `check_fixes`. Anchored, so an
+# application's `app/hooks/` or `src/settings.json` is not caught.
 PROTECTED = re.compile(
-    r"^(?:\.github/|\.claude/|rules/|skills/|agents/|commands/|hooks/|docs/plans/)"
-    r"|(?:^|/)(?:CODEOWNERS|CLAUDE\.md|AGENTS\.md|\.gitleaks\.toml|\.trivyignore|\.bandit-allowlist\.yml"
-    r"|trimtab\.json|instance\.json|review-triage\.json|write-allowlist|settings(?:\.[a-z]+)?\.json)$")
+    r"^(?:\.github/|\.claude/|docs/" r"plans/)"  # split, as the base cites no plans directory
+    r"|(?:^|/)(?:CLAUDE\.md|AGENTS\.md)$"
+    r"|^(?:\.github/|docs/)?CODEOWNERS$"
+    r"|^(?:\.gitleaks\.toml|\.trivyignore|\.bandit-allowlist\.yml|instance\.json|review-triage\.json"
+    r"|consumers\.json)$")
 TEST_AFFIX = re.compile(r"^(?:test_)|(?:_test|\.test|\.spec|_spec)$")
 
 
@@ -60,12 +62,21 @@ class Finding:
 
 
 @dataclass(frozen=True)
+class Requirement:
+    """One triage row's passes: every `all_of` skill runs, or, where the row allows a substitute, any one
+    `any_of` alternative does (`review_triage.resolve`). A bare name in `Round.required` is a row of one."""
+
+    all_of: tuple[str, ...]
+    any_of: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Round:
     """One round as the ledger and git show it."""
 
     number: int
     head: str
-    required: frozenset[str]  # the passes triage selects, recomputed from facts (ADR 0104 decision 3)
+    required: frozenset[str | Requirement]  # what triage selects, recomputed from facts (ADR 0104 decision 3)
     recorded: frozenset[str]  # the passes the hook saw called on the head
     submitted: Mapping[str, tuple[Finding, ...]]  # each pass's findings, by the skill that submitted them
     added: Mapping[str, frozenset[int]]  # lines the change adds, merge-base to this head
@@ -95,6 +106,9 @@ class Verdict:
 class _Replay:
     filed: set[str] = field(default_factory=set)
     last_fix: set[str] = field(default_factory=set)
+    # what each finding listed to fix last round was, apart from its line's text: a fix that edits the line
+    # changes the key, so a finding that comes back is matched on these too
+    last_fix_kind: set[tuple[str, int, str, str]] = field(default_factory=set)
     outcomes: list[tuple[Round, tuple[Finding, ...], tuple[Finding, ...]]] = field(default_factory=list)
 
 
@@ -157,10 +171,20 @@ def _satisfies(recorded: frozenset[str], required: str) -> bool:
     return required in recorded or (":" not in required and f"{required}:{required}" in recorded)
 
 
+def _ran(r: Round, skill: str) -> bool:
+    """Called on the head, and its findings submitted."""
+    return _satisfies(r.recorded, skill) and any(_satisfies(frozenset({k}), skill) for k in r.submitted)
+
+
 def _missing(r: Round) -> tuple[str, ...]:
-    return tuple(sorted(s for s in r.required
-                        if not _satisfies(r.recorded, s)
-                        or not any(_satisfies(frozenset({k}), s) for k in r.submitted)))
+    out: set[str] = set()
+    for need in r.required:
+        if isinstance(need, str):
+            need = Requirement((need,))
+        if all(_ran(r, s) for s in need.all_of) or any(_ran(r, s) for s in need.any_of):
+            continue
+        out.update(s for s in need.all_of if not _ran(r, s))
+    return tuple(sorted(out))
 
 
 def _findings(r: Round) -> list[Finding]:
@@ -180,8 +204,8 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
     fix: list[Finding] = []
     file: list[Finding] = []
     for f in _findings(r):
-        if f.key in state.filed:
-            continue  # filed once, never filed again and never stuck (RVL-1)
+        if f.key in state.filed and f.severity not in BLOCKING:
+            continue  # filed once, never filed again and never stuck (RVL-1); a blocker is always judged
         in_scope = f.line in r.added.get(f.path, frozenset())
         blocking = f.severity in BLOCKING
         if not in_scope:
@@ -192,13 +216,13 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
             fix.append(f)
         else:
             file.append(f)
-    stuck = [f for f in fix if f.key in state.last_fix]
+    stuck = [f for f in fix if f.key in state.last_fix or (f.path, f.line, f.category, f.rule) in state.last_fix_kind]
     if stuck:
         return (), (), f"stuck finding: {stuck[0].category} at {stuck[0].path}:{stuck[0].line} came back after its fix"
     return tuple(fix), tuple(file), ""
 
 
-def _replay(rounds: Sequence[Round]) -> tuple[_Replay, Verdict | None]:
+def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None]:
     """Walk the complete rounds in order. Returns the state and a stop or open-round verdict, if one applies
     before the last round's own outcome."""
     state = _Replay()
@@ -212,6 +236,9 @@ def _replay(rounds: Sequence[Round]) -> tuple[_Replay, Verdict | None]:
             return state, Verdict("stop", r.number, r.head, reason="triage selected no pass")
         missing = _missing(r)
         if missing:
+            if last and head != r.head:
+                return state, Verdict("stop", r.number, head, reason=f"the head moved while round {r.number} "
+                                                                     "was incomplete")
             if last:
                 return state, Verdict("review", r.number, r.head, missing=missing,
                                       reason="the round's selected passes have not all run and returned")
@@ -222,11 +249,32 @@ def _replay(rounds: Sequence[Round]) -> tuple[_Replay, Verdict | None]:
         state.outcomes.append((r, fix, file))
         state.filed.update(f.key for f in file)
         state.last_fix = {f.key for f in fix}
+        state.last_fix_kind = {(f.path, f.line, f.category, f.rule) for f in fix}
     return state, None
 
 
-def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequence[str]) -> Verdict:
-    """The verdict on `head` (RVL-1). `breaches` are `check_fixes`'s, over every fix so far."""
+def bind(events: Sequence[Mapping[str, str]], commits: tuple[str, ...], head: str,
+         loop_heads: frozenset[str]) -> Authorship:
+    """Who wrote the change, from the ledger's session events (ADR 0104 decisions 5 and 6). The session is the
+    one whose latest `call` is on `head`; calls from more than one session on this loop's heads (its rounds' and
+    `head`) are a stop. A `commit` event counts only for the bound session. The user's commits are server facts,
+    not read yet: none counts, so a commit no recorder saw stops the loop rather than passing it."""
+    calls = [e for e in events if e["type"] == "call" and (e["head"] in loop_heads or e["head"] == head)]
+    on_head = [e["session"] for e in calls if e["head"] == head]
+    if len({e["session"] for e in calls}) > 1:
+        unbound = "more than one session ran this loop"
+    elif not on_head:
+        unbound = "no session call is recorded on this head (the recorder is ADR 0104 PR B)"
+    else:
+        unbound = ""
+    mine = frozenset(e["sha"] for e in events
+                     if e["type"] == "commit" and on_head and e["session"] == on_head[-1])
+    return Authorship(commits=commits, session=mine, user=frozenset(), unbound=unbound)
+
+
+def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequence[str], *, scan: str) -> Verdict:
+    """The verdict on `head` (RVL-1). `breaches` are `check_fixes`'s, over every fix so far; `scan` is why the
+    secret scan on the head failed or could not be read, or "" when it passed."""
     n = len(rounds)
     if who.unbound:
         return Verdict("stop", n, head, reason=f"report only: {who.unbound}")
@@ -242,7 +290,7 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
         return Verdict("stop", n, head, reason=f"more than {MAX_ROUNDS} rounds")
     if not rounds:
         return Verdict("review", 1, head, reason="no round yet: run /review-triage on the head")
-    state, early = _replay(rounds)
+    state, early = _replay(rounds, head)
     if early is not None:
         return early
     r, fix, file = state.outcomes[-1]
@@ -251,6 +299,8 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
             return Verdict("stop", n, head, reason=f"round {MAX_ROUNDS} was the last; the head moved after it")
         return Verdict("review", n + 1, head, reason="the head moved since the last round: run the next round")
     if not fix:
+        if scan:  # `done` is the one verdict that lets a PR open, so the scan is checked on it
+            return Verdict("stop", r.number, head, to_file=file, reason=f"secret scan: {scan}")
         return Verdict("done", r.number, head, to_file=file)
     if r.number >= MAX_ROUNDS:
         return Verdict("stop", r.number, head, to_fix=fix, to_file=file,
@@ -268,11 +318,19 @@ def added_lines(patch: str) -> dict[str, frozenset[int]]:
     A hunk header names the new lines; nothing is inferred from content lines."""
     out: dict[str, set[int]] = {}
     current: str | None = None
+    in_header = False  # between a file's `diff --git` line and its first hunk: only there is `+++` a header
     for raw in patch.split("\n"):
-        if raw.startswith("+++ "):
+        if raw.startswith("diff --git "):
+            current, in_header = None, True
+        elif in_header and raw.startswith("+++ "):
             target = raw[4:]
-            current = target[2:] if target.startswith("b/") else None
-        elif raw.startswith("@@ ") and current is not None:
+            if target.startswith('"'):
+                raise FactsError("git diff named a file it had to quote; it cannot be judged")
+            current = target[2:] if target.startswith("b/") else None  # /dev/null: a deleted file
+        elif raw.startswith("@@ "):
+            in_header = False
+            if current is None:
+                continue
             m = _HUNK.match(raw)
             if m is None:
                 raise FactsError("git diff returned a hunk header out of shape")
@@ -293,52 +351,62 @@ def _stem(path: str) -> str:
     return TEST_AFFIX.sub("", name.split(".", 1)[0] if not name.startswith(".") else name)
 
 
-def check_fixes(changes: Sequence[Change], change_files: frozenset[str], markers: Sequence[str],
-                base_lines: Mapping[str, frozenset[str]]) -> tuple[str, ...]:
+def check_fixes(changes: Sequence[Change], change_files: frozenset[str], base_lines: Mapping[str, frozenset[str]],
+                *, markers: Sequence[str], thresholds: Sequence[str], manifests: frozenset[str],
+                rules_dir: str) -> tuple[str, ...]:
     """Each way the fixes (round 1's head to the current head) break RVL-1's limits, or () when none.
 
     `change_files` are the paths the change touched by round 1's head; a test is "theirs" when it is one of
     them or its name, without test affixes, matches one's. `base_lines` holds, for each test file the fixes
-    touch, its lines at the merge-base: changing or removing one weakens a test."""
-    squashed = [_squash(m) for m in markers]
+    touch, its lines at the merge-base: changing or removing one weakens a test. The plan run's E18 rules apply
+    as well, with no line excepted: no marker, no deleted test file, no fewer test definitions, no lowered
+    threshold (the instance's `fix_limits.thresholds`), no binary test or threshold file."""
     stems = {_stem(p) for p in change_files if not TEST_FILE.search(p)}
+    own_rules = rules_dir.strip("/") + "/"
     out: list[str] = []
+    try:
+        check_e18(changes, markers, thresholds, frozenset())
+    except Refusal as err:
+        out.append("the fixes" + str(err).removeprefix("E18: the push").removesuffix(" (ADR 0063 §5)"))
     for c in changes:
         is_test = bool(TEST_FILE.search(c.path))
-        if PROTECTED.search(c.path):
+        if PROTECTED.search(c.path) or c.path.startswith(own_rules):
             out.append(f"touches a protected path (SEC-7, harness, instance configuration or plans): {c.path}")
-        if os.path.basename(c.path) in MANIFESTS:
+        if os.path.basename(c.path) in manifests:
             out.append(f"changes a dependency manifest: {c.path}")
         if c.path not in change_files and not (is_test and _stem(c.path) in stems):
             out.append(f"edits outside the change's files and their tests: {c.path}")
-        if any(m in _squash(line) for line in c.added for m in squashed):
-            out.append(f"adds a suppression or skip marker: {c.path}")
-        if is_test:
-            if c.binary:
-                out.append(f"changes a test file git shows as binary: {c.path}")
-            at_base = base_lines.get(c.path, frozenset())
-            if c.status == "D" and at_base:
-                out.append(f"deletes a test file present at the merge-base: {c.path}")
-            elif any(line.strip() and line in at_base for line in c.removed_lines):
-                out.append(f"changes a test line present at the merge-base: {c.path}")
+        if is_test and c.status != "D" and any(line.strip() and line in base_lines.get(c.path, frozenset())
+                                               for line in c.removed_lines):
+            out.append(f"changes a test line present at the merge-base: {c.path}")
     return tuple(dict.fromkeys(out))
 
 
 # ---- the PR comment ------------------------------------------------------------------------------------------
 
 def _secret(f: Finding) -> bool:
-    return f.skill in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(f.category))
+    return f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(f.category))
+
+
+# Markdown a finding's text could use to link, embed an image, mention or reference, written as entities.
+_MARKUP = str.maketrans({"[": "&#91;", "]": "&#93;", "!": "&#33;", "`": "&#96;", "#": "&#35;",
+                         "|": "\\|", "@": "@\u200b"})
+_LOCATION = re.compile(r"\S+:[0-9]+")
 
 
 def _cell(text: str) -> str:
-    return html.escape(text, quote=False)
+    """Agent-written text as inert table-cell text: HTML escaped, then no link, image, code span, reference,
+    mention or cell break."""
+    return html.escape(text, quote=False).translate(_MARKUP)
 
 
-def render_comment(head: str, rounds: Sequence[Round], *, private: bool) -> str:
-    """The loop's one PR comment (RVL-1): the head, each round's passes, the rule IDs, and each finding with
-    whether it was fixed or filed and how. Security detail stays out unless the repository is known to be
-    private."""
-    state, _ = _replay(rounds)
+def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict: Verdict | None = None) -> str:
+    """The loop's one PR comment (RVL-1): the head, each round's passes, the rule IDs, each finding with
+    whether it was fixed, filed or is open and how, and the verdict with its reason. Security detail (the
+    finding, its fix, where it is and its rule) stays out unless the repository is known to be private."""
+    state, _ = _replay(rounds, head)
+    # Withheld when any pass's copy is secret, whichever copy `_findings` kept.
+    secret = {f.key for r in rounds for found in r.submitted.values() for f in found if _secret(f)}
     lines = [COMMENT_MARKER, "## Review loop", "", f"Head: `{head}`", ""]
     for i, (r, fix, file) in enumerate(state.outcomes):
         later = state.outcomes[i + 1][0] if i + 1 < len(state.outcomes) else None
@@ -350,14 +418,22 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool) -> str:
             continue
         lines += ["| severity | where | rule | finding | outcome | how |", "|---|---|---|---|---|---|"]
         for f in (*fix, *file):
-            if f in fix:
-                outcome = "fixed" if later and f.key not in back else "fixed (unreviewed)" if not later else "open"
-            else:
+            if f not in fix:
                 outcome = "filed"
-            hide = _secret(f) and not private
+            elif later:
+                outcome = "open" if f.key in back else "fixed"
+            else:
+                outcome = "open" if head == r.head else "fixed (unreviewed)"
+            hide = f.key in secret and not private
             text = "security finding: detail withheld (repository not known to be private)" if hide else f.text
             how = "-" if hide or f in file else f.fix
-            lines.append(f"| {f.severity} | `{f.path}:{f.line}` | {f.rule} | {_cell(text)} | {outcome} | "
+            where = "withheld" if hide else f"`{f.path}:{f.line}`"
+            lines.append(f"| {f.severity} | {where} | {'-' if hide else f.rule} | {_cell(text)} | {outcome} | "
                          f"{_cell(how)} |")
         lines.append("")
+    if verdict is not None:
+        reason = verdict.reason
+        if secret and not private:
+            reason = _LOCATION.sub("(location withheld)", reason)
+        lines += [f"**Result:** {verdict.kind}" + (f": {_cell(reason)}" if reason else ""), ""]
     return "\n".join(lines).rstrip() + "\n"

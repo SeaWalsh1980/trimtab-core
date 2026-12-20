@@ -5,8 +5,13 @@ the repository is private (`gh api` GET only). Read-only: it never writes the le
 session posts the comment RVL-1 allows (SEC-2.3). Run it from inside the checkout. Standard library only
 (ENG-3).
 
-Exit codes: 0 the read succeeded (for `status`: the loop is enforced); 1 `status` found the loop not enforced;
-2 a read failed, and nothing is decided (SEC-2.5).
+Output: JSON carrying `"v": 1` (`status`, `verdict`, `check-fixes`), or the comment's Markdown (`comment`, under
+its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed or removed only in v2, which
+ADR 0104 says how to adopt.
+
+Exit codes: 0 the read succeeded, whatever the verdict (read its `verdict`: `stop` is not an error here; for
+`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced; 2 a read failed, or the
+arguments were refused, and nothing is decided (SEC-2.5).
 """
 
 from __future__ import annotations
@@ -14,6 +19,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -34,6 +41,10 @@ RECORDERS_BUILT = False
 NEEDED_HOOKS = (("guard-paths.sh", "PreToolUse", "Skill"), ("guard-paths.sh", "PostToolUse", "Skill"),
                 ("guard-github.sh", "PreToolUse", "Bash"), ("bash-writes.sh", "PostToolUse", "Bash"))
 LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
+REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+# RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
+# one, the scan is never shown to pass, so no head is `done`.
+NO_SCAN = "no local secret scan result is read yet (RVL-1 names no scanner; ADR 0104 PR B)"
 
 
 class ReadError(Exception):
@@ -49,9 +60,17 @@ class Facts:
 
     def __init__(self, root: Path, repo: str, branch: str, base: str, config: Path, git: Git | None = None,
                  environ=os.environ):
-        self.root, self.repo, self.branch, self.base, self.environ = root, repo, branch, base, environ
+        self.repo, self.branch, self.base, self.environ = repo, branch, base, environ
         self.git = git or Git()
+        self.root = root
+        # Every path below is read from the top of the work tree, wherever the command was run (a subdirectory
+        # would otherwise read a test file at the merge-base as absent, and pass it).
+        self.root = Path(self._git("rev-parse", "--show-toplevel").strip())
         self.ledger = Ledger(config, repo, branch, clock=_now)
+        # ENG-6.2: one unit of work reads each fact once; none of these changes while the command runs.
+        self._changes: dict[tuple[str, str], tuple[Change, ...]] = {}
+        self._required: dict[tuple[str, str], tuple[frozenset, str]] = {}
+        self._rules: tuple[list, str] | None = None
 
     def _git(self, *args: str) -> str:
         try:
@@ -77,6 +96,11 @@ class Facts:
         return reviewround.added_lines(patch)
 
     def changes(self, base: str, head: str) -> tuple[Change, ...]:
+        if (base, head) not in self._changes:
+            self._changes[(base, head)] = self._read_changes(base, head)
+        return self._changes[(base, head)]
+
+    def _read_changes(self, base: str, head: str) -> tuple[Change, ...]:
         def git(args: list[str]) -> str:
             return self._git(*args)
         try:
@@ -94,44 +118,65 @@ class Facts:
     def lines_at(self, commit: str, path: str) -> frozenset[str]:
         """The file's non-blank lines at `commit`; none when the commit has no such file. Any other failed
         read raises, so a test line is never judged absent because git could not be asked."""
-        if not self._git("ls-tree", "--name-only", "--end-of-options", commit, "--", path).strip():
+        if not self._git("ls-tree", "--full-tree", "--name-only", "--end-of-options", commit, "--", path).strip():
             return frozenset()
         text = self._git("show", "--end-of-options", f"{commit}:{path}")
         return frozenset(line for line in text.split("\n") if line.strip())
 
+    def rules(self) -> tuple[list, str]:
+        """The rule corpus and the project's rules directory, read once. The project's rule files are read from
+        the work tree, not the round's head (ADR 0104: PR B reads them at the head)."""
+        if self._rules is None:
+            try:
+                lock, problems = project_config.load(self.root)
+                if problems:
+                    raise ReadError(f"the project's .claude/trimtab.json: {problems[0]}")
+                rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
+                base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
+                self._rules = (rules_for.corpus(self.root, rules_dir, base_root), rules_dir)
+            except (OSError, ValueError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
+                raise ReadError(f"the harness rules: {err}") from err
+        return self._rules
+
     def items(self, base: str, head: str) -> str:
         """The harness items triage takes for base..head, as the review-triage skill's step 3 derives them
-        without a plan: every item of a path-scoped rule that reaches a path the change touches, old or new.
-        Never read from the model, so the recomputed selection is the floor the recorded passes must cover."""
-        paths = sorted({p for c in self.changes(base, head) for p in (c.path,)})
+        without a plan: every item of a path-scoped rule that reaches a path the change touches, old or new,
+        deleted or renamed away included. Never read from the model, so the recomputed selection is the floor
+        the recorded passes must cover."""
+        paths = sorted({c.path for c in self.changes(base, head)})
+        rules, _ = self.rules()
         try:
-            lock, _ = project_config.load(self.root)
-            rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
-            base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
-            rules = rules_for.corpus(self.root, rules_dir, base_root)
-            reached = {r.source: r for matched in rules_for.governing(
-                (p for p in paths if (self.root / p).is_file()), rules, self.root).values()
-                for r in matched if not r.always}
-        except (OSError, ValueError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
+            reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
+                       for r in matched if not r.always}
+        except (OSError, ValueError) as err:
             raise ReadError(f"the harness items for the change: {err}") from err
         ids = sorted({item.id for r in reached.values() for item in r.items if not item.withdrawn})
         return ",".join(ids) or "none"
 
-    def required(self, base: str, head: str) -> tuple[frozenset[str], str]:
-        """The passes triage selects for base..head, recomputed from facts alone, or why it failed."""
+    def required(self, base: str, head: str) -> tuple[frozenset, str]:
+        """What triage selects for base..head, recomputed from facts alone, or why it failed: one
+        `Requirement` per selected row, with the alternatives the row allows (`review_triage.resolve`)."""
+        if (base, head) not in self._required:
+            self._required[(base, head)] = self._recompute(base, head)
+        return self._required[(base, head)]
+
+    def _recompute(self, base: str, head: str) -> tuple[frozenset, str]:
         args = review_triage.parse_args(["--base", base, "--head", head, "--items", self.items(base, head)])
         try:
-            report = review_triage.triage(args, review_triage.Edges())
-        except (review_triage.TriageError, OSError, ValueError) as err:
+            config = review_triage.load_instance_config()
+            report = review_triage.triage(args, review_triage.Edges(load_config=lambda: config))
+        except (review_triage.TriageError, review_triage.TriageConfigError, OSError, ValueError) as err:
             return frozenset(), str(err)
         if report.get("fail_closed"):
-            return frozenset(), "fail_closed"
-        skills: set[str] = set()
+            return frozenset(), f"fail_closed: {report.get('error') or 'no reason given'}"
+        out: set[reviewround.Requirement] = set()
         for entry in report.get("selected", []):
             if not entry.get("skills"):
                 return frozenset(), f"row {entry.get('row')} has no skill configured"
-            skills.update(entry["skills"])
-        return frozenset(skills), ""
+            rt = review_triage.effective_type(entry["row"], config)
+            alternatives = rt.alternatives if rt.substitution == "yes" else ()
+            out.add(reviewround.Requirement(tuple(rt.recommended) or tuple(entry["skills"]), tuple(alternatives)))
+        return frozenset(out), ""
 
 
 def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
@@ -154,48 +199,41 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
     return tuple(out)
 
 
-def _authorship(facts: Facts, base: str, head: str) -> reviewround.Authorship:
-    commits = facts.commits(base, head)
+def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...]) -> reviewround.Authorship:
     try:
         events = facts.ledger.session_events()
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
-    calls = [e for e in events if e["type"] == "call"]
-    sessions = {e["session"] for e in calls}
-    on_head = [e["session"] for e in calls if e["head"] == head]
-    if len(sessions) > 1:
-        unbound = "more than one session ran the loop on this branch"
-    elif not on_head:
-        unbound = "no session call is recorded on this head (the recorder is ADR 0104 PR B)"
-    else:
-        unbound = ""
-    mine = frozenset(e["sha"] for e in events if e["type"] == "commit" and on_head and e["session"] == on_head[-1])
-    # The user's commits are server facts (pushed by the user's account, or a signature GitHub verifies). They
-    # are not read yet: none counts, so a commit no recorder saw stops the loop rather than passing it.
-    return reviewround.Authorship(commits=commits, session=mine, user=frozenset(), unbound=unbound)
+    return reviewround.bind(events, facts.commits(base, head), head, frozenset(r.head for r in rounds))
 
 
 def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], head: str,
-              markers: tuple[str, ...]) -> tuple[str, ...]:
+              limits: tuple[tuple[str, ...], tuple[str, ...]]) -> tuple[str, ...]:
+    """`check_fixes` over every fix so far: round 1's head to `head`."""
     if not rounds or rounds[0].head == head:
         return ()
     start = rounds[0].head
     change_files = frozenset(c.path for c in facts.changes(base, start))
     fixes = facts.changes(start, head)
     base_lines = {c.path: facts.lines_at(base, c.path) for c in fixes if reviewround.TEST_FILE.search(c.path)}
-    return reviewround.check_fixes(fixes, change_files, markers, base_lines)
+    markers, thresholds = limits
+    return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
+                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules()[1])
 
 
-def _markers(environ) -> tuple[str, ...]:
-    """The fix-limit markers: the instance's `fix_limits.markers` when it sets them, else the defaults. No
-    instance set means the defaults; an instance that is set but unreadable is a failed read (ENG-2)."""
+def _limits(environ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
+    markers and no threshold. No instance set means the defaults; an instance that is set but unreadable is a
+    failed read (ENG-2)."""
     if not environ.get(roots.ENV):
-        return reviewround.DEFAULT_MARKERS
+        return instance.DEFAULT_FIX_MARKERS, ()
     try:
         found = instance.load(roots.instance_root(None, environ))
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
         raise ReadError(f"the instance: {err}") from err
-    return found.fix_limits.markers if found.fix_limits else reviewround.DEFAULT_MARKERS
+    if found.fix_limits is None:
+        return instance.DEFAULT_FIX_MARKERS, ()
+    return found.fix_limits.markers, found.fix_limits.thresholds
 
 
 def _private(repo: str) -> bool:
@@ -223,9 +261,18 @@ def _registered(data: dict | None, file: str, event: str, matcher: str) -> bool:
         if not isinstance(entry, dict) or entry.get("matcher") != matcher:
             continue
         for hook in entry.get("hooks") or []:
-            if isinstance(hook, dict) and str(hook.get("command", "")).rstrip('"').endswith(f"/hooks/{file}"):
+            if isinstance(hook, dict) and _hook_file(hook.get("command")) == file:
                 return True
     return False
+
+
+def _hook_file(command: object) -> str:
+    """The file name of the script a hook command runs: its first word, as the shell would split it."""
+    try:
+        words = shlex.split(command) if isinstance(command, str) else []
+    except ValueError:
+        return ""
+    return words[0].rpartition("/")[2] if words else ""
 
 
 def status(facts: Facts, config: Path, environ) -> dict:
@@ -248,7 +295,7 @@ def status(facts: Facts, config: Path, environ) -> dict:
     for name in LIFTS:
         if environ.get(name):
             problems.append(f"{name} is set, so a guard the loop relies on is lifted")
-    return {"command": "review-round", "enforced": not problems, "problems": problems}
+    return {"v": reviewround.VERSION, "command": "review-round", "enforced": not problems, "problems": problems}
 
 
 def _finding(f: reviewround.Finding) -> dict:
@@ -265,6 +312,9 @@ def main(argv: list[str], environ=os.environ) -> int:
     parser.add_argument("--head", default="HEAD", help="the head to judge (default: HEAD)")
     parser.add_argument("--base", default="origin/main", help="the ref the change is measured from")
     args = parser.parse_args(argv)
+    if not REPO.fullmatch(args.repo) or args.repo.split("/")[1] in (".", ".."):
+        print("review-round: --repo must be owner/name; nothing is decided", file=sys.stderr)
+        return 2
     root, config = Path.cwd(), guardstate.config_dir()
     try:
         branch = args.branch or Git()(root, "symbolic-ref", "--short", "HEAD").strip()
@@ -276,18 +326,18 @@ def main(argv: list[str], environ=os.environ) -> int:
         head = facts.sha(args.head)
         base = facts.merge_base(head)
         rounds = _rounds(facts, base)
-        if args.action == "comment":
-            print(reviewround.render_comment(head, rounds, private=_private(args.repo)), end="")
-            return 0
-        breaches = _breaches(facts, base, rounds, head, _markers(environ))
+        breaches = _breaches(facts, base, rounds, head, _limits(environ))
         if args.action == "check-fixes":
-            print(json.dumps({"head": head, "breaches": list(breaches)}, indent=2))
+            print(json.dumps({"v": reviewround.VERSION, "head": head, "breaches": list(breaches)}, indent=2))
             return 0
-        v = reviewround.decide(head, rounds, _authorship(facts, base, head), breaches)
+        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds), breaches, scan=NO_SCAN)
+        if args.action == "comment":
+            print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
+            return 0
     except (ReadError, ToolError, FactsError, LedgerError) as err:
         print(f"review-round: {err}; nothing is decided", file=sys.stderr)
         return 2
-    print(json.dumps({"verdict": v.kind, "round": v.round, "head": v.head, "reason": v.reason,
+    print(json.dumps({"v": reviewround.VERSION, "verdict": v.kind, "round": v.round, "head": v.head, "reason": v.reason,
                       "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
                       "file": [_finding(f) for f in v.to_file]}, indent=2, sort_keys=True))
     return 0

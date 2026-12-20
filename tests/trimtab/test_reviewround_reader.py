@@ -7,9 +7,11 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_enforcement_tools import git
 from test_scrub import isolate_git
@@ -17,6 +19,8 @@ from trimtab import cli
 from trimtab.reviewround_ledger import Ledger
 
 REPO, BRANCH = "owner/proj", "feat/x"
+BASE_SETTINGS = Path(__file__).resolve().parents[2] / "settings.base.json"
+LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
 SESSION = "session-a"
 FLOOR = ("code-review", "trimtab-review", "security-review")
 NOW = "2026-12-20T10:00:00+00:00"
@@ -40,6 +44,13 @@ class Command(unittest.TestCase):
         self.cfg = root / "config"
         self.cfg.mkdir(mode=0o700)
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        # A temporary instance with no review-triage.json: triage selects the AGW-2 floor only, whatever
+        # instance the machine running the tests has (TST-1).
+        inst = root / "instance"
+        (inst / "rules").mkdir(parents=True)
+        (inst / "instance.json").write_text(json.dumps(
+            {"schema_version": 1, "repo": "owner/instance", "base": {"repo": "owner/base", "sha": "0" * 40}}))
+        os.environ["TRIMTAB_INSTANCE"] = str(inst)
         self.repo = root / "repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
@@ -48,10 +59,10 @@ class Command(unittest.TestCase):
         self.head = commit(self.repo, "app/x.py", "def f():\n    return 1\n")
         self.ledger = Ledger(self.cfg, REPO, BRANCH, clock=lambda: NOW)
 
-    def run_cli(self, action: str, *extra: str) -> tuple[int, str, str]:
+    def run_cli(self, action: str, *extra: str, where: Path | None = None, repo: str = REPO) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.chdir(self.repo), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.main(["review-round", action, "--repo", REPO, "--base", "main", *extra])
+        with contextlib.chdir(where or self.repo), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["review-round", action, "--repo", repo, "--base", "main", *extra])
         return code, out.getvalue(), err.getvalue()
 
     def verdict(self) -> dict:
@@ -85,6 +96,31 @@ class Status(Command):
         problems = json.loads(out)["problems"]
         self.assertTrue(any("guard-paths.sh is not registered for PostToolUse Skill" in p for p in problems))
 
+    def test_the_base_settings_register_every_hook_the_loop_needs(self):
+        shutil.copy(BASE_SETTINGS, self.cfg / "settings.json")
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertFalse([p for p in json.loads(out)["problems"] if "registered" in p])
+
+    def test_settings_that_disable_all_hooks_are_named(self):
+        (self.cfg / "settings.json").write_text(json.dumps({"disableAllHooks": True}))
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertTrue(any("disables all hooks" in p for p in json.loads(out)["problems"]))
+
+    def test_a_lifted_guard_is_named(self):
+        with mock.patch.dict(os.environ, {"HOOK_ALLOW_PATHS": "1"}):
+            _, out, _ = self.run_cli("status")
+
+        self.assertTrue(any(p.startswith("HOOK_ALLOW_PATHS is set") for p in json.loads(out)["problems"]))
+
+    def test_the_report_carries_its_version(self):
+        _, out, _ = self.run_cli("status")
+
+        self.assertEqual(json.loads(out)["v"], 1)
+
 
 class Verdicts(Command):
     def test_a_bound_change_with_no_round_asks_for_round_one(self):
@@ -108,11 +144,39 @@ class Verdicts(Command):
         self.assertEqual(v["verdict"], "stop")
         self.assertIn(self.head[:12], v["reason"])
 
-    def test_a_round_where_every_floor_pass_found_nothing_is_done(self):
+    def test_a_clean_round_is_not_done_until_a_secret_scan_is_read(self):
         self.bind()
         self.full_round(self.head)
 
-        self.assertEqual(self.verdict()["verdict"], "done")
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["reason"][:12]), ("stop", "secret scan:"))
+
+    def test_the_verdict_carries_its_version(self):
+        self.assertEqual(self.verdict()["v"], 1)
+
+    def test_a_repository_name_out_of_shape_decides_nothing(self):
+        code, out, err = self.run_cli("verdict", repo="owner/../x")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("owner/name", err)
+
+    def test_an_instance_that_cannot_be_read_decides_nothing(self):
+        with mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": str(self.repo / "no-instance")}):
+            code, out, _ = self.run_cli("verdict")
+
+        self.assertEqual((code, out), (2, ""))
+
+    def test_the_read_only_commands_write_nothing(self):
+        self.bind()
+        self.full_round(self.head)
+        before = {p: p.read_bytes() for p in self.ledger.root.iterdir()}
+
+        for action in ("status", "verdict", "check-fixes", "comment"):
+            with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+                self.run_cli(action)
+
+        self.assertEqual({p: p.read_bytes() for p in self.ledger.root.iterdir()}, before)
 
     def test_a_pass_triage_selects_but_never_ran_keeps_the_round_open(self):
         self.bind()
@@ -168,16 +232,48 @@ class Fixes(Command):
 
         self.assertEqual(json.loads(out)["breaches"], [])
 
+    def test_a_fix_that_weakens_a_test_from_the_merge_base_breaches_from_a_subdirectory_too(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        first = git(self.repo, "rev-parse", "HEAD")
+        self.full_round(first)
+        commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 2\n")
+
+        _, out, _ = self.run_cli("check-fixes", where=self.repo / "app")
+
+        self.assertIn("changes a test line present at the merge-base: tests/test_x.py", json.loads(out)["breaches"])
+
+    def test_a_fix_that_deletes_a_test_file_breaches(self):
+        first = commit(self.repo, "tests/test_x.py", "def test_f():\n    assert f() == 1\n")
+        self.full_round(first)
+        git(self.repo, "rm", "-q", "tests/test_x.py")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "rm")
+
+        _, out, _ = self.run_cli("check-fixes")
+
+        self.assertTrue(any("deletes a test file" in b for b in json.loads(out)["breaches"]))
+
 
 class Comment(Command):
     def test_the_comment_opens_with_its_marker_and_names_the_head(self):
         self.full_round(self.head)
 
-        code, out, _ = self.run_cli("comment")
+        with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+            code, out, _ = self.run_cli("comment")
 
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("<!-- trimtab-review-round v1 -->"))
         self.assertIn(self.head, out)
+
+    def test_the_comment_ends_with_the_verdict(self):
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+            _, out, _ = self.run_cli("comment")
+
+        self.assertIn("**Result:** stop", out)
 
 
 if __name__ == "__main__":
