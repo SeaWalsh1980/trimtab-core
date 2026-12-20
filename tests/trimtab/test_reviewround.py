@@ -233,6 +233,32 @@ class Identity(unittest.TestCase):
         self.assertEqual(who.mismatch, "")
 
 
+class EnforcementLayers(unittest.TestCase):
+    def problems(self, **kwargs):
+        base = dict(recorders_built=True, ledger_error="", settings={}, settings_name="user", lifted=())
+        return [p for p in rr.enforcement_problems(**{**base, **kwargs}) if "is not registered" not in p]
+
+    def test_a_layer_that_disables_all_hooks_is_a_problem(self):
+        self.assertEqual(self.problems(layers=[("managed", {"disableAllHooks": True}, "")]),
+                         ["managed disables all hooks"])
+
+    def test_a_layer_allowing_managed_hooks_only_is_a_problem(self):
+        self.assertIn("managed hooks only", self.problems(layers=[("managed", {"allowManagedHooksOnly": True}, "")])[0])
+
+    def test_a_missing_layer_is_no_problem(self):
+        self.assertEqual(self.problems(layers=[("project", None, "")]), [])
+
+    def test_a_hook_file_that_cannot_run_is_a_problem(self):
+        self.assertEqual(self.problems(hook_files={"bash-writes.sh": "x is not a file", "guard-paths.sh": ""}),
+                         ["the hook bash-writes.sh cannot run: x is not a file"])
+
+    def test_running_from_another_snapshot_than_the_pin_is_a_problem(self):
+        self.assertIn("not the pinned base", self.problems(base=("a" * 40, "b" * 40))[0])
+
+    def test_running_from_the_pinned_snapshot_is_no_problem(self):
+        self.assertEqual(self.problems(base=("a" * 40, "a" * 40)), [])
+
+
 class Bind(unittest.TestCase):
     def test_the_session_with_a_call_on_the_head_owns_its_recorded_commits(self):
         who = rr.bind([made(C1, S1), call(S1, H1)], (C1,), H1, frozenset())

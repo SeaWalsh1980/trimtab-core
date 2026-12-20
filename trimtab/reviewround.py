@@ -527,24 +527,49 @@ def _hook_file(command: object) -> str:
     return words[0].rpartition("/")[2] if words else ""
 
 
-def _registered(settings: Mapping | None, file: str, event: str, matcher: str) -> bool:
+def registered_commands(settings: Mapping | None, file: str, event: str, matcher: str) -> list[str]:
+    """The hook commands that run `file` for `event` on `matcher` in `settings`."""
     hooks = settings.get("hooks") if settings else None
     entries = hooks.get(event) if isinstance(hooks, Mapping) else None
+    out = []
     for entry in entries if isinstance(entries, list) else []:
         named = entry.get("matcher") if isinstance(entry, Mapping) else None
         if not isinstance(named, str) or matcher not in named.split("|"):
             continue
         for hook in entry.get("hooks") or []:
             if isinstance(hook, Mapping) and _hook_file(hook.get("command")) == file:
-                return True
-    return False
+                out.append(hook["command"])
+    return out
+
+
+def _registered(settings: Mapping | None, file: str, event: str, matcher: str) -> bool:
+    return bool(registered_commands(settings, file, event, matcher))
 
 
 def enforcement_problems(*, recorders_built: bool, ledger_error: str, settings: Mapping | None, settings_name: str,
-                         lifted: Sequence[str], settings_error: str = "") -> list[str]:
+                         lifted: Sequence[str], settings_error: str = "",
+                         layers: Sequence[tuple[str, Mapping | None, str]] = (),
+                         hook_files: Mapping[str, str] | None = None, base: tuple[str, str] | None = None) -> list[str]:
     """Why the loop is not enforced (RVL-1's self-report), or [] when it is. `settings` is the user settings
-    file as read (None when unreadable); `lifted` the `LIFTS` set in the environment."""
+    file as read (None when unreadable); `lifted` the `LIFTS` set in the environment.
+
+    `layers` are the other settings files Claude Code reads (project, local, managed) as (name, data, error):
+    a missing one is (name, None, ""), and any that cannot be read or switches the user's hooks off is a
+    problem. `hook_files` maps each hook file the user settings register to why it cannot run, or "".
+    `base` is (the snapshot this command runs from, the instance's pinned commit). ADR 0105 decision 10."""
     problems: list[str] = []
+    for name, data, error in layers:
+        if error:
+            problems.append(f"{name} cannot be read: {error}")
+        elif data and data.get("disableAllHooks") is True:
+            problems.append(f"{name} disables all hooks")
+        elif data and data.get("allowManagedHooksOnly") is True:
+            problems.append(f"{name} allows managed hooks only, so the user's hooks do not run")
+    for file, why in sorted((hook_files or {}).items()):
+        if why:
+            problems.append(f"the hook {file} cannot run: {why}")
+    if base is not None and base[0] != base[1]:
+        problems.append(f"this command runs from {base[0] or 'a checkout'}, not the pinned base {base[1][:12]}")
     if not recorders_built:
         problems.append("the round recorders and the PR-create gate are not in this base (ADR 0104 PR B)")
     if ledger_error:
