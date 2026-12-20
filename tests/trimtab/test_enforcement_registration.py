@@ -26,12 +26,18 @@ def base_settings():
 
 
 def without(settings, hook):
-    """A copy of settings with every command entry for this hook, event and matcher removed."""
+    """A copy of settings with this hook's command removed under its event and matcher; other hooks in the same
+    group stay, and a group left empty is dropped."""
     out = copy.deepcopy(settings)
-    out["hooks"][hook.event] = [
-        g for g in out["hooks"][hook.event]
-        if not (g.get("matcher") == hook.matcher
-                and any(h.get("command") == f'"$HOME/.claude/hooks/{hook.file}"' for h in g["hooks"]))]
+    command = f'"$HOME/.claude/hooks/{hook.file}"'
+    groups = []
+    for g in out["hooks"][hook.event]:
+        if g.get("matcher") == hook.matcher:
+            g["hooks"] = [h for h in g["hooks"] if h.get("command") != command]
+            if not g["hooks"]:
+                continue
+        groups.append(g)
+    out["hooks"][hook.event] = groups
     return out
 
 
