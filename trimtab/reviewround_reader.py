@@ -335,7 +335,7 @@ def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Ro
     if first.unbound:
         return first  # a stop whoever wrote the commits: no server read is needed to say so
     others = tuple(c for c in commits if c not in first.session)
-    user = _user_commits(facts.repo, facts.branch, base, others, found.admin)
+    user = _user_commits(facts.repo, facts.branch, others, found.admin)
     agent = (found.agent_git.name, found.agent_git.email) if found.agent_git else None
     return reviewround.bind(typed, commits, head, heads, user=user, authors=facts.authors(first.session),
                             agent=agent)
@@ -362,7 +362,7 @@ def _gh_json(args: list[str], what: str) -> object:
         raise ReadError(f"{what}: GitHub's answer is not JSON") from err
 
 
-def _user_commits(repo: str, branch: str, base: str, candidates: tuple[str, ...],
+def _user_commits(repo: str, branch: str, candidates: tuple[str, ...],
                   admin: str | None) -> frozenset[str]:
     """The candidates a server fact shows the admin wrote (ADR 0105 decision 10): GitHub verifies the commit's
     signature with the admin as both signer and author, or the admin's own push to this branch brought it, as
@@ -372,7 +372,7 @@ def _user_commits(repo: str, branch: str, base: str, candidates: tuple[str, ...]
         return frozenset()
     signed = _signed_by(repo, candidates, admin)
     rest = frozenset(candidates) - signed
-    return signed | (_pushed_by(repo, branch, base, rest, admin) if rest else frozenset())
+    return signed | (_pushed_by(repo, branch, rest, admin) if rest else frozenset())
 
 
 def _signed_by(repo: str, candidates: tuple[str, ...], admin: str) -> frozenset[str]:
@@ -403,7 +403,15 @@ def _is_admin(commit: dict, admin: str) -> bool:
         and signer.casefold() == admin.casefold() == author["login"].casefold()
 
 
-def _pushed_by(repo: str, branch: str, base: str, candidates: frozenset[str], admin: str) -> frozenset[str]:
+def _default_branch(repo: str) -> str:
+    body = _gh_json([f"repos/{repo}"], "the repository's default branch")
+    name = body.get("default_branch") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ReadError("the repository's default branch: GitHub's answer has none")
+    return name
+
+
+def _pushed_by(repo: str, branch: str, candidates: frozenset[str], admin: str) -> frozenset[str]:
     ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
     who = urllib.parse.quote(admin, safe="")
     events = _gh_json([f"repos/{repo}/activity?ref={ref}&actor={who}&per_page=100&direction=desc"],
@@ -412,6 +420,7 @@ def _pushed_by(repo: str, branch: str, base: str, candidates: frozenset[str], ad
         raise ReadError("the branch's push activity: GitHub's answer is not a list")
     out: set[str] = set()
     compared = 0
+    default = ""  # read once, only for a push that created the branch
     for event in events:
         if out >= candidates or compared >= MAX_PUSH_COMPARES:
             break
@@ -423,7 +432,13 @@ def _pushed_by(repo: str, branch: str, base: str, candidates: frozenset[str], ad
                 and isinstance(before, str) and isinstance(after, str)
                 and SHA.fullmatch(before) and SHA.fullmatch(after)):
             continue
-        since = base if before == ZERO_SHA else before
+        if before == ZERO_SHA:
+            # The push created the branch: its commits are those the server's default branch lacks. The local
+            # base is the agent's to choose, so it never bounds what the admin is credited with.
+            default = default or _default_branch(repo)
+            since = urllib.parse.quote(default, safe="")
+        else:
+            since = before
         compared += 1
         body = _gh_json([f"repos/{repo}/compare/{since}...{after}?per_page=250"], "an admin push's commits")
         listed = body.get("commits") if isinstance(body, dict) else None

@@ -167,10 +167,12 @@ class Authors(Command):
         head = self.user_commit()
         self.full_round(head)
 
-        with self.answers(self.unsigned(), self.push(head), {"commits": [{"sha": head}]}):
+        with self.answers(self.unsigned(), self.push(head), {"default_branch": "main"},
+                          {"commits": [{"sha": head}]}) as gh:
             v = self.verdict()
 
-        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the scan is read in B3b
+        compared = gh.call_args.args[0][1]
+        self.assertEqual((v["code"], compared), ("secret_scan", f"repos/{REPO}/compare/main...{head}?per_page=250"))
 
     def test_a_push_by_another_account_does_not_make_it_the_users(self):
         self.bind()
@@ -187,7 +189,8 @@ class Authors(Command):
         head = self.user_commit()
         self.full_round(head)
 
-        with self.answers(self.unsigned(), self.push(head), {"commits": [{"sha": "f" * 40}]}):
+        with self.answers(self.unsigned(), self.push(head), {"default_branch": "main"},
+                          {"commits": [{"sha": "f" * 40}]}):
             v = self.verdict()
 
         self.assertEqual(v["code"], "report_only")
