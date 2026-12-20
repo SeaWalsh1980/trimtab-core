@@ -354,7 +354,8 @@ def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Ro
 ZERO_SHA = "0" * 40
 SHA = re.compile(r"[0-9a-f]{40}")
 SIGNED_BATCH = 100  # commits asked about in one GraphQL query
-MAX_PUSH_COMPARES = 10  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count none
+MAX_PUSH_COMPARES = 3  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count
+# none. Measured: about 0.4 s each, so 3 keeps the verdict near 3.5 s at worst (ADR 0105 decision 8).
 PUSH_TYPES = frozenset({"push", "force_push", "branch_creation"})
 
 

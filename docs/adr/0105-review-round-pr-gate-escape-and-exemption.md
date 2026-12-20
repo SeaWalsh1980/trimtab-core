@@ -70,6 +70,17 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
 8. **Latency.** Before B5 wires the gate, the wall time of `review-round verdict` is measured on a representative
    consuming repository. Over about 5 s (guard-github's adapter has 6 s), B5 stops and the operator decides; raising
    the hook's timeout in `settings.base.json` is a SEC-7 change in its own PR (S1).
+
+   **Measured (2026-12-20, before B5).** No consuming repository on GitHub yet holds the instance's scan
+   workflow, so the two parts were timed apart, on this workstation. The verdict's local part, on B3b's own
+   branch (11 commits, about 2,000 changed lines, a full round recorded, run from an exported copy of the
+   code): 0.20-0.22 s over five runs. The scan read the verdict makes on `done` (the contents GET plus
+   `planfacts.secret_scan` on push and pull-request runs and their jobs), on trimtab-core's main head with
+   `ci.yml`'s `lint-test` job standing in for the scan: median 1.45 s, 1.36-1.60 s over three. So a verdict
+   on a change of only session commits takes about 1.7 s. Each user commit adds one GraphQL query and, when
+   unsigned, the activity read and up to `MAX_PUSH_COMPARES` compares, about 0.4 s each: at the first limit of
+   10 that was over 6 s in the worst case, so the limit is 3 (worst about 3.5 s), and an older admin push
+   credits nothing (it fails closed). Under 5 s: B5 proceeds, and S1 is not needed.
 9. **The reader as a subprocess (ENG-3).** The gate runs the installed reader (`python3 -I -B`, a timeout), not
    in the hook's `-S` interpreter, because the rule corpus is YAML and `rules_for` needs PyYAML. PyYAML is already
    the base's dependency, not a new one; the subprocess loads it from root-owned system site-packages, never the
