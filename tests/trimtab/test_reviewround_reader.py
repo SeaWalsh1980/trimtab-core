@@ -240,7 +240,7 @@ class Fixes(Command):
         code, out, _ = self.run_cli("check-fixes")
         v = self.verdict()
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)  # a caller gating on the exit code alone still refuses a breach
         self.assertEqual(json.loads(out)["breaches"], ["edits outside the change's files and their tests: app/base.py"])
         self.assertEqual(v["verdict"], "stop")
 
@@ -249,7 +249,9 @@ class Fixes(Command):
         self.full_round(first)
         commit(self.repo, "app/x.py", "def f():\n    return 2\n")
 
-        _, out, _ = self.run_cli("check-fixes")
+        code, out, _ = self.run_cli("check-fixes")
+
+        self.assertEqual(code, 0)
 
         self.assertEqual(json.loads(out)["breaches"], [])
 

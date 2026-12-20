@@ -118,8 +118,10 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
     `{"v", "command": "review-round", "action", ...}`: `status` adds `enforced` and `problems`; `check-fixes` adds
     `head` and `breaches`; `verdict` adds `verdict` (review, fix, done, stop), `code`, `round`, `head`, `reason`,
     `missing`, `fix` and `file`. `code` names the reason for a consumer that must branch on it (`report_only`,
-    `fix_limits`, `stuck`, `secret_scan`, ...); `reason` is prose. Exit codes: 0 the read succeeded, whatever
-    the verdict; 1 `status` found the loop not enforced; 2 a read failed or the arguments were refused, and
+    `fix_limits`, `stuck`, `secret_scan`, ...); `reason` is prose. Exit codes: 0 the read succeeded and found
+    nothing to refuse (`verdict` and `comment`: whatever the verdict, which a consumer reads from `verdict`); 1
+    `status` found the loop not enforced, or `check-fixes` found a breach, so a caller gating on the exit code
+    alone still refuses; 2 a read failed or the arguments were refused, and
     nothing is decided, with the reason on stderr. Within a version a field or a code may be added, never renamed
     or removed. A v2 comes with a base that reads v1 and v2 for at least one pin; a base that meets a version it
     does not read refuses the ledger (a stop, never a skip), so an older base fails closed, and a loop in flight
@@ -143,6 +145,9 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
   command is installed from the pinned base, every settings layer Claude Code merges (project, local, managed),
   and that each hook file exists and is executable; the gate computing base, head and repository itself rather
   than taking the caller's (`--base` and `--head` only narrow what the command reads; the gate will not take them).
+  `--repo` is the caller's too, and it decides whether `comment` withholds security detail: a session naming
+  another, private repository would get the detail rendered for a public PR. PR B's gate supplies the repository
+  itself; the checkout's remote is no substitute, being config the agent can edit.
 - **Not yet read:** the user's commits as server facts (decision 6). Until PR B reads them, none counts, so a
   commit no recorder saw stops the loop rather than passing it.
 - **For PR B:** `trimtab.reviewround` imports only stdlib and leaf modules, so a hook running Python with `-I -S`

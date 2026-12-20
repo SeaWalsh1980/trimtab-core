@@ -10,7 +10,8 @@ its `trimtab-review-round v1` marker). A field may be added within v1; one is re
 ADR 0104 says how to adopt.
 
 Exit codes: 0 the read succeeded, whatever the verdict (read its `verdict`: `stop` is not an error here; for
-`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced; 2 a read failed, or the
+`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced, or `check-fixes` found a
+breach; 2 a read failed, or the
 arguments were refused, and nothing is decided (SEC-2.5).
 """
 
@@ -431,7 +432,7 @@ def main(argv: list[str], environ=os.environ) -> int:
         breaches = _breaches(facts, base, rounds, head, _limits(environ))
         if args.action == "check-fixes":
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
-            return 0
+            return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
         v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds), breaches, scan=NO_SCAN)
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
