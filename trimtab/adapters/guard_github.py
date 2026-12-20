@@ -1490,7 +1490,7 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
             check_gh(rest, ctx)
         elif not w.dynamic and base == "trimtab" and ctx.strict and ctx.review_calls is not None \
                 and _names_review_round(rest):
-            ctx.review_calls.append(k)
+            ctx.review_calls.append(_submission(rest, ctx))
         elif not w.dynamic and base == "git":
             if appends:
                 ctx.unknown("xargs or parallel appends arguments to git that this guard cannot read")
@@ -1539,32 +1539,65 @@ def _names_review_round(rest: list[Word]) -> bool:
     return word is not None and not word.dynamic and word.text == "review-round"
 
 
-def record_review_call(where: Path, session_id: object, config: Path) -> str:
-    """Record that this session ran `trimtab review-round` on the checkout's head (ADR 0104 decision 5), or
-    say why it could not be. Nothing is recorded outside a branch of a checkout with one GitHub remote: the
-    command then has no loop to read, and the reader refuses it."""
-    from trimtab import reviewround_repo
-    from trimtab.adapters import bash_writes
-    from trimtab.reviewround_ledger import Ledger, LedgerError, utc_now
+def record_review_call(where: Path, session_id: object, config: Path, submissions: list | None = None) -> str:
+    """Record that this session ran `trimtab review-round` on the checkout's head (ADR 0104 decision 5), and
+    each pass's findings it submits (ADR 0105 decision 4), or say why they could not be. Nothing is
+    recorded outside a branch of a checkout with one GitHub remote: the command then has no loop to read,
+    and the reader refuses it."""
+    from trimtab import reviewround
+    from trimtab.adapters import bash_writes, review_round_record
+    from trimtab.planrows import FactsError
+    from trimtab.reviewround_ledger import LedgerError
 
-    root = bash_writes.find_root(str(where))
-    if root is None:
-        return ""
     try:
-        repo = bash_writes.Repo(root, bash_writes.Deadline(CALL_SECONDS))
-        branch, head = repo.branch(), repo.head()
-        try:
-            name = repo.github_repo()
-        except reviewround_repo.RepoError:
-            return ""
-        if not branch or head is None or name is None:
-            return ""
+        found = review_round_record.checkout(where, CALL_SECONDS)
+        if found is None:
+            return "this checkout has no review loop to record a submission for" if submissions else ""
         if not isinstance(session_id, str) or not session_id:
             return "the hook payload carries no session id, so the call cannot be bound to this session"
-        Ledger(config, name, branch, clock=utc_now).call(session_id, head)
-    except (bash_writes.BashWritesError, LedgerError, OSError) as err:
-        return str(err) if not isinstance(err, OSError) else type(err).__name__
+        ledger = review_round_record.ledger_for(found, config)
+        ledger.call(session_id, found.head)
+        if submissions:
+            repo = bash_writes.Repo(bash_writes.find_root(str(where)), bash_writes.Deadline(CALL_SECONDS))
+            texts: dict[str, list[str] | None] = {}
+
+            def read_line(path: str, line: int) -> str | None:
+                if path not in texts:
+                    text = repo.show(found.head, path)
+                    texts[path] = text.split("\n") if text is not None else None
+                lines = texts[path]
+                return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
+
+            for skill, body in submissions:
+                items = reviewround.ledger_items(reviewround.parse_findings(skill, body, read_line))
+                ledger.findings(found.head, skill, reviewround.submission_digest(items), items)
+    except (bash_writes.BashWritesError, LedgerError, FactsError, OSError) as err:
+        return type(err).__name__ if isinstance(err, OSError) else str(err)
     return ""
+
+
+SUBMIT_VALUED = {"--skill", "--file", "--repo", "--branch", "--head", "--base"}
+
+
+def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
+    """`... review-round submit --skill S --file F`: the pass's name and the file's text, or None when the
+    command is another action. A skill or file the guard cannot read is refused: the submission is what
+    the ledger records."""
+    words = [w for w in rest if not w.text.startswith("-")]
+    if len(words) < 2 or words[1].dynamic or words[1].text != "submit":
+        return None
+    after = rest[rest.index(words[1]) + 1:]
+    opts, _ = parse_options(after, SUBMIT_VALUED, set(), strict=True)
+    values = {o.name: o.value for o in opts if o.value is not None}
+    skill, file = values.get("--skill"), values.get("--file")
+    if skill is None or file is None:
+        raise Refused("`trimtab review-round submit` needs --skill and --file")
+    if skill.dynamic:
+        raise Refused("a shell expansion names the pass a submission is for")
+    text = ctx.read_file(file)
+    if text is None:
+        raise Refused("the findings file a submission names cannot be read")
+    return skill.text, text
 
 
 def _runs_script(appends: bool, ctx: Ctx) -> None:
@@ -1650,10 +1683,10 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None) -> tuple[in
                        "HOOK_ALLOW_GITHUB=1 before launching claude.")
     if calls and cwd_known:  # after a cd the checkout the command reads is not known: nothing is recorded
         from trimtab.guardstate import config_dir
-        problem = record_review_call(where, sid, config_dir())
+        problem = record_review_call(where, sid, config_dir(), [c for c in calls if c is not None])
         if problem:
             return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
-                           f"the review loop ({problem}); a verdict it printed would not count (ADR 0104).")
+                           f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104).")
     return ALLOW, ""
 
 

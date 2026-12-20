@@ -1047,7 +1047,18 @@ if [[ "$tool" == "Skill" && ( "$event" == "PreToolUse" || "$event" == "PostToolU
   ${gp_deadline[@]+"${gp_deadline[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
     "$gp_here/run_module.py" "$gp_here/.." trimtab.adapters.plan_review_record <<<"$payload"
   gp_rc=$?
-  [[ $gp_rc -eq 0 ]] && exit 0
+  if [[ $gp_rc -eq 0 ]]; then
+    # Then the review loop's recorder outside plan runs (ADR 0104, ADR 0105 B2): review-triage opens a
+    # round, and a skill completing on that round's head records a pass. Same interpreter flags, and the
+    # same budget: what is left of 9 s, never less than 1 s.
+    gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+    gp_deadline=()
+    command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 "$gp_left")
+    ${gp_deadline[@]+"${gp_deadline[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
+      "$gp_here/run_module.py" "$gp_here/.." trimtab.adapters.review_round_record <<<"$payload"
+    gp_rc=$?
+    [[ $gp_rc -eq 0 ]] && exit 0
+  fi
   # The adapter printed its reason; any other non-zero is a fault, and blocks.
   [[ $gp_rc -eq 2 ]] || echo "guard-paths: blocked: the review recorder failed (exit $gp_rc)" >&2
   exit 2
