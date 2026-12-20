@@ -633,6 +633,18 @@ t guard-paths.sh 2 "RELATIVE redirect into guard-state"       "$(j Bash '{"comma
 popd >/dev/null
 t guard-paths.sh 0 "Read of a guard-state list still allowed" "$(j Read "{\"file_path\":\"$PM_LIST\"}")"
 t guard-paths.sh 0 "a sibling name is not guard-state"        "$(j Write "{\"file_path\":\"$CP_HOME/guard-statement.md\",\"content\":\"x\"}")"
+# The review loop's round ledger (ADR 0104) is a guard-state file like any other: RVL-1 needs a ledger the
+# agent cannot write. Every write route is refused; a Bash write the guard cannot see is the gap instance ADR
+# 0055 accepts. Read stays open, and a path that only looks like the ledger is not refused (negative controls).
+RR_DIR="$CP_HOME/guard-state/review-rounds/$(printf 'b%.0s' $(seq 64))/$(printf 'c%.0s' $(seq 64))"
+t guard-paths.sh 2 "write a review-round ledger file"         "$(j Write "{\"file_path\":\"$RR_DIR/round-01.jsonl\",\"content\":\"{}\"}")"
+t guard-paths.sh 2 "edit a review-round ledger file"          "$(j Edit "{\"file_path\":\"$RR_DIR/session.jsonl\"}")"
+t guard-paths.sh 2 "MultiEdit a review-round ledger file"     "$(j MultiEdit "{\"file_path\":\"$RR_DIR/round-01.jsonl\"}")"
+t guard-paths.sh 2 "bash append to a review-round ledger"     "$(j Bash "{\"command\":\"echo x >> $RR_DIR/session.jsonl\"}")"
+t guard-paths.sh 2 "bash python3 -c writing a round ledger"   "$(j Bash "{\"command\":\"python3 -c open('$RR_DIR/round-02.jsonl','w')\"}")"
+t guard-paths.sh 2 "bash removing the review-round ledger"    "$(j Bash "{\"command\":\"rm -rf $CP_HOME/guard-state/review-rounds\"}")"
+t guard-paths.sh 0 "Read of a review-round ledger allowed"    "$(j Read "{\"file_path\":\"$RR_DIR/round-01.jsonl\"}")"
+t guard-paths.sh 0 "review-rounds outside guard-state is not it" "$(j Write "{\"file_path\":\"$CP_HOME/review-rounds/round-01.jsonl\",\"content\":\"x\"}")"
 
 # ...and by its physical path, when the config dir is a link: a Write spelt
 # through the link's target must block as the lexical spelling does, while
