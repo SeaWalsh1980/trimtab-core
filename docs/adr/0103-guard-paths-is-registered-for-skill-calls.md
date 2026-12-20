@@ -41,6 +41,12 @@ in the task, PreToolUse `Skill` in chat when the second gap was found.
 ## Consequences
 
 - `guard-paths.sh` now runs on every Skill call, twice (a 10 s timeout each); the cost is one more process per call.
+- Every Skill call, in every session, now starts python3 through the E11 branch. A missing python 3.11+ or an
+  unreadable `hooks/run_module.py` makes the hook exit 2, which blocks all Skill use, not only review passes.
+  Accepted: it fails closed.
+- The autonomous gate stage (9 s bound) and the E11 recorder stage (7 s bound) run in sequence inside one 10 s hook
+  timeout. A hook killed by its timeout is non-blocking, so a slow gate could let a refusal or a recording be
+  skipped. Not fixed here; a shared deadline in `guard-paths.sh` is a follow-up.
 - Because the two PreToolUse Skill hooks run in parallel, `rule-usage.sh` may log a Skill call that `guard-paths.sh`
   refuses. Accepted: the log is advisory and the refusal still blocks the call.
 - Adding a manifest hook without a base registration fails CI.

@@ -42,7 +42,7 @@ class ManifestHooksAreRegistered(unittest.TestCase):
     def test_every_manifest_hook_is_registered_in_the_base_settings(self):
         self.assertEqual(unregistered(base_settings()), [])
 
-    def test_guard_paths_is_registered_for_skill_before_and_after(self):
+    def test_the_manifest_names_guard_paths_for_skill_before_and_after(self):
         wanted = {manifest.Hook("guard-paths.sh", "PreToolUse", "Skill"),
                   manifest.Hook("guard-paths.sh", "PostToolUse", "Skill")}
 
