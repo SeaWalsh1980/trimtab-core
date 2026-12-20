@@ -24,8 +24,9 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
@@ -36,6 +37,7 @@ from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
+MAX_RULE_FILES = 500  # under the project's rules directory at one commit
 GH_TIMEOUT = 20
 # Whether the recorders and the PR-create gate this command relies on are in this base. ADR 0104 PR B sets it.
 RECORDERS_BUILT = False
@@ -70,7 +72,7 @@ class Facts:
         self._changes: dict[tuple[str, str], tuple[Change, ...]] = {}
         self._triage_config: tuple[object, str] | None = None
         self._required: dict[tuple[str, str], tuple[frozenset, str]] = {}
-        self._rules: tuple[list, str] | None = None
+        self._rules: dict[str, tuple[list, str]] = {}
 
     def _git(self, *args: str) -> str:
         try:
@@ -167,39 +169,20 @@ class Facts:
         finally:
             objects.close()
 
-    def differs_from_head(self, paths: tuple[str, ...]) -> bool:
-        """Whether the work tree under `paths` holds anything but HEAD's files there, byte for byte. Compared
-        directly, not asked of `git status`, so no index flag, exclude, cache or repository setting can hide a
-        change: a file HEAD lacks, one it has that is gone, a changed byte, or a link where a file was."""
-        tree = self._tree("HEAD", list(paths))
-        if any(kind != "blob" for _, kind, _ in tree.values()):
-            return True  # a submodule here cannot be compared byte for byte
-        on_disk: dict[str, Path] = {}
-        for top in paths:
-            start = self.root / top
-            try:
-                st = os.lstat(start)
-            except FileNotFoundError:
-                continue
-            if not stat.S_ISDIR(st.st_mode):
-                on_disk[top] = start
-                continue
-            for folder, dirs, files in os.walk(start, followlinks=False):
-                links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]  # an entry, never entered
-                for name in (*files, *links):
-                    full = Path(folder) / name
-                    on_disk[full.relative_to(self.root).as_posix()] = full
-        if set(on_disk) != set(tree):
-            return True
+    def _materialise(self, commit: str, paths: list[str], top: Path) -> None:
+        """Write the regular files under `paths` at `commit` into `top`, as raw blobs. Links and submodules
+        are left out, so nothing outside `top` is read through them; at most MAX_RULE_FILES files."""
+        tree = {n: e for n, e in self._tree(commit, paths).items() if e[1] == "blob" and e[0] in ("100644", "100755")}
+        if len(tree) > MAX_RULE_FILES:
+            raise ReadError(f"more than {MAX_RULE_FILES} files under {', '.join(paths)} at {commit[:12]}")
         bodies = self._blobs({n: sha for n, (_, _, sha) in tree.items()})
-        for name, full in on_disk.items():
-            st = os.lstat(full)
-            if stat.S_ISLNK(st.st_mode):
-                if tree[name][0] != "120000" or os.fsencode(os.readlink(full)) != bodies[name]:
-                    return True
-            elif not stat.S_ISREG(st.st_mode) or tree[name][0] == "120000" or full.read_bytes() != bodies[name]:
-                return True
-        return False
+        for name, body in bodies.items():
+            rel = PurePosixPath(name)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ReadError(f"git named a file outside the repository: {name!r}")
+            target = top.joinpath(*rel.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
 
     def line_reader(self, commit: str):
         """A `read_line(path, n)` over the files at `commit`, each file read once, as raw blobs."""
@@ -227,25 +210,29 @@ class Facts:
         except (roots.InstanceNotSet, roots.InstanceInvalid, OSError) as err:
             raise ReadError(f"the instance: {err}") from err
 
-    def rules(self) -> tuple[list, str]:
-        """The rule corpus and the project's rules directory, read once. The project's rule files are read from
-        the work tree, not the round's head (ADR 0104: PR B reads them at the head)."""
-        if self._rules is None:
+    def rules(self, commit: str) -> tuple[list, str]:
+        """The rule corpus and the project's rules directory at `commit`, once per commit. The project lock
+        and rule files are read from the commit's tree into a temporary directory, deleted after, never from
+        the work tree, so an uncommitted edit chooses nothing (ADR 0105 decision 10)."""
+        if commit not in self._rules:
             try:
-                lock, problems = project_config.load(self.root)
-                if problems:
-                    raise ReadError(f"the project's .claude/trimtab.json: {problems[0]}")
-                rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
-                # Read from the work tree, so it must hold what HEAD holds there: an uncommitted edit to the
-                # rules or the project lock would otherwise choose the review it is judged by.
-                if self.differs_from_head((project_config.PATH, rules_dir)):
-                    raise ReadError(f"the work tree's project configuration or {rules_dir} differs from HEAD; "
-                                    "commit or discard that change first")
-                base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
-                self._rules = (rules_for.corpus(self.root, rules_dir, base_root), rules_dir)
+                with tempfile.TemporaryDirectory(prefix="trimtab-review-rules-") as tmp:
+                    top = Path(tmp)
+                    self._materialise(commit, [project_config.PATH], top)
+                    lock, problems = project_config.load(top)
+                    if problems:
+                        raise ReadError(f"the project's {project_config.PATH} at {commit[:12]}: {problems[0]}")
+                    rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
+                    self._materialise(commit, [rules_dir], top)
+                    base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
+                    if base_root is not None and base_root.resolve() == self.root.resolve():
+                        # The instance repository itself: its own rules/ are read at the commit as well.
+                        self._materialise(commit, ["rules"], top)
+                        base_root = top
+                    self._rules[commit] = (rules_for.corpus(top, rules_dir, base_root), rules_dir)
             except (OSError, ValueError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
-                raise ReadError(f"the harness rules: {err}") from err
-        return self._rules
+                raise ReadError(f"the harness rules at {commit[:12]}: {err}") from err
+        return self._rules[commit]
 
     def items(self, base: str, head: str) -> str:
         """The harness items triage takes for base..head, as the review-triage skill's step 3 derives them
@@ -253,7 +240,7 @@ class Facts:
         deleted or renamed away included. Never read from the model, so the recomputed selection is the floor
         the recorded passes must cover."""
         paths = sorted({c.path for c in self.changes(base, head)})
-        rules, _ = self.rules()
+        rules, _ = self.rules(head)
         try:
             reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
                        for r in matched if not r.always}
@@ -342,7 +329,7 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
     base_lines = facts.lines_at(base, sorted({c.path for c in fixes if reviewround.TEST_FILE.search(c.path)}))
     markers, thresholds = limits
     return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
-                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules()[1],
+                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules(base)[1],
                                    instance_repo=facts.is_instance())
 
 

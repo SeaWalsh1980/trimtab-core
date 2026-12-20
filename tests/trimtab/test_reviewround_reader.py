@@ -19,6 +19,7 @@ from test_enforcement_tools import git
 from test_scrub import isolate_git
 from trimtab import cli, reviewround
 from trimtab.reviewround_ledger import Ledger
+from trimtab.reviewround_reader import Facts
 
 REPO, BRANCH = "owner/proj", "feat/x"
 BASE_SETTINGS = Path(__file__).resolve().parents[2] / "settings.base.json"
@@ -371,95 +372,52 @@ class Fixes(Command):
 
         self.assertTrue(json.loads(out)["breaches"])
 
-    def test_an_uncommitted_rule_file_decides_nothing(self):
+    def facts(self) -> Facts:
+        return Facts(self.repo, REPO, BRANCH, "main", self.cfg, environ=os.environ)
+
+    def rule(self, prefix: str) -> str:
+        return f'---\nid_prefix: {prefix}\npaths: ["app/**"]\n---\n\n## 1. App\n\n- **REQUIRE** a thing.\n'
+
+    def test_a_rule_committed_at_the_head_reaches_the_change(self):
+        head = commit(self.repo, f"{project_config.ProjectConfig.rules_dir}/App.md", self.rule("APP"))
+
+        items = self.facts().items(git(self.repo, "merge-base", "main", head), head)
+
+        self.assertIn("APP-1", items.split(","))
+
+    def test_an_uncommitted_rule_file_is_not_read(self):
+        rules = self.repo / project_config.ProjectConfig.rules_dir
+        rules.mkdir(parents=True, exist_ok=True)
+        (rules / "Planted.md").write_text(self.rule("PLT"), encoding="utf-8")
+
+        items = self.facts().items(git(self.repo, "merge-base", "main", self.head), self.head)
+
+        self.assertNotIn("PLT-1", items.split(","))
+
+    def test_a_committed_rule_edited_in_the_work_tree_is_read_as_committed(self):
+        path = f"{project_config.ProjectConfig.rules_dir}/App.md"
+        head = commit(self.repo, path, self.rule("APP"))
+        (self.repo / path).write_text(self.rule("CHG"), encoding="utf-8")
+
+        items = self.facts().items(git(self.repo, "merge-base", "main", head), head)
+
+        self.assertEqual(("APP-1" in items, "CHG-1" in items), (True, False))
+
+    def test_a_rule_at_an_earlier_round_head_is_read_at_that_head(self):
+        path = f"{project_config.ProjectConfig.rules_dir}/App.md"
+        first = commit(self.repo, path, self.rule("ONE"))
+        commit(self.repo, path, self.rule("TWO"))
+
+        items = self.facts().items(git(self.repo, "merge-base", "main", first), first)
+
+        self.assertEqual(("ONE-1" in items, "TWO-1" in items), (True, False))
+
+    def test_an_uncommitted_rule_file_still_lets_the_verdict_decide(self):
         self.bind()
         self.full_round(self.head)
         rules = self.repo / project_config.ProjectConfig.rules_dir
         rules.mkdir(parents=True, exist_ok=True)
         (rules / "Planted.md").write_text("# planted\n", encoding="utf-8")
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def test_a_rule_file_hidden_by_a_local_exclude_decides_nothing(self):
-        self.bind()
-        self.full_round(self.head)
-        rules = self.repo / project_config.ProjectConfig.rules_dir
-        rules.mkdir(parents=True, exist_ok=True)
-        (rules / "Planted.md").write_text("# planted\n", encoding="utf-8")
-        exclude = self.repo / ".git" / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        exclude.write_text("Planted.md\n", encoding="utf-8")
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def test_a_rule_file_git_is_told_to_skip_decides_nothing(self):
-        rule = f"{project_config.ProjectConfig.rules_dir}/Local.md"
-        commit(self.repo, rule, "# local\n")
-        head = git(self.repo, "rev-parse", "HEAD")
-        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
-        self.full_round(head)
-        (self.repo / rule).write_text("# changed after the commit\n", encoding="utf-8")
-        git(self.repo, "update-index", "--skip-worktree", rule)
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def committed_rule(self) -> str:
-        rule = f"{project_config.ProjectConfig.rules_dir}/Local.md"
-        commit(self.repo, rule, "# local\n")
-        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
-        self.full_round(git(self.repo, "rev-parse", "HEAD"))
-        return rule
-
-    def test_a_same_size_rule_edit_hidden_by_repository_settings_decides_nothing(self):
-        rule = self.committed_rule()
-        git(self.repo, "config", "core.checkStat", "minimal")
-        git(self.repo, "config", "core.trustctime", "false")
-        past = (PAST_NS, PAST_NS)  # older than the index, so git's racy-timestamp check does not look closer
-        os.utime(self.repo / rule, ns=past)
-        git(self.repo, "update-index", "--refresh")
-        (self.repo / rule).write_text("# LOCAL\n", encoding="utf-8")  # same size
-        os.utime(self.repo / rule, ns=past)
-        self.assertEqual(git(self.repo, "status", "--porcelain", "--", rule), "")  # git is blind to it
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def test_a_rule_file_marked_assume_unchanged_decides_nothing(self):
-        rule = self.committed_rule()
-        (self.repo / rule).write_text("# changed after the commit\n", encoding="utf-8")
-        git(self.repo, "update-index", "--assume-unchanged", rule)
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def test_a_deleted_rule_file_decides_nothing(self):
-        rule = self.committed_rule()
-        (self.repo / rule).unlink()
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def test_a_link_in_place_of_a_rule_file_decides_nothing(self):
-        rule = self.committed_rule()
-        (self.repo / "elsewhere.md").write_text("# local\n", encoding="utf-8")
-        (self.repo / rule).unlink()
-        (self.repo / rule).symlink_to(self.repo / "elsewhere.md")
-
-        code, _, err = self.run_cli("verdict")
-
-        self.assertEqual((code, "differs from HEAD" in err), (2, True))
-
-    def test_committed_rules_left_as_they_are_decide(self):
-        self.committed_rule()
 
         code, _, err = self.run_cli("verdict")
 
