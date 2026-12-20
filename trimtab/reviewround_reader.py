@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -128,32 +129,76 @@ class Facts:
         if not paths:
             return {}
         out: dict[str, set[str]] = {p: set() for p in paths}
-        blobs: dict[str, str] = {}
+        tree = self._tree(commit, paths)
+        bodies = self._blobs({n: sha for n, (_, kind, sha) in tree.items() if n in out and kind == "blob"})
+        for name, body in bodies.items():
+            # Split on "\n" only, as the diff parser does: `splitlines` would also break at \r, \v or U+2028,
+            # so a base line could never equal the removed line it is compared with.
+            text = body.decode("utf-8", errors="replace")
+            out[name] = {line for line in text.split("\n") if line.strip()}
+        return {p: frozenset(lines) for p, lines in out.items()}
+
+    def _tree(self, commit: str, paths: list[str]) -> dict[str, tuple[str, str, str]]:
+        """Every entry under `paths` at `commit`, recursively: name -> (mode, type, object id)."""
         listing = self._git("-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--full-tree", "--end-of-options",
                             commit, "--", *paths)
+        tree: dict[str, tuple[str, str, str]] = {}
         for entry in filter(None, listing.split("\0")):
             meta, sep, name = entry.partition("\t")
             fields = meta.split(" ")
             if not sep or len(fields) != 3:
                 raise ReadError(f"git ls-tree at {commit[:12]} gave an entry it cannot read")
-            if name in out and fields[1] == "blob":
-                blobs[name] = fields[2]
-        if blobs:
+            tree[name] = (fields[0], fields[1], fields[2])
+        return tree
+
+    def _blobs(self, ids: dict[str, str]) -> dict[str, bytes]:
+        """Each named blob's raw bytes, through one `cat-file --batch` that re-hashes every object."""
+        if not ids:
+            return {}
+        try:
+            objects = Objects(self.git, self.root)
+        except ToolError as err:
+            raise ReadError(str(err)) from err
+        try:
+            return {name: objects.get(sha, "blob") for name, sha in ids.items()}
+        except ToolError as err:
+            raise ReadError(str(err)) from err
+        finally:
+            objects.close()
+
+    def differs_from_head(self, paths: tuple[str, ...]) -> bool:
+        """Whether the work tree under `paths` holds anything but HEAD's files there, byte for byte. Compared
+        directly, not asked of `git status`, so no index flag, exclude, cache or repository setting can hide a
+        change: a file HEAD lacks, one it has that is gone, a changed byte, or a link where a file was."""
+        tree = self._tree("HEAD", list(paths))
+        if any(kind != "blob" for _, kind, _ in tree.values()):
+            return True  # a submodule here cannot be compared byte for byte
+        on_disk: dict[str, Path] = {}
+        for top in paths:
+            start = self.root / top
             try:
-                objects = Objects(self.git, self.root)
-            except ToolError as err:
-                raise ReadError(str(err)) from err
-            try:
-                for name, sha in blobs.items():
-                    body = objects.get(sha, "blob").decode("utf-8", errors="replace")
-                    # Split on "\n" only, as the diff parser does: `splitlines` would also break at \r, \v or
-                    # U+2028, so a base line could never equal the removed line it is compared with.
-                    out[name] = {line for line in body.split("\n") if line.strip()}
-            except ToolError as err:
-                raise ReadError(str(err)) from err
-            finally:
-                objects.close()
-        return {p: frozenset(lines) for p, lines in out.items()}
+                st = os.lstat(start)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                on_disk[top] = start
+                continue
+            for folder, dirs, files in os.walk(start, followlinks=False):
+                links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]  # an entry, never entered
+                for name in (*files, *links):
+                    full = Path(folder) / name
+                    on_disk[full.relative_to(self.root).as_posix()] = full
+        if set(on_disk) != set(tree):
+            return True
+        bodies = self._blobs({n: sha for n, (_, _, sha) in tree.items()})
+        for name, full in on_disk.items():
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                if tree[name][0] != "120000" or os.fsencode(os.readlink(full)) != bodies[name]:
+                    return True
+            elif not stat.S_ISREG(st.st_mode) or tree[name][0] == "120000" or full.read_bytes() != bodies[name]:
+                return True
+        return False
 
     def is_instance(self) -> bool:
         """Whether this checkout is the instance repository itself. It only adds protected paths; an unset or
@@ -174,14 +219,7 @@ class Facts:
                 rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
                 # Read from the work tree, so it must hold what HEAD holds there: an uncommitted edit to the
                 # rules or the project lock would otherwise choose the review it is judged by.
-                watched = ("--", project_config.PATH, rules_dir)
-                # Ignored files count too (a local exclude could hide a planted rule), and so does any index
-                # entry git is told not to look at (assume-unchanged shows a lowercase tag, skip-worktree "S").
-                dirty = self._git("status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching",
-                                  *watched)
-                hidden = [e for e in self._git("ls-files", "-v", "-z", *watched).split("\0")
-                          if e and (e[0].islower() or e[0] == "S")]
-                if dirty or hidden:
+                if self.differs_from_head((project_config.PATH, rules_dir)):
                     raise ReadError(f"the work tree's project configuration or {rules_dir} differs from HEAD; "
                                     "commit or discard that change first")
                 base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None

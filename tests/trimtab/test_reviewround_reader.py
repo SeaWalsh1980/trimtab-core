@@ -26,6 +26,7 @@ LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HO
 SESSION = "session-a"
 FLOOR = ("code-review", "trimtab-review", "security-review")
 NOW = "2026-12-20T10:00:00+00:00"
+PAST_NS = 946_684_800 * 10**9  # 2000-01-01, a file time well before any index this test writes
 
 
 def commit(repo: Path, name: str, text: str) -> str:
@@ -315,6 +316,62 @@ class Fixes(Command):
         code, _, err = self.run_cli("verdict")
 
         self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def committed_rule(self) -> str:
+        rule = f"{project_config.ProjectConfig.rules_dir}/Local.md"
+        commit(self.repo, rule, "# local\n")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+        self.full_round(git(self.repo, "rev-parse", "HEAD"))
+        return rule
+
+    def test_a_same_size_rule_edit_hidden_by_repository_settings_decides_nothing(self):
+        rule = self.committed_rule()
+        git(self.repo, "config", "core.checkStat", "minimal")
+        git(self.repo, "config", "core.trustctime", "false")
+        past = (PAST_NS, PAST_NS)  # older than the index, so git's racy-timestamp check does not look closer
+        os.utime(self.repo / rule, ns=past)
+        git(self.repo, "update-index", "--refresh")
+        (self.repo / rule).write_text("# LOCAL\n", encoding="utf-8")  # same size
+        os.utime(self.repo / rule, ns=past)
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--", rule), "")  # git is blind to it
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_rule_file_marked_assume_unchanged_decides_nothing(self):
+        rule = self.committed_rule()
+        (self.repo / rule).write_text("# changed after the commit\n", encoding="utf-8")
+        git(self.repo, "update-index", "--assume-unchanged", rule)
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_deleted_rule_file_decides_nothing(self):
+        rule = self.committed_rule()
+        (self.repo / rule).unlink()
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_a_link_in_place_of_a_rule_file_decides_nothing(self):
+        rule = self.committed_rule()
+        (self.repo / "elsewhere.md").write_text("# local\n", encoding="utf-8")
+        (self.repo / rule).unlink()
+        (self.repo / rule).symlink_to(self.repo / "elsewhere.md")
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual((code, "differs from HEAD" in err), (2, True))
+
+    def test_committed_rules_left_as_they_are_decide(self):
+        self.committed_rule()
+
+        code, _, err = self.run_cli("verdict")
+
+        self.assertEqual(code, 0, err)
 
     def test_a_merge_base_test_line_holding_a_carriage_return_is_still_matched(self):
         git(self.repo, "switch", "-q", "main")
