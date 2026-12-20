@@ -73,14 +73,18 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
    user's (`-I`). A YAML-free item derivation was rejected (options).
 10. **The rest of ADR 0104's "Not yet".** The rules are read at the head as raw blobs, not from the work tree. A
     commit counts as the user's on a server fact: GitHub's activity shows the admin account pushed it, or GitHub
-    verifies its signature with the admin as author. `status` checks every settings layer (user, project, local,
+    verifies its signature with the admin as author. A push's commits are GitHub's compare of that push, newest
+    ten pushes at most, and the signatures one GraphQL query per hundred commits; both are read only when a
+    commit is not the session's. Rejected: walking the admin's pushes in the local commit graph, which grafts or
+    a commit-graph file the agent can write would make seem to hold the agent's commits. Any failed read decides
+    nothing. `status` checks every settings layer (user, project, local,
     managed), that each hook file exists and is executable, and that the command is installed from the pinned base.
 11. **Issue runs (Q5).** No hook-readable signal marks an autonomous issue run today, so the escape cannot exclude
     one mechanically. Accepted: only the operator can export the variable, and the issue-run rules forbid an
     unreviewed PR. Raised upstream as harness feedback, with the AGW-2 marker gap and RVL-1 naming no scanner.
-12. **Order.** B0 this record; B1 commit and call recorders; B2 triage, pass and findings recorders; B3a rules at
-    head, server-fact authorship, the identity stop; B3b secret scan and `status` checks; B4 the instance key; B5 the
-    gate and escape, which turns `status` to enforced. Then I1, in the instance repository: the new shim, the
+12. **Order.** B0 this record; B1 commit and call recorders; B2 triage, pass and findings recorders; B4 the instance key
+    (moved ahead of B3, whose identity stop reads it); B3a rules at head, server-fact authorship, the identity stop;
+    B3b secret scan and `status` checks; B5 the gate and escape, which turns `status` to enforced. Then I1, in the instance repository: the new shim, the
     exemption and the base pin, landing together (the old shim refuses the new key; without the key the gate blocks
     trimtab-core's own PRs).
 

@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -85,6 +86,19 @@ class Facts:
 
     def merge_base(self, head: str) -> str:
         return self._git("merge-base", "--end-of-options", self.sha(self.base), head).strip()
+
+    def authors(self, commits: frozenset[str]) -> dict[str, tuple[str, str]]:
+        """Each commit's author (name, email), as the commit object records it, mailmap not applied."""
+        if not commits:
+            return {}
+        out = self._git("show", "-s", "--no-mailmap", "--format=%H%x00%an%x00%ae", "--end-of-options",
+                        *sorted(commits))
+        found = {}
+        for line in out.splitlines():
+            sha, _, rest = line.partition("\0")
+            name, _, email = rest.partition("\0")
+            found[sha] = (name, email)
+        return found
 
     def commits(self, base: str, head: str) -> tuple[str, ...]:
         out = self._git("rev-list", f"--max-count={MAX_COMMITS + 1}", "--end-of-options", f"{base}..{head}").split()
@@ -308,14 +322,115 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
     return tuple(out)
 
 
-def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...]) -> reviewround.Authorship:
+def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...],
+                found: instance.InstanceFile) -> reviewround.Authorship:
     try:
         events = facts.ledger.session_events()
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
     typed = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
                                       sha=e.get("sha", "")) for e in events]
-    return reviewround.bind(typed, facts.commits(base, head), head, frozenset(r.head for r in rounds))
+    commits, heads = facts.commits(base, head), frozenset(r.head for r in rounds)
+    first = reviewround.bind(typed, commits, head, heads)
+    if first.unbound:
+        return first  # a stop whoever wrote the commits: no server read is needed to say so
+    others = tuple(c for c in commits if c not in first.session)
+    user = _user_commits(facts.repo, facts.branch, base, others, found.admin)
+    agent = (found.agent_git.name, found.agent_git.email) if found.agent_git else None
+    return reviewround.bind(typed, commits, head, heads, user=user, authors=facts.authors(first.session),
+                            agent=agent)
+
+
+ZERO_SHA = "0" * 40
+SHA = re.compile(r"[0-9a-f]{40}")
+SIGNED_BATCH = 100  # commits asked about in one GraphQL query
+MAX_PUSH_COMPARES = 10  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count none
+PUSH_TYPES = frozenset({"push", "force_push", "branch_creation"})
+
+
+def _gh_json(args: list[str], what: str) -> object:
+    """One GET through `gh api`, its JSON body; any failure is a failed read (SEC-2.5), never an empty answer."""
+    try:
+        done = _gh(["api", *args])
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise ReadError(f"{what} could not be read ({type(err).__name__})") from err
+    if done.returncode != 0:
+        raise ReadError(f"{what} could not be read (gh exited {done.returncode})")
+    try:
+        return json.loads(done.stdout)
+    except ValueError as err:
+        raise ReadError(f"{what}: GitHub's answer is not JSON") from err
+
+
+def _user_commits(repo: str, branch: str, base: str, candidates: tuple[str, ...],
+                  admin: str | None) -> frozenset[str]:
+    """The candidates a server fact shows the admin wrote (ADR 0105 decision 10): GitHub verifies the commit's
+    signature with the admin as both signer and author, or the admin's own push to this branch brought it, as
+    GitHub compares that push. The local commit graph decides none of it: grafts or a commit-graph file the agent
+    can write would make a push seem to hold the agent's commit. No admin named credits nothing."""
+    if not candidates or admin is None:
+        return frozenset()
+    signed = _signed_by(repo, candidates, admin)
+    rest = frozenset(candidates) - signed
+    return signed | (_pushed_by(repo, branch, base, rest, admin) if rest else frozenset())
+
+
+def _signed_by(repo: str, candidates: tuple[str, ...], admin: str) -> frozenset[str]:
+    owner, name = repo.split("/")
+    out: set[str] = set()
+    for start in range(0, len(candidates), SIGNED_BATCH):
+        batch = candidates[start:start + SIGNED_BATCH]
+        if not all(SHA.fullmatch(c) for c in batch):
+            raise ReadError("a commit id is not 40 hex digits")
+        fields = " ".join(f'c{i}: object(oid: "{c}") {{ ... on Commit {{ oid author {{ user {{ login }} }} '
+                          f'signature {{ isValid signer {{ login }} }} }} }}' for i, c in enumerate(batch))
+        query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        body = _gh_json(["graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}"],
+                        "the commits' signatures")
+        found = body.get("data", {}).get("repository") if isinstance(body, dict) else None
+        if not isinstance(found, dict) or (isinstance(body, dict) and body.get("errors")):
+            raise ReadError("the commits' signatures: GitHub's answer has no repository")
+        for value in found.values():
+            if isinstance(value, dict) and value.get("oid") in batch and _is_admin(value, admin):
+                out.add(value["oid"])
+    return frozenset(out)
+
+
+def _is_admin(commit: dict, admin: str) -> bool:
+    sig, author = commit.get("signature") or {}, (commit.get("author") or {}).get("user") or {}
+    signer = (sig.get("signer") or {}).get("login")
+    return sig.get("isValid") is True and isinstance(signer, str) and isinstance(author.get("login"), str) \
+        and signer.casefold() == admin.casefold() == author["login"].casefold()
+
+
+def _pushed_by(repo: str, branch: str, base: str, candidates: frozenset[str], admin: str) -> frozenset[str]:
+    ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
+    who = urllib.parse.quote(admin, safe="")
+    events = _gh_json([f"repos/{repo}/activity?ref={ref}&actor={who}&per_page=100&direction=desc"],
+                      "the branch's push activity")
+    if not isinstance(events, list):
+        raise ReadError("the branch's push activity: GitHub's answer is not a list")
+    out: set[str] = set()
+    compared = 0
+    for event in events:
+        if out >= candidates or compared >= MAX_PUSH_COMPARES:
+            break
+        if not isinstance(event, dict) or event.get("activity_type") not in PUSH_TYPES:
+            continue
+        actor = (event.get("actor") or {}).get("login")
+        before, after = event.get("before"), event.get("after")
+        if not (isinstance(actor, str) and actor.casefold() == admin.casefold()
+                and isinstance(before, str) and isinstance(after, str)
+                and SHA.fullmatch(before) and SHA.fullmatch(after)):
+            continue
+        since = base if before == ZERO_SHA else before
+        compared += 1
+        body = _gh_json([f"repos/{repo}/compare/{since}...{after}?per_page=250"], "an admin push's commits")
+        listed = body.get("commits") if isinstance(body, dict) else None
+        if not isinstance(listed, list):
+            raise ReadError("an admin push's commits: GitHub's answer has no commit list")
+        out |= {c["sha"] for c in listed if isinstance(c, dict) and c.get("sha") in candidates}
+    return frozenset(out)
 
 
 def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], head: str,
@@ -333,22 +448,26 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
                                    instance_repo=facts.is_instance())
 
 
-def _limits(environ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
-    markers and no threshold. No instance named, or one that cannot be read, is a failed read (ENG-2): the
-    thresholds would be unknown, and a lowered one would pass."""
+def _instance(environ) -> instance.InstanceFile:
+    """The instance file. No instance named, or one that cannot be read, is a failed read (ENG-2): the fix
+    thresholds, the admin and the agent's identity would be unknown, and a lowered threshold would pass."""
     try:
-        found = instance.load(roots.instance_root(None, environ))
+        return instance.load(roots.instance_root(None, environ))
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
         raise ReadError(f"the instance: {err}") from err
+
+
+def _limits(found: instance.InstanceFile) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
+    markers and no threshold."""
     if found.fix_limits is None:
         return instance.DEFAULT_FIX_MARKERS, ()
     return found.fix_limits.markers, found.fix_limits.thresholds
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess:
-    """One `gh` call: the one network read this command makes (a GET), by a root-owned `gh` only, so nothing on
-    PATH decides what is withheld."""
+    """One `gh` call, a read (a GET, or a GraphQL query), by a root-owned `gh` only, so nothing on PATH decides
+    what is withheld."""
     try:
         gh = trusted("gh")
     except ToolError as err:
@@ -478,11 +597,12 @@ def main(argv: list[str], environ=os.environ) -> int:
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
         rounds = _rounds(facts, base)
-        breaches = _breaches(facts, base, rounds, head, _limits(environ))
+        found = _instance(environ)
+        breaches = _breaches(facts, base, rounds, head, _limits(found))
         if args.action == "check-fixes":
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
-        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds), breaches, scan=NO_SCAN)
+        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds, found), breaches, scan=NO_SCAN)
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
             return 0

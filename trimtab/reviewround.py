@@ -134,6 +134,7 @@ class Authorship:
     session: frozenset[str]  # commits this session's hook recorded it making
     user: frozenset[str]  # commits the server shows the user pushed, or signed with a key it verifies
     unbound: str = ""  # why no session is bound to the head, or ""
+    mismatch: str = ""  # why a session commit's author is not the agent's identity, or ""
 
 
 @dataclass(frozen=True)
@@ -325,11 +326,16 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
 
 
 def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
-         loop_heads: frozenset[str]) -> Authorship:
+         loop_heads: frozenset[str], *, user: frozenset[str] = frozenset(),
+         authors: Mapping[str, tuple[str, str]] | None = None, agent: tuple[str, str] | None = None) -> Authorship:
     """Who wrote the change, from the ledger's session events (ADR 0104 decisions 5 and 6). The session is the
     one whose latest `call` is on `head`; calls from more than one session on this loop's heads (its rounds' and
-    `head`) are a stop. A `commit` event counts only for the bound session. The user's commits are server facts,
-    not read yet: none counts, so a commit no recorder saw stops the loop rather than passing it."""
+    `head`) are a stop. A `commit` event counts only for the bound session. `user` holds the commits a server
+    fact shows the admin wrote (ADR 0105 decision 10); a commit neither recorded nor in it stops the loop.
+
+    `authors` maps each session commit to its (name, email), and `agent` is the instance's `accounts.agent_git`
+    (ADR 0105 decision 5): a session commit with another author, or no identity to check against, is a
+    mismatch. Names compare exactly, emails without case."""
     calls = [e for e in events if e.type == "call" and (e.head in loop_heads or e.head == head)]
     on_head = [e.session for e in calls if e.head == head]
     if len({e.session for e in calls}) > 1:
@@ -339,7 +345,20 @@ def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
     else:
         unbound = ""
     mine = frozenset(e.sha for e in events if e.type == "commit" and on_head and e.session == on_head[-1])
-    return Authorship(commits=commits, session=mine, user=frozenset(), unbound=unbound)
+    return Authorship(commits=commits, session=mine, user=user, unbound=unbound,
+                      mismatch=_mismatch([c for c in commits if c in mine], authors or {}, agent))
+
+
+def _mismatch(session: Sequence[str], authors: Mapping[str, tuple[str, str]], agent: tuple[str, str] | None) -> str:
+    if not session:
+        return ""
+    if agent is None:
+        return "the instance sets no accounts.agent_git, so the session's commits cannot be checked"
+    for sha in session:
+        found = authors.get(sha)
+        if found is None or found[0] != agent[0] or found[1].casefold() != agent[1].casefold():
+            return f"commit {sha[:12]}'s author is not accounts.agent_git"
+    return ""
 
 
 def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequence[str], *, scan: str) -> Verdict:
@@ -350,6 +369,8 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
         return Verdict("stop", n, head, reason=f"report only: {who.unbound}", code="report_only")
     if not who.commits:
         return Verdict("stop", n, head, reason="the change has no commits", code="no_commits")
+    if who.mismatch:
+        return Verdict("stop", n, head, reason=f"report only: {who.mismatch}", code="author_mismatch")
     foreign = [c for c in who.commits if c not in who.session and c not in who.user]
     if foreign:
         return Verdict("stop", n, head, reason=f"report only: commit {foreign[0][:12]} was not written by this "

@@ -30,12 +30,15 @@ NOW = "2026-12-20T10:00:00+00:00"
 PAST_NS = 946_684_800 * 10**9  # 2000-01-01, a file time well before any index this test writes
 
 
-def commit(repo: Path, name: str, text: str) -> str:
+ADMIN = "the-admin"
+
+
+def commit(repo: Path, name: str, text: str, author: str = "t") -> str:
     path = repo / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     git(repo, "add", name)
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", name)
+    git(repo, "-c", f"user.name={author}", "-c", f"user.email={author}@example.invalid", "commit", "-q", "-m", name)
     return git(repo, "rev-parse", "HEAD")
 
 
@@ -53,7 +56,8 @@ class Command(unittest.TestCase):
         inst = root / "instance"
         (inst / "rules").mkdir(parents=True)
         (inst / "instance.json").write_text(json.dumps(
-            {"schema_version": 1, "repo": "owner/instance", "base": {"repo": "owner/base", "sha": "0" * 40}}))
+            {"schema_version": 1, "repo": "owner/instance", "base": {"repo": "owner/base", "sha": "0" * 40},
+             "accounts": {"admin": ADMIN, "agent_git": {"name": "t", "email": "t@example.invalid"}}}))
         os.environ["TRIMTAB_INSTANCE"] = str(inst)
         self.repo = root / "repo"
         self.repo.mkdir()
@@ -87,6 +91,125 @@ class Command(unittest.TestCase):
         for skill in passes:
             self.ledger.review_pass(head, skill)
             self.ledger.findings(head, skill, f"{FLOOR.index(skill) + 1:064x}", (findings or {}).get(skill, []))
+
+
+class Authors(Command):
+    """Who wrote the change: the session's commits carry the agent's identity, and the user's are server facts
+    (ADR 0105 decisions 5 and 10). GitHub is a true external system, so `gh` is replaced here (TST-2)."""
+
+    def user_commit(self) -> str:
+        head = commit(self.repo, "app/y.py", "y = 1\n", author="user")
+        self.ledger.call(SESSION, head)
+        return head
+
+    def answers(self, *bodies):
+        return mock.patch("trimtab.reviewround_reader._gh",
+                          side_effect=[mock.Mock(returncode=0, stdout=json.dumps(b)) for b in bodies])
+
+    def signed(self, sha, signer=ADMIN, author=ADMIN, valid=True):
+        return {"data": {"repository": {"c0": {"oid": sha, "author": {"user": {"login": author}},
+                                               "signature": {"isValid": valid, "signer": {"login": signer}}}}}}
+
+    def unsigned(self):
+        return {"data": {"repository": {"c0": None}}}
+
+    def push(self, after, actor=ADMIN, before="0" * 40):
+        return [{"activity_type": "push", "actor": {"login": actor}, "before": before, "after": after}]
+
+    def test_a_session_commit_by_another_author_stops_the_loop(self):
+        head = commit(self.repo, "app/z.py", "z = 1\n", author="someone")
+        self.bind(self.head, head, head=head)
+        self.full_round(head)
+
+        self.assertEqual(self.verdict()["code"], "author_mismatch")
+
+    def test_no_agent_identity_in_the_instance_stops_a_change_with_session_commits(self):
+        inst = Path(os.environ["TRIMTAB_INSTANCE"])
+        data = json.loads((inst / "instance.json").read_text())
+        (inst / "instance.json").write_text(json.dumps({**data, "accounts": {"admin": ADMIN}}))
+        self.bind()
+        self.full_round(self.head)
+
+        self.assertEqual(self.verdict()["code"], "author_mismatch")
+
+    def test_a_commit_github_verifies_as_signed_by_the_admin_is_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.signed(head)):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the scan is read in B3b
+
+    def test_a_signature_by_another_account_does_not_make_it_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.signed(head, signer="someone"), []):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_an_invalid_signature_does_not_make_it_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.signed(head, valid=False), []):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_a_commit_the_admins_push_brought_is_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.unsigned(), self.push(head), {"commits": [{"sha": head}]}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the scan is read in B3b
+
+    def test_a_push_by_another_account_does_not_make_it_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.unsigned(), self.push(head, actor="someone")):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_a_commit_the_admins_push_did_not_hold_is_not_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.unsigned(), self.push(head), {"commits": [{"sha": "f" * 40}]}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_a_failed_read_of_the_servers_facts_decides_nothing(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=1, stdout="")):
+            code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, out, "could not be read" in err), (2, "", True))
+
+    def test_a_change_of_only_session_commits_reads_nothing_from_the_server(self):
+        self.bind()
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=AssertionError("no read expected")):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the scan is read in B3b
 
 
 class Submit(Command):
@@ -209,8 +332,11 @@ class Verdicts(Command):
 
     def test_a_commit_no_recorder_saw_stops_the_loop(self):
         self.ledger.call(SESSION, self.head)
+        no_fact = [mock.Mock(returncode=0, stdout=json.dumps({"data": {"repository": {"c0": None}}})),
+                   mock.Mock(returncode=0, stdout="[]")]
 
-        v = self.verdict()
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=no_fact):
+            v = self.verdict()
 
         self.assertEqual(v["verdict"], "stop")
         self.assertIn(self.head[:12], v["reason"])
