@@ -993,8 +993,12 @@ case "$tool" in
       gp_runner="$gp_real/run_module.py"
       [[ -r "$gp_runner" ]] || deny "hooks/run_module.py is missing, so the enforcement gate cannot be read (fail closed)" "$gp_where"
       # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
+      # One budget for the whole invocation: the gate stage and the E11 recorder below run in sequence inside
+      # the hook's 10 s timeout, and a hook killed there does not block (ADR 0103). $SECONDS is this shell's
+      # age, so each stage gets 9 s less what has been used, never less than 1 s.
+      gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
       gp_bound=()
-      command -v timeout >/dev/null 2>&1 && gp_bound=(timeout -k 1 9)
+      command -v timeout >/dev/null 2>&1 && gp_bound=(timeout -k 1 "$gp_left")
       ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
         "$gp_runner" "$gp_real/.." trimtab.adapters.plan_gate <<<"$payload"
       gp_rc=$?
@@ -1033,9 +1037,12 @@ if [[ "$tool" == "Skill" && ( "$event" == "PreToolUse" || "$event" == "PostToolU
   # -I -S -B as guard-github runs its adapter: no working directory, no
   # site-packages, no PYTHON* variables, no bytecode beside the package.
   # A hook that outlives its 10 s timeout fails open, so the adapter stops
-  # itself at 6 s and `timeout` kills it at 7 s if that did not happen.
+  # itself at 6 s and `timeout` kills it if that did not happen: at 9 s less
+  # what the gate stage above used (ADR 0103), never less than 1 s. A kill
+  # exits non-zero, which blocks below, so a slow gate fails closed.
+  gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
   gp_deadline=()
-  command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 7)
+  command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 "$gp_left")
   # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
   ${gp_deadline[@]+"${gp_deadline[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
     "$gp_here/run_module.py" "$gp_here/.." trimtab.adapters.plan_review_record <<<"$payload"
