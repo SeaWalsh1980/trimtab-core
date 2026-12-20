@@ -21,7 +21,8 @@ in the task, PreToolUse `Skill` in chat when the second gap was found.
 ## Decision
 
 1. Add two `Skill` entries for `"$HOME/.claude/hooks/guard-paths.sh"`, timeout 10 (as the existing guard-paths
-   entry): PreToolUse, placed before `rule-usage.sh` so a refusal precedes the usage log; and PostToolUse.
+   entry): PreToolUse, placed beside `rule-usage.sh`; and PostToolUse. File order gives no sequencing: matching hooks
+   run in parallel (ADR 0066), so neither entry runs before the other.
 2. Add `tests/trimtab/test_enforcement_registration.py`. It derives every (file, event, matcher) from the manifest and
    requires `settings.base.json` to register each, using the gate's own `_registers`, so the test and the gate cannot
    disagree about what counts. A negative control removes each registration in turn and requires the check to name it.
@@ -40,6 +41,8 @@ in the task, PreToolUse `Skill` in chat when the second gap was found.
 ## Consequences
 
 - `guard-paths.sh` now runs on every Skill call, twice (a 10 s timeout each); the cost is one more process per call.
+- Because the two PreToolUse Skill hooks run in parallel, `rule-usage.sh` may log a Skill call that `guard-paths.sh`
+  refuses. Accepted: the log is advisory and the refusal still blocks the call.
 - Adding a manifest hook without a base registration fails CI.
 - The test imports a private gate helper; a rename in `gate.py` breaks it loudly, which is intended.
 - After merge the install must be refreshed (`update.sh`) for the registrations to become live.
