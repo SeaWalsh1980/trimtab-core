@@ -7,7 +7,9 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,9 +19,9 @@ from trimtab import config as project_config
 
 from test_enforcement_tools import git
 from test_scrub import isolate_git
-from trimtab import cli, reviewround
+from trimtab import cli, reviewround, reviewround_reader
 from trimtab.reviewround_ledger import Ledger
-from trimtab.reviewround_reader import Facts
+from trimtab.reviewround_reader import Facts, ReadError
 
 REPO, BRANCH = "owner/proj", "feat/x"
 BASE_SETTINGS = Path(__file__).resolve().parents[2] / "settings.base.json"
@@ -221,6 +223,243 @@ class Authors(Command):
             v = self.verdict()
 
         self.assertEqual(v["code"], "secret_scan")  # authorship passed; the test instance names no scan job
+
+    def failing(self):
+        return mock.Mock(returncode=1, stdout="")
+
+    def test_a_signature_by_the_admin_on_a_commit_another_account_wrote_is_not_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.signed(head, author="someone"), []):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_a_graphql_answer_carrying_errors_decides_nothing(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers({**self.signed(head), "errors": [{"message": "Something went wrong"}]}):
+            code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, out, "has no repository" in err), (2, "", True))
+
+    def test_a_later_push_by_the_admin_is_credited_through_its_own_compare(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.unsigned(), self.push(head, before=self.head), {"commits": [{"sha": head}]}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")  # credited with no default-branch read: none was answered
+
+    def test_a_force_push_by_the_admin_credits_the_commits_its_compare_lists(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+        forced = [{**self.push(head, before="e" * 40)[0], "activity_type": "force_push"}]
+
+        with self.answers(self.unsigned(), forced, {"commits": [{"sha": head}]}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")
+
+    def test_a_force_push_whose_compare_does_not_list_the_commit_is_not_the_users(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+        forced = [{**self.push(head, before="e" * 40)[0], "activity_type": "force_push"}]
+
+        with self.answers(self.unsigned(), forced, {"commits": []}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_an_activity_that_is_not_a_push_credits_nothing(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+        merged = [{**self.push(head, before=self.head)[0], "activity_type": "pr_merge"}]
+
+        with self.answers(self.unsigned(), merged, {"commits": [{"sha": head}]}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_an_admin_push_older_than_the_compare_limit_credits_nothing(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+        newer = [self.push("d" * 40, before="c" * 40)[0] for _ in range(reviewround_reader.MAX_PUSH_COMPARES)]
+        oldest = self.push(head, before=self.head)[0]
+        nothing = [{"commits": []}] * reviewround_reader.MAX_PUSH_COMPARES
+
+        with self.answers(self.unsigned(), [*newer, oldest], *nothing, {"commits": [{"sha": head}]}):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "report_only")
+
+    def test_a_failed_read_of_the_default_branch_for_a_branch_creating_push_decides_nothing(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+        created = [{**self.push(head)[0], "activity_type": "branch_creation"}]
+        bodies = [mock.Mock(returncode=0, stdout=json.dumps(b)) for b in (self.unsigned(), created)]
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=[*bodies, self.failing()]):
+            code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, out, "default branch" in err), (2, "", True))
+
+    def test_a_default_branch_answer_without_a_name_decides_nothing(self):
+        self.bind()
+        head = self.user_commit()
+        self.full_round(head)
+
+        with self.answers(self.unsigned(), self.push(head), {"default_branch": ""}):
+            code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, out, "default branch" in err), (2, "", True))
+
+    def test_more_signed_commits_than_one_query_holds_are_all_the_users(self):
+        self.bind()
+        for n in range(reviewround_reader.SIGNED_BATCH + 1):
+            head = commit(self.repo, f"app/u{n}.py", f"u = {n}\n", author="user")
+        self.ledger.call(SESSION, head)
+        self.full_round(head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=FakeSignatures(ADMIN)):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")  # every commit, the 101st included, is the user's
+
+
+class FakeSignatures:
+    """GitHub's GraphQL commit lookup (a true external system, TST-2): every commit asked about is signed by
+    `signer`, and like GitHub's node limit it refuses a query naming more than SIGNED_BATCH objects."""
+
+    def __init__(self, signer):
+        self.signer = signer
+
+    def __call__(self, args):
+        query = next(a for a in args if a.startswith("query="))
+        oids = re.findall(r'object\(oid: "([0-9a-f]{40})"\)', query)
+        if len(oids) > reviewround_reader.SIGNED_BATCH:
+            return mock.Mock(returncode=1, stdout="")
+        found = {f"c{i}": {"oid": oid, "author": {"user": {"login": self.signer}},
+                           "signature": {"isValid": True, "signer": {"login": self.signer}}}
+                 for i, oid in enumerate(oids)}
+        return mock.Mock(returncode=0, stdout=json.dumps({"data": {"repository": found}}))
+
+
+class RuleTree(Command):
+    """The rule corpus is read from the commit's tree: regular files only, inside the repository, and bounded
+    (ADR 0105 decision 10). Anything else fails closed."""
+
+    RULES = project_config.ProjectConfig.rules_dir
+
+    def facts(self) -> Facts:
+        return Facts(self.repo, REPO, BRANCH, "main", self.cfg, environ=os.environ)
+
+    def rule(self, prefix: str) -> str:
+        return f'---\nid_prefix: {prefix}\npaths: ["app/**"]\n---\n\n## 1. App\n\n- **REQUIRE** a thing.\n'
+
+    def items_at(self, head: str) -> str:
+        return self.facts().items(git(self.repo, "merge-base", "main", head), head)
+
+    def commit_all(self, message: str) -> str:
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", message)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def link_in_rules(self) -> str:
+        """A symlink whose target text is itself a rule: written out as a file, it would be read as one."""
+        (self.repo / self.RULES).mkdir(parents=True, exist_ok=True)
+        os.symlink(self.rule("LNK"), self.repo / self.RULES / "Link.md")
+        git(self.repo, "add", f"{self.RULES}/Link.md")
+        return self.commit_all("link")
+
+    def submodule_in_rules(self) -> str:
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.head},{self.RULES}/sub")
+        return self.commit_all("submodule")
+
+    def test_a_symlink_in_the_rule_tree_is_left_out(self):
+        head = self.link_in_rules()
+
+        items = self.items_at(head)
+
+        self.assertNotIn("LNK-1", items.split(","))
+
+    def test_a_submodule_in_the_rule_tree_is_left_out(self):
+        commit(self.repo, f"{self.RULES}/App.md", self.rule("APP"))
+        head = self.submodule_in_rules()
+
+        items = self.items_at(head)
+
+        self.assertIn("APP-1", items.split(","))
+
+    def test_a_rule_tree_entry_named_dot_dot_decides_nothing(self):
+        blob = subprocess.run(["git", "-C", str(self.repo), "hash-object", "-w", "--stdin"], input="",
+                              check=True, capture_output=True, text=True).stdout.strip()
+        rules = mktree(self.repo, f"100644 blob {blob}\t..\n")
+        claude = mktree(self.repo, f"040000 tree {rules}\trules\n")
+        top = git(self.repo, "ls-tree", "HEAD") + f"\n040000 tree {claude}\t.claude\n"
+        tree = mktree(self.repo, top)
+        head = git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                   "commit-tree", tree, "-p", self.head, "-m", "dot dot")
+
+        with self.assertRaisesRegex(ReadError, "outside the repository"):
+            self.items_at(head)
+
+    def test_more_rule_files_than_the_limit_decides_nothing(self):
+        rules = self.repo / self.RULES
+        rules.mkdir(parents=True)
+        for n in range(reviewround_reader.MAX_RULE_FILES + 1):
+            (rules / f"r{n}.txt").write_text(f"{n}\n")
+        git(self.repo, "add", self.RULES)
+        head = self.commit_all("many")
+
+        with self.assertRaisesRegex(ReadError, "more than"):
+            self.items_at(head)
+
+    def test_a_bad_project_lock_at_the_commit_decides_nothing(self):
+        head = commit(self.repo, project_config.PATH, "{not json")
+
+        with self.assertRaisesRegex(ReadError, project_config.PATH):
+            self.items_at(head)
+
+    def test_a_bad_project_lock_only_in_the_work_tree_is_not_read(self):
+        commit(self.repo, f"{self.RULES}/App.md", self.rule("APP"))
+        head = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / project_config.PATH).write_text("{not json", encoding="utf-8")
+
+        items = self.items_at(head)
+
+        self.assertIn("APP-1", items.split(","))
+
+    def test_a_symlink_has_no_regular_blob(self):
+        head = self.link_in_rules()
+
+        self.assertEqual(self.facts().blob_at(head, f"{self.RULES}/Link.md"), "")
+
+    def test_a_submodule_has_no_regular_blob(self):
+        head = self.submodule_in_rules()
+
+        self.assertEqual(self.facts().blob_at(head, f"{self.RULES}/sub"), "")
+
+    def test_a_regular_file_has_its_blob(self):
+        head = commit(self.repo, "app/y.py", "y = 1\n")
+
+        self.assertEqual(self.facts().blob_at(head, "app/y.py"), git(self.repo, "rev-parse", f"{head}:app/y.py"))
+
+
+def mktree(repo: Path, listing: str) -> str:
+    """A tree object written as given, bypassing the index, so it can hold an entry no checkout would make."""
+    return subprocess.run(["git", "-C", str(repo), "mktree"], input=listing, check=True, capture_output=True,
+                          text=True).stdout.strip()
 
 
 SCAN = ".github/workflows/scan.yml"

@@ -239,9 +239,9 @@ class SkillRecorder(Checkout):
     """guard-paths on the Skill tool: review-triage opens a round, and a skill completing on its head is a
     pass (ADR 0105 B2)."""
 
-    def hook(self, skill, event, response=None):
+    def hook(self, skill, event, response=None, cwd=None):
         payload = {"hook_event_name": event, "tool_name": "Skill", "tool_input": {"skill": skill},
-                   "cwd": str(self.repo), "session_id": SESSION, "tool_use_id": "toolu_0001"}
+                   "cwd": str(self.repo) if cwd is None else cwd, "session_id": SESSION, "tool_use_id": "toolu_0001"}
         if response is not None:
             payload["tool_response"] = response
         return subprocess.run([str(GUARD_PATHS)], input=json.dumps(payload), capture_output=True, text=True,
@@ -295,6 +295,74 @@ class SkillRecorder(Checkout):
         done = self.hook("review-triage", "PreToolUse")
 
         self.assertEqual((done.returncode, "eleventh" in done.stderr), (2, True))
+
+    def test_a_skill_completing_after_the_head_moved_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        done = self.hook("code-review", "PostToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()), (0, [[("triage", None)]]))
+
+    def test_review_triage_under_a_plugin_prefix_opens_a_round(self):
+        done = self.hook("trimtab:review-triage", "PreToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()), (0, [[("triage", None)]]))
+
+    def test_a_skill_whose_result_says_iserror_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+
+        self.hook("code-review", "PostToolUse", response={"isError": True})
+
+        self.assertEqual(self.rounds(), [[("triage", None)]])
+
+    def test_a_skill_whose_result_carries_an_error_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+
+        self.hook("code-review", "PostToolUse", response={"error": "the skill could not run"})
+
+        self.assertEqual(self.rounds(), [[("triage", None)]])
+
+    def test_a_review_step_with_a_relative_cwd_is_refused(self):
+        done = self.hook("review-triage", "PreToolUse", cwd="work")
+
+        self.assertEqual((done.returncode, "cannot be read" in done.stderr, self.rounds()), (2, True, []))
+
+
+class RecorderEntryPoint(Checkout):
+    """The recorder as guard-paths runs it (`run_module.py`, `-I -S -B`): input it cannot read blocks the call
+    (fail closed, ADR 0001)."""
+
+    def run_recorder(self, stdin):
+        return subprocess.run(["python3", "-I", "-S", "-B", str(ROOT / "hooks" / "run_module.py"), str(ROOT),
+                               "trimtab.adapters.review_round_record"], input=stdin, capture_output=True, text=True,
+                              env=self.env, timeout=60)
+
+    def test_input_that_is_not_json_is_blocked(self):
+        done = self.run_recorder("{not json")
+
+        self.assertEqual((done.returncode, "could not be read" in done.stderr), (2, True))
+
+    def test_a_payload_that_is_not_an_object_is_blocked(self):
+        done = self.run_recorder(json.dumps(["Skill"]))
+
+        self.assertEqual((done.returncode, "could not be read" in done.stderr), (2, True))
+
+    def test_a_skill_call_whose_input_is_not_an_object_is_blocked(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Skill", "tool_input": ["review-triage"],
+                   "cwd": str(self.repo), "session_id": SESSION}
+
+        done = self.run_recorder(json.dumps(payload))
+
+        self.assertEqual((done.returncode, "could not be read" in done.stderr), (2, True))
+
+    def test_a_readable_call_outside_the_loop_is_allowed(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "true"}}
+
+        done = self.run_recorder(json.dumps(payload))
+
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":
