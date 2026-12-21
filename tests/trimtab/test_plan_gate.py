@@ -404,6 +404,26 @@ class TheRecorderStart(unittest.TestCase):
         self.assertEqual(len(started), 1)
         self.assertIn(guardgate.MODULE, started[0])
 
+    def test_the_recorder_a_guard_starts_runs_a_record(self):
+        # The argv the guard builds, run for real: the recorder must reach `record`, which leaves a status
+        # line even where it can write no pass. It once named no subcommand, so the module's entry read the
+        # project as one and exited 0 having done nothing, and a worktree never got a pass of its own.
+        launched = []
+
+        class Capture:
+            def __init__(self, argv, **kw):
+                launched.append((argv, kw))
+
+        with mock.patch.object(guardgate.subprocess, "Popen", Capture):
+            self.assertTrue(guardgate.start_recorder(self.tmp))
+        argv, kw = launched[0]
+
+        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, cwd=kw["cwd"], env=kw["env"],
+                       timeout=60, check=False)
+
+        directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=False)
+        self.assertEqual(sorted(p.name for p in directory.glob("*.status")), ["unknown-repository.status"])
+
     def test_the_start_lock_is_held_for_the_recorders_life_so_a_second_is_not_started(self):
         # The child inherits the lock, so a refused call that arrives while it still runs finds it held
         # (the lock used to be released the moment the child was spawned, so each refused call started

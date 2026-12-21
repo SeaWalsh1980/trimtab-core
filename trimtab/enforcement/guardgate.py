@@ -21,6 +21,7 @@ from trimtab import guardstate, planfacts, roots
 from trimtab.enforcement import gate, tools
 
 MODULE = "trimtab.adapters.enforcement_record"
+RECORD = "record"  # its subcommand, as hooks/session-mode.sh names it
 START_LOCK = "recorder.start"
 RECORDER_LOCK = ".lock"  # the lock the recorder holds for its whole run (adapters/enforcement_record)
 RUNNER = "run_module.py"
@@ -102,8 +103,10 @@ def start_recorder(project: Path, environ: Mapping[str, str] = os.environ) -> bo
         runner = roots.code_root() / "hooks" / RUNNER
         if not runner.is_file():
             return False
+        # `record` with no epoch: the recorder takes the one current when it starts. Without the subcommand
+        # the module's entry reads the project as one, and exits 0 having written nothing.
         argv = [tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
-                str(runner), str(roots.code_root()), MODULE, str(project)]
+                str(runner), str(roots.code_root()), MODULE, RECORD, str(project)]
         with open(os.devnull, "wb") as quiet:
             # The child inherits the lock and holds it for its life, so a refused call that arrives while it
             # runs finds the lock taken. Released here the moment the child was spawned, it said nothing
