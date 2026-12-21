@@ -9,7 +9,6 @@ than chosen between. Pure parsing here; the callers read the config (stdlib only
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
 
 # owner/name as GitHub allows them; `.git` is dropped before matching.
 _PART = r"[A-Za-z0-9_.-]+"
@@ -29,23 +28,29 @@ CONFIG_PATTERN = r"^(remote\..*\.(url|pushurl|gh-resolved)|url\..*\.(insteadof|p
 GH_PREFERRED = frozenset({"upstream", "github"})
 
 
-def _host(url: str) -> str:
-    """The URL's host, lowercased, without a trailing dot: a scheme URL's, or an scp-like `[user@]host:path`'s."""
+_HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+
+
+def _host(url: str) -> str | None:
+    """The URL's host, lowercased, without a trailing dot: a scheme URL's, or an scp-like `[user@]host:path`'s;
+    "" for a local path. None when the URL names a host this guard cannot read as a plain hostname (brackets, an
+    unparseable authority): such a URL may be GitHub's, and the caller fails closed."""
     url = url.strip()
     if "://" in url:
-        try:
-            host = urlsplit(url).hostname or ""
-        except ValueError:
-            return ""
+        authority = url.split("://", 1)[1].split("/", 1)[0]
+        host = authority.rpartition("@")[2]
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    elif ":" in url and not url.startswith(("/", ".")):
+        host = url.split(":", 1)[0].rpartition("@")[2]
     else:
-        head = url.split(":", 1)[0] if ":" in url else ""
-        host = head.rpartition("@")[2]
-    return host.lower().rstrip(".")
+        return ""  # a local path
+    host = host.lower().rstrip(".")
+    return host if _HOSTNAME.fullmatch(host) else None
 
 
 def _on_github(url: str) -> bool:
     host = _host(url)
-    return host == "github.com" or host.endswith(".github.com")
+    return host is None or host == "github.com" or host.endswith(".github.com")
 
 
 class RepoError(Exception):
