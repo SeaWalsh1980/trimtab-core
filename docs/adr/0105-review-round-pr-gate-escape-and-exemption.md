@@ -58,7 +58,12 @@ when the PR that carries B5 merges.
    `instance.json`, which only the operator edits. Absent means none exempt: the gate is on by default.
    trimtab-core (`SeaWalsh1980/trimtab-core`) is the only entry, added by the instance PR (I1). The key is never
    read from a project's `.claude/trimtab.json`, which the agent can edit, and a lock that carries it is refused.
-   The shim's inline allow-list (ADR 0102) accepts it.
+   The shim's inline allow-list (ADR 0102) accepts it. The exemption is matched on the repository the ready mark
+   acts on, worked out as gh works it out: `-R`, a PR URL, `GH_REPO`, else origin. Everything that could make gh
+   act elsewhere than that name refuses first (another GitHub remote, a `gh-resolved` naming another, an insteadOf
+   to another repository, `GH_REPO`/`GH_HOST` or a variable setter in the command). So pointing origin at an exempt
+   repository only lets the session mark ready a PR in that exempt repository, which the exemption allows anyway;
+   it cannot lift the gate for a PR elsewhere.
 4. **Findings reach the ledger by a submit action (Q1).** `trimtab review-round submit --skill S --file F` only
    validates and prints what it would record. guard-github, on PreToolUse, reads F under its existing file-reading
    rules, parses it with `reviewround.parse_findings`, and appends the pass's findings to the ledger
@@ -113,6 +118,8 @@ when the PR that carries B5 merges.
    the base's dependency, not a new one; `-I` keeps the user's site-packages and the working directory off the
    path, so the subprocess loads it from the interpreter's own site-packages. The interpreter is the one the hook
    runs under; nothing checks that it or its packages are root-owned. A YAML-free item derivation was rejected (options).
+   A reader that times out, exits non-zero (PyYAML missing included) or prints anything but a JSON object refuses
+   the ready mark as a fault in the gate: a missing verdict is never `done`, never exempt and never escaped.
 10. **The rest of ADR 0104's "Not yet".** The rules are read at the head as raw blobs, not from the work tree. A
     commit counts as the user's on a server fact: GitHub's activity shows the admin account pushed it, or GitHub
     verifies its signature with the admin as author. A push's commits are GitHub's compare of that push, newest

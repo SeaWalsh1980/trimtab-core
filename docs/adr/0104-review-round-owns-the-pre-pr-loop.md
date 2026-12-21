@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Designed with the operator in an interactive
-session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
+Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions.
+Designed with the operator in an interactive session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
 selection and for session binding. It rewrites no record. It is the "sibling design" ADR 0088 line 19 depends on,
 and the trimtab-core record for the command that instance ADR 0055 decisions 6 and 7 require.
 
