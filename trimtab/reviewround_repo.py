@@ -24,6 +24,10 @@ REWRITE = "\0rewrites"
 CONFIG_PATTERN = r"^(remote\..*\.(url|pushurl|gh-resolved)|url\..*\.(insteadof|pushinsteadof))$"
 
 
+# Any URL on github.com, whatever its scheme or port: one `github_repo` cannot read is refused, not ignored.
+_GITHUB_HOST = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?github\.com(?::[0-9]*)?(?:[:/]|$)", re.I)
+
+
 class RepoError(Exception):
     """The checkout's GitHub repository cannot be named without choosing between what the agent could set."""
 
@@ -77,6 +81,9 @@ def choose(remotes: dict[str, dict[str, list[str]]]) -> str | None:
                 raise RepoError(f"a url.*.insteadOf rewrites remote {remote!r} to another repository, so its URL "
                                 f"is not where it pushes (check `git config --show-origin --get-regexp "
                                 f"'^url\\.'`)")
+        unread = [u for u in urls if _GITHUB_HOST.match(u.strip()) and github_repo(u) is None]
+        if unread:
+            raise RepoError(f"remote {remote!r} points at github.com in a form this guard does not read")
         found = {github_repo(u) for u in urls}
         repos = {r for r in found if r}
         if repos:
