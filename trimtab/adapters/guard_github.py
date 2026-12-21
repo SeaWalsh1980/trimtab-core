@@ -392,7 +392,9 @@ def _after_options(words: list[Word], i: int) -> int:
     return i
 
 
-def check_pr_create(args: list[Word], ctx: Ctx) -> None:
+def check_pr_create(args: list[Word], ctx: Ctx, outer: list[Word] = ()) -> None:
+    """`outer`: the persistent options before the subcommand (`gh -R o/r pr create`), which the review gate
+    reads for the repository too."""
     opts, _ = parse_options(args, PR_CREATE_VALUED, PR_CREATE_BOOL, strict=ctx.strict)
     draft = web = False
     for o in opts:
@@ -406,23 +408,36 @@ def check_pr_create(args: list[Word], ctx: Ctx) -> None:
         raise Refused("a PR must be opened as a draft (`gh pr create --draft`)")
     _plan_draft(opts, ctx)
     if ctx.strict and ctx.pr_creates is not None:
-        ctx.pr_creates.append(_creation(opts, ctx))
+        ctx.pr_creates.append(_creation(opts, ctx, list(outer)))
 
 
 FILLS = {"-f", "--fill", "--fill-first", "--fill-verbose", "-e", "--editor", "-w", "--web", "-T", "--template"}
 
 
-def _creation(opts: list[Opt], ctx: Ctx):
+def _creation(opts: list[Opt], ctx: Ctx, outer: list[Word]):
     """The review gate's view of one `gh pr create` (ADR 0105 decisions 1 and 2): the repository, head and
     base it names, which the gate compares with its own, and its literal title and body, which the escape
-    reads. A repository, head or base the shell builds is refused; a title or body it builds is unread."""
+    reads. A repository, head or base the shell builds is refused; a title or body it builds is unread. The
+    repository is read from every place gh takes it: `-R` before or after the subcommand, in each spelling,
+    and GH_REPO or GH_HOST in the command, which is refused."""
     from trimtab.adapters.review_gate import Request
-    last: dict[str, Word | None] = {}
+    if GH_ENV_REPO.search(ctx.command):
+        raise Refused("the PR's repository is chosen by GH_REPO or GH_HOST in the command, which the review "
+                      "gate cannot judge")
+    repos = [outer[k + 1] for k in range(len(outer) - 1) if outer[k].text in GH_GLOBAL_VALUED]
+    repos += [Word(w.text.partition("=")[2] if w.text.startswith("--repo=") else w.text[2:], w.dynamic)
+              for w in outer if w.text.startswith("--repo=") or (w.text.startswith("-R") and len(w.text) > 2)]
+    repos += [o.value for o in opts if o.name in ("-R", "--repo") and o.value is not None]
+    if any(w.dynamic for w in repos):
+        raise Refused("the PR's --repo is a shell expansion, so the review gate cannot judge it")
+    if len({w.text.casefold() for w in repos}) > 1:
+        raise Refused("the PR names more than one repository")
+    last: dict[str, Word | None] = {"repo": repos[-1]} if repos else {}
     fill = False
     for o in opts:
         if o.name in FILLS and (o.value is None or _bool(o)):
             fill = True
-        for names, key in ((("-R", "--repo"), "repo"), (("-H", "--head"), "head"), (("-B", "--base"), "base"),
+        for names, key in ((("-H", "--head"), "head"), (("-B", "--base"), "base"),
                            (("-t", "--title"), "title"), (("-b", "--body"), "body"), (("-F", "--body-file"), "file")):
             if o.name in names:
                 last[key] = o.value
@@ -527,7 +542,7 @@ def check_gh(args: list[Word], ctx: Ctx) -> None:
     if group.text in ("pr", "issue"):
         check_plan_gh(group.text, sub.text, args[:i] + rest[:j], tail, ctx)
     if group.text == "pr" and sub.text in ("create", "new"):  # cobra registers `new` as create's alias
-        check_pr_create(tail, ctx)
+        check_pr_create(tail, ctx, args[:i] + rest[:j])
     elif group.text == "pr" and sub.text == "review":
         check_pr_review(tail, ctx)
     elif group.text == "repo" and sub.text == "sync":

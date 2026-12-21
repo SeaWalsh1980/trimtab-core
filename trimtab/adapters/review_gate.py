@@ -127,19 +127,24 @@ def judge(requests: Sequence[Request], where: Path, session_id: object, environ:
         found = instance.load(roots.instance_root(None, environ))
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
         return f"the instance cannot be read, so whether {repo} is exempt is unknown ({err})", ""
-    exempt = {r.casefold() for r in found.review_exempt}
-    if repo.casefold() in exempt:
-        return "", ""
+    # What the PR targets is checked before the exemption, so an exempt checkout cannot open a PR elsewhere.
+    host, chosen = environ.get("GH_HOST", ""), environ.get("GH_REPO", "")
+    if host and host.casefold() != "github.com":
+        return f"GH_HOST is {host!r}, so the PR may open somewhere the review gate does not judge", ""
+    if chosen and chosen.casefold() != repo.casefold():
+        return f"GH_REPO names {chosen}, not this checkout's origin, {repo}", ""
     for r in requests:
-        if r.kind == API:
-            return (f"a PR is opened in {repo} with `gh pr create --draft`, where the review gate judges it; a "
-                    "creation through `gh api` is refused"), ""
         if r.repo is not None and r.repo.casefold() != repo.casefold():
             return f"`--repo {r.repo}` is not this checkout's origin, {repo}", ""
         if r.head is not None:
             owner, _, name = r.head.rpartition(":")
             if name != branch or (owner and owner.casefold() != repo.split("/")[0].casefold()):
                 return f"`--head {r.head}` is not this checkout's branch, {branch}", ""
+    if repo.casefold() in {r.casefold() for r in found.review_exempt}:
+        return "", ""
+    if any(r.kind == API for r in requests):
+        return (f"a PR is opened in {repo} with `gh pr create --draft`, where the review gate judges it; a "
+                "creation through `gh api` is refused"), ""
     try:
         server = io.server(repo, branch)
     except GateError as err:

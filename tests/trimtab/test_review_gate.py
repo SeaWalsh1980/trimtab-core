@@ -199,6 +199,47 @@ class Exempt(Gate):
         self.assertEqual(code, BLOCK)
 
 
+class ExemptStillChecksTheTarget(Gate):
+    def setUp(self):
+        super().setUp()
+        self.write_instance(review_loop={"exempt": [REPO]})
+
+    def test_an_exempt_checkout_cannot_open_a_pr_in_another_repository(self):
+        code, _ = self.decide("gh pr create --draft -R other/proj --title t --body b", NoIO())
+
+        self.assertEqual(code, BLOCK)
+
+    def test_a_repo_given_before_the_subcommand_is_read(self):
+        code, _ = self.decide("gh pr -R other/proj create --draft --title t --body b", NoIO())
+
+        self.assertEqual(code, BLOCK)
+
+    def test_a_repo_given_before_the_group_is_read(self):
+        code, _ = self.decide("gh --repo=other/proj pr create --draft --title t --body b", NoIO())
+
+        self.assertEqual(code, BLOCK)
+
+    def test_gh_repo_in_the_command_refuses(self):
+        code, _ = self.decide("GH_REPO=other/proj gh pr create --draft --title t --body b", NoIO())
+
+        self.assertEqual(code, BLOCK)
+
+    def test_gh_repo_in_the_environment_naming_another_repository_refuses(self):
+        code, _ = self.decide("gh pr create --draft --title t --body b", NoIO(), GH_REPO="other/proj")
+
+        self.assertEqual(code, BLOCK)
+
+    def test_gh_host_in_the_environment_naming_another_host_refuses(self):
+        code, _ = self.decide("gh pr create --draft --title t --body b", NoIO(), GH_HOST="ghe.example.invalid")
+
+        self.assertEqual(code, BLOCK)
+
+    def test_its_own_repository_given_before_the_subcommand_opens(self):
+        code, _ = self.decide(f"gh pr -R {REPO} create --draft --title t --body b", NoIO())
+
+        self.assertEqual(code, ALLOW)
+
+
 class Api(Gate):
     def test_a_rest_creation_refuses_outside_an_exempt_repository(self):
         command = f"gh api -X POST repos/{REPO}/pulls -f head={BRANCH} -f base=main -f title=t -F draft=true"
