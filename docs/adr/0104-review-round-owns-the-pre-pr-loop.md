@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-12-20). Accepted when the PR that adds it merges. Designed with the operator in an interactive
+Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Designed with the operator in an interactive
 session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
 selection and for session binding. It rewrites no record. It is the "sibling design" ADR 0088 line 19 depends on,
 and the trimtab-core record for the command that instance ADR 0055 decisions 6 and 7 require.
@@ -208,3 +208,12 @@ and the trimtab-core record for the command that instance ADR 0055 decisions 6 a
   thousands of commits and calls on one branch.
 - A stuck finding whose fix moved its line and changed its text is not caught; it costs a round, within the ten.
 - Security withholding reads the agent-written skill name and category (0055's accepted residual).
+
+## Amendment 1: PR B's decisions are in ADR 0105
+
+The operator decided the open questions this record left to PR B on 2026-12-20: the interactive escape is the
+launch override `HOOK_ALLOW_UNREVIEWED_PR=1`, and exemptions live in the instance's `instance.json`, with
+trimtab-core the only one. ADR 0105 records those, the answers to the questions planning PR B raised (the findings
+submit action, the agent's commit identity, the repository the gate uses, the marker, issue runs, the secret scan),
+the options rejected, and how PR B closes this record's "Not yet" list. Nothing above is rewritten; where 0105
+decides something this record left open, 0105 governs.
