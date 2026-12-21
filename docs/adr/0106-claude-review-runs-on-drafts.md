@@ -32,11 +32,12 @@ The constraints:
 
 - `claude-code-review.yml` runs on `opened`, `reopened`, `synchronize` and `converted_to_draft`. It no longer
   runs on `ready_for_review`.
-- The job runs when the PR is a draft (any of those events), or when the event is not a push (a PR opened or
-  reopened ready, such as a dependency bump). It skips only a push to a ready PR.
-- The job is named `claude-review` exactly when it runs. A skip is named `claude-review (ready, push not
-  reviewed)`, so the required check stays Expected on that head. To have it reviewed, mark the PR a draft and
-  then ready again: the return to draft reviews the head.
+- The job reviews a PR opened or reopened, draft or ready (a dependency bump opens ready), and a push to a
+  draft. It skips a push to a ready PR and a return to draft; the return to draft starts a run only so that the
+  concurrency group cancels a review in progress, as in ADR 0053.
+- The job is named `claude-review` exactly when it reviews. A skip is named `claude-review (not reviewed on
+  this event)`, so the required check stays Expected on that head. To have a ready PR's new head reviewed,
+  close and reopen the PR (Amendment 1).
 - The concurrency group and `cancel-in-progress: true` stay. A newer push cancels the older head's review.
 - `ci.yml` does not change: `lint-test` still runs only once a PR is ready (ADR 0053).
 
@@ -49,14 +50,18 @@ The constraints:
 | Review only when the draft opens; re-run by hand | The final head lacks its required check until someone remembers to re-run; easy to forget, and merge stays blocked |
 | Keep ADR 0053 (no review until ready) | The operator wants feedback on drafts |
 | Review on `ready_for_review` too, as a safety net | Its run cancels the final draft review in progress; when that review had finished, it reviews the same head again |
+| Re-review on a return to draft (the first version of this record) | The review action refuses that event: `track_progress for pull_request events is only supported for actions: opened, synchronize, ready_for_review, reopened, labeled` (trial below) |
+| Re-review on a label | Quick and keeps the PR ready, but a second route alongside close and reopen; the operator chose close and reopen |
+| Re-review by draft, push, ready | Needs a new commit, possibly empty, for every re-review |
 
 ## Consequences
 
 - One agent review per push to a draft, less those a newer push cancels. That is the cost the old header comment
   excluded `synchronize` to avoid; the operator accepted it.
-- A push to a ready PR leaves `claude-review` Expected until the PR goes back to draft and ready again. This was
-  already the re-review route (the instance's CLAUDE.md: `gh pr ready <n> --undo`, then `gh pr ready <n>`); now
-  the return to draft is what reviews.
+- A push to a ready PR leaves `claude-review` Expected until the PR is closed and reopened. The instance's
+  CLAUDE.md names `gh pr ready <n> --undo`, then `gh pr ready <n>` as the re-review route; for trimtab-core that
+  no longer reviews, and the instance's text needs to say close and reopen.
+- A close and reopen also restarts `lint-test` and `plan-scope` on the head.
 - Marking ready runs CI only; the head keeps the check from its last draft review.
 - The instance's CLAUDE.md says "In trimtab-core a draft runs no `lint-test` or `claude-review`". After this
   change that holds for `lint-test` only. That text is the instance's and is not edited here; the change is
@@ -81,5 +86,16 @@ On trimtab-core#253, 2026-12-21, read through the API. That PR runs its own copy
 |---|---|---|
 | `f1cb976` | draft opened | check `claude-review` `success`, and a review posted on the PR; `lint-test` skipped under its draft name (ADR 0053, unchanged) |
 
+| `5663169` | push to the draft | check `claude-review` `success` |
+| `c7d9997` (main merged in) | push while ready, then back to draft within seconds, then ready | one Claude Code Review run, `skipped`; GitHub started no run for that return to draft, so the head had no `claude-review` |
+| `c7d9997` | back to draft, alone | a run started and the job failed: the review action refuses `converted_to_draft` under `track_progress` |
+
 ADR 0053's trial saw the action skip itself on a PR that edited its own workflow. Here it ran and posted a
-review, so that note no longer holds. The push that added this section is the trial of a push to a draft.
+review, so that note no longer holds.
+
+## Amendment 1 (2026-12-21)
+
+The first version re-reviewed a ready PR on its return to draft. The trial showed the review action refuses that
+event, and that GitHub may start no run at all for a return to draft seconds after a push. The operator chose
+close and reopen as the re-review route instead. A return to draft is cancel-only again, as under ADR 0053. The
+decision above is written as amended; the rows of the options table that the trial ruled out say so.

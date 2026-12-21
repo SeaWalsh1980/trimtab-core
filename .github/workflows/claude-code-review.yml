@@ -1,12 +1,13 @@
 name: Claude Code Review
 
-# Review while the PR is a draft: on open, on every push to the draft and on a
-# return to draft (ADR 0106, superseding ADR 0053 for this workflow). Marking
-# ready is not a trigger: CI (`lint-test`) runs then, and the head already
-# carries the last draft review. A push to a ready PR is not reviewed: the
-# required check stays Expected on the new head, and the way to a review is to
-# mark the PR a draft and then ready again. A review per push to a draft costs
-# Actions minutes; the operator accepted that cost (ADR 0106).
+# Review on open or reopen, and on every push to a draft (ADR 0106, superseding
+# ADR 0053 for this workflow). Marking ready is not a trigger: CI (`lint-test`)
+# runs then, and the head already carries the last draft review. A push to a
+# ready PR is not reviewed: the required check stays Expected on the new head,
+# and the way to a review is to close and reopen the PR. A return to draft only
+# cancels a review in progress: the review action refuses that event
+# (`track_progress`). A review per push to a draft costs Actions minutes; the
+# operator accepted that cost (ADR 0106).
 #
 # The trigger is `pull_request` and never `pull_request_target`. A fork's pull
 # request therefore never sees the review secret; it gets no automated review
@@ -16,6 +17,8 @@ on:
     # `ready_for_review` is deliberately absent: a run in the concurrency group
     # below would cancel the review of the final draft head still in progress,
     # leaving that head's required check cancelled (ADR 0106).
+    # `converted_to_draft` starts a run only so that the group cancels a review
+    # in progress; the job's condition then skips it (ADR 0053).
     types: [opened, reopened, synchronize, converted_to_draft]
     branches: [main]
 
@@ -36,13 +39,13 @@ concurrency:
 
 jobs:
   claude-review:
-    # Review a draft on any of the triggers, and a PR opened or reopened ready
-    # (a dependency bump opens ready). Skip only a push to a ready PR. A skipped
-    # check named `claude-review` would pass the ruleset, so the skip takes
-    # another name and the required check stays Expected on that head (ADR 0053's
-    # technique, kept by ADR 0106).
-    name: ${{ (github.event.pull_request.draft || github.event.action != 'synchronize') && 'claude-review' || 'claude-review (ready, push not reviewed)' }}
-    if: github.event.pull_request.draft || github.event.action != 'synchronize'
+    # Review a PR opened or reopened, draft or ready (a dependency bump opens
+    # ready), and a push to a draft. Skip a push to a ready PR and a return to
+    # draft. A skipped check named `claude-review` would pass the ruleset, so the
+    # skip takes another name and the required check stays Expected on that head
+    # (ADR 0053's technique, kept by ADR 0106).
+    name: ${{ (github.event.action == 'opened' || github.event.action == 'reopened' || (github.event.action == 'synchronize' && github.event.pull_request.draft)) && 'claude-review' || 'claude-review (not reviewed on this event)' }}
+    if: github.event.action == 'opened' || github.event.action == 'reopened' || (github.event.action == 'synchronize' && github.event.pull_request.draft)
     runs-on: ubuntu-latest
     # Runaway cap. An unbounded agent job inherits GitHub's 6-hour default, so
     # one hung review can burn a large slice of the monthly allowance. Well

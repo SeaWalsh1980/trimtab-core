@@ -102,7 +102,7 @@ REVIEW_RUNS = {
     ("opened", True): True,
     ("reopened", True): True,
     ("synchronize", True): True,
-    ("converted_to_draft", True): True,
+    ("converted_to_draft", True): False,  # the review action refuses this event; it only cancels
     ("opened", False): True,
     ("reopened", False): True,
     ("synchronize", False): False,
@@ -174,7 +174,7 @@ class ClaudeReviewWorkflowTest(unittest.TestCase):
         self.workflow = load(REVIEW_WORKFLOW)
         self.job = self.workflow["jobs"][REVIEW_JOB]
 
-    def test_a_draft_is_reviewed_on_open_on_each_push_and_on_return_to_draft(self):
+    def test_open_reopen_each_push_and_a_return_to_draft_start_a_run(self):
         self.assertEqual(set(self.workflow[True]["pull_request"]["types"]),
                          {"opened", "reopened", "synchronize", "converted_to_draft"})
 
@@ -185,7 +185,7 @@ class ClaudeReviewWorkflowTest(unittest.TestCase):
         self.assertIn("github.event.pull_request.number", self.workflow["concurrency"]["group"])
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], True)
 
-    def test_the_review_runs_on_a_draft_and_on_a_pr_opened_ready_but_not_on_a_push_to_a_ready_pr(self):
+    def test_the_review_runs_on_open_reopen_and_a_push_to_a_draft_only(self):
         for (action, draft), runs in REVIEW_RUNS.items():
             with self.subTest(action=action, draft=draft):
                 self.assertIs(bool(evaluate(self.job["if"], action, draft)), runs)
