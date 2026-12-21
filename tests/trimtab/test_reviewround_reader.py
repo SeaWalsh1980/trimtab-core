@@ -140,7 +140,7 @@ class Authors(Command):
         with self.answers(self.signed(head)):
             v = self.verdict()
 
-        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the scan is read in B3b
+        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the test instance names no scan job
 
     def test_a_signature_by_another_account_does_not_make_it_the_users(self):
         self.bind()
@@ -212,7 +212,104 @@ class Authors(Command):
         with mock.patch("trimtab.reviewround_reader._gh", side_effect=AssertionError("no read expected")):
             v = self.verdict()
 
-        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the scan is read in B3b
+        self.assertEqual(v["code"], "secret_scan")  # authorship passed; the test instance names no scan job
+
+
+SCAN = ".github/workflows/scan.yml"
+
+
+class FakeScan:
+    """GitHub's record of the scan job on a head (a true external system, TST-2)."""
+
+    def __init__(self, state):
+        self.state, self.asked = state, []
+
+    def secret_scan(self, head, branch):
+        self.asked.append((head, branch))
+        return self.state
+
+
+class Scan(Command):
+    """`done` needs the instance's secret-scan job passed on the exact head, run by the default branch's
+    workflow (ADR 0105 decision 7)."""
+
+    def setUp(self):
+        super().setUp()
+        inst = Path(os.environ["TRIMTAB_INSTANCE"])
+        data = json.loads((inst / "instance.json").read_text())
+        (inst / "instance.json").write_text(json.dumps({**data, "secret_scan": {"workflow": SCAN, "job": "scan"}}))
+        self.blob = self.on_main(SCAN, "on: push\n")
+        self.bind()
+
+    def on_main(self, name, text):
+        """Commit `name` on main and rebase the branch onto it, so the change does not touch it."""
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, name, text)
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        return git(self.repo, "rev-parse", f"HEAD:{name}")
+
+    def verdict_with(self, state, default_blob=None):
+        if not self.ledger.rounds():
+            self.full_round(self.head)
+        answer = mock.Mock(returncode=0, stdout=json.dumps({"sha": default_blob or self.blob}))
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=answer), \
+                mock.patch("trimtab.reviewround_reader._scan_reader", return_value=FakeScan(state)):
+            return self.verdict()
+
+    def test_a_scan_passed_on_the_head_is_done(self):
+        self.assertEqual(self.verdict_with("pass")["verdict"], "done")
+
+    def test_a_failed_scan_stops(self):
+        v = self.verdict_with("fail")
+
+        self.assertEqual((v["code"], "scan job on the head is fail" in v["reason"]), ("secret_scan", True))
+
+    def test_a_scan_still_running_is_not_done(self):
+        self.assertEqual(self.verdict_with("pending")["code"], "secret_scan")
+
+    def test_a_scan_workflow_the_change_edited_stops(self):
+        v = self.verdict_with("pass", default_blob="f" * 40)
+
+        self.assertEqual((v["code"], "not the default branch's" in v["reason"]), ("secret_scan", True))
+
+    def test_a_failed_read_of_the_default_workflow_decides_nothing(self):
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=1, stdout="")):
+            code, out, _ = self.run_cli("verdict")
+
+        self.assertEqual((code, out), (2, ""))
+
+    def test_a_change_to_a_scanner_exemption_list_stops(self):
+        head = commit(self.repo, ".gitleaks.toml", "[allowlist]\n")
+        self.head = head
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split(), head=head)
+
+        v = self.verdict_with("pass")
+
+        self.assertEqual((v["code"], ".gitleaks.toml" in v["reason"]), ("secret_scan", True))
+
+    def test_a_change_to_a_local_action_the_scan_may_use_stops(self):
+        action = ".github/actions/scan/action.yml"
+        self.head = commit(self.repo, action, "runs: {using: composite, steps: []}\n")
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split(), head=self.head)
+
+        v = self.verdict_with("pass")
+
+        self.assertEqual((v["code"], action in v["reason"]), ("secret_scan", True))
+
+    def test_a_verdict_short_of_done_reads_no_scan(self):
+        self.full_round(self.head)
+        later = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        self.ledger.call(SESSION, later)
+        self.ledger.commit(later, SESSION)
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=AssertionError("no read expected")):
+            v = self.verdict()
+
+        self.assertEqual(v["verdict"], "review")
 
 
 class Submit(Command):
@@ -269,6 +366,38 @@ class Submit(Command):
         code, _, err = self.run_cli("submit", "--file", str(path))
 
         self.assertEqual((code, "--skill and --file" in err), (2, True))
+
+
+class StatusLayers(Command):
+    """`status` reads every settings layer and the hook files the user settings point at (ADR 0105 decision 10)."""
+
+    def problems(self):
+        _, out, _ = self.run_cli("status")
+        return json.loads(out)["problems"]
+
+    def test_a_project_layer_that_disables_all_hooks_is_a_problem(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+
+        self.assertTrue(any("settings.local.json disables all hooks" in p for p in self.problems()))
+
+    def test_a_layer_that_cannot_be_read_is_a_problem(self):
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.json").write_text("{not json")
+
+        self.assertTrue(any("settings.json cannot be read" in p for p in self.problems()))
+
+    def test_a_registered_hook_file_that_is_not_executable_is_a_problem(self):
+        hook = self.cfg / "guard-github.sh"
+        hook.write_text("#!/bin/sh\n")
+        hook.chmod(0o644)
+        (self.cfg / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": f'"{hook}"'}]}]}}))
+
+        self.assertTrue(any(f"{hook} is not executable" in p for p in self.problems()))
+
+    def test_a_command_run_from_outside_the_pinned_base_is_a_problem(self):
+        self.assertTrue(any("not the pinned base" in p for p in self.problems()))
 
 
 class Status(Command):
@@ -344,7 +473,7 @@ class Verdicts(Command):
         self.assertEqual(v["verdict"], "stop")
         self.assertIn(self.head[:12], v["reason"])
 
-    def test_a_clean_round_is_not_done_until_a_secret_scan_is_read(self):
+    def test_a_clean_round_is_not_done_while_the_instance_names_no_scan_job(self):
         self.bind()
         self.full_round(self.head)
 

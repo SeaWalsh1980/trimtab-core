@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -45,7 +46,11 @@ RECORDERS_BUILT = False
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
 # one, the scan is never shown to pass, so no head is `done`.
-NO_SCAN = "no local secret scan result is read yet (RVL-1 names no scanner; ADR 0104 PR B)"
+MANAGED_SETTINGS = Path("/etc/claude-code/managed-settings.json")
+# What a scan job reads from the repository besides its workflow: local actions, other workflows it calls, and
+# the scanners' exemption lists (SEC-7). A change touching any of them is not judged by its own scan.
+SCAN_INPUT_DIRS = (".github/",)
+SCAN_INPUT_FILES = frozenset({".gitleaks.toml", ".trivyignore", ".bandit-allowlist.yml"})
 
 
 class ReadError(Exception):
@@ -86,6 +91,11 @@ class Facts:
 
     def merge_base(self, head: str) -> str:
         return self._git("merge-base", "--end-of-options", self.sha(self.base), head).strip()
+
+    def blob_at(self, commit: str, path: str) -> str:
+        """The blob id of the regular file at `path` in `commit`, or "" when there is none."""
+        entry = self._tree(commit, [path]).get(path)
+        return entry[2] if entry and entry[1] == "blob" and entry[0] in ("100644", "100755") else ""
 
     def authors(self, commits: frozenset[str]) -> dict[str, tuple[str, str]]:
         """Each commit's author (name, email), as the commit object records it, mailmap not applied."""
@@ -344,7 +354,8 @@ def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Ro
 ZERO_SHA = "0" * 40
 SHA = re.compile(r"[0-9a-f]{40}")
 SIGNED_BATCH = 100  # commits asked about in one GraphQL query
-MAX_PUSH_COMPARES = 10  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count none
+MAX_PUSH_COMPARES = 3  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count
+# none. Measured: about 0.4 s each, so 3 keeps the verdict near 3.5 s at worst (ADR 0105 decision 8).
 PUSH_TYPES = frozenset({"push", "force_push", "branch_creation"})
 
 
@@ -472,6 +483,44 @@ def _instance(environ) -> instance.InstanceFile:
         raise ReadError(f"the instance: {err}") from err
 
 
+def _scan(facts: Facts, base: str, head: str, found: instance.InstanceFile) -> str:
+    """Why the secret scan does not show `head` clean, or "" (ADR 0105 decision 7). The instance's
+    `secret_scan` job must have passed on the exact head, and the workflow that runs it must be the default
+    branch's byte for byte (the same blob), so a change cannot weaken the scan that judges it. A change that
+    touches anything else the scan reads (SCAN_INPUT_DIRS, SCAN_INPUT_FILES) is not shown clean by it either."""
+    scan = found.secret_scan
+    if scan is None:
+        return "the instance names no secret_scan job"
+    touched = sorted(c.path for c in facts.changes(base, head)
+                     if c.path.startswith(SCAN_INPUT_DIRS) or c.path.rpartition("/")[2] in SCAN_INPUT_FILES)
+    if touched:
+        return f"the change edits {touched[0]}, which the scan reads, so its own scan cannot show it clean"
+    entry = facts.blob_at(head, scan.workflow)
+    default = _gh_json([f"repos/{facts.repo}/contents/{urllib.parse.quote(scan.workflow)}"],
+                       "the default branch's secret-scan workflow")
+    if not isinstance(default, dict) or not isinstance(default.get("sha"), str):
+        raise ReadError("the default branch's secret-scan workflow: GitHub's answer has no blob")
+    if entry != default["sha"]:
+        return f"{scan.workflow} at the head is not the default branch's"
+    try:
+        state = _scan_reader(facts, found).secret_scan(head, facts.branch)
+    except FactsError as err:
+        raise ReadError(f"the secret scan: {err}") from err
+    return "" if state == "pass" else f"the {scan.job} job on the head is {state}"
+
+
+def _scan_reader(facts: Facts, found: instance.InstanceFile):
+    """The plan gate's reader of a job's runs on a head (planfacts), over the trusted gh."""
+    from trimtab.capture.ghapi import GhApi
+    from trimtab.enforcement import tools
+    from trimtab.planfacts import GitHubFacts
+    try:
+        api = GhApi(tools.gh_runner(tools.GhAuth(facts.environ)))
+    except (ToolError, OSError) as err:
+        raise ReadError(f"gh cannot start ({type(err).__name__})") from err
+    return GitHubFacts(facts.repo, api, Git(environ=facts.environ), facts.root, found)
+
+
 def _limits(found: instance.InstanceFile) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
     markers and no threshold."""
@@ -528,10 +577,56 @@ def status(facts: Facts, config: Path, environ) -> dict:
         ledger_error = str(err)
     settings = config / "settings.json"
     data, unreadable = _settings(settings)
+    layers = [(str(p), *_settings(p)) if p.exists() else (str(p), None, "")
+              for p in (facts.root / ".claude" / "settings.json", facts.root / ".claude" / "settings.local.json",
+                        MANAGED_SETTINGS)]
     problems = reviewround.enforcement_problems(
         recorders_built=RECORDERS_BUILT, ledger_error=ledger_error, settings=data, settings_error=unreadable,
-        settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)])
+        settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)], layers=layers,
+        hook_files=_hook_files(data, environ), base=_base(environ))
     return {"enforced": not problems, "problems": problems}
+
+
+def _hook_files(settings: dict | None, environ) -> dict[str, str]:
+    """Each hook file the loop needs, as the user settings register it, and why it cannot run, or ""."""
+    out: dict[str, str] = {}
+    for file, event, matcher in reviewround.NEEDED_HOOKS:
+        for command in reviewround.registered_commands(settings, file, event, matcher):
+            path = _command_path(command, environ)
+            if path is None:
+                why = "its path is not a fixed file"
+            elif not path.is_file():
+                why = f"{path} is not a file"
+            elif not os.access(path, os.X_OK):
+                why = f"{path} is not executable"
+            else:
+                why = ""
+            out[file] = out.get(file) or why
+    return out
+
+
+def _command_path(command: str, environ) -> Path | None:
+    """The script a hook command runs: its first word, with `$HOME` (as `bootstrap.sh` writes it) expanded and
+    nothing else, so a path that needs the shell to say where it points is not trusted."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    first = words[0] if words else ""
+    for form in ("$HOME/", "${HOME}/"):
+        if first.startswith(form) and environ.get("HOME"):
+            first = environ["HOME"].rstrip("/") + "/" + first[len(form):]
+    return Path(first) if first.startswith("/") and "$" not in first and "`" not in first else None
+
+
+def _base(environ) -> tuple[str, str] | None:
+    """(the snapshot this command runs from, the pinned base commit), or None when no instance is named (that
+    is reported where the instance is read). Bootstrap installs each base at `<store>/<sha>`."""
+    try:
+        found = instance.load(roots.instance_root(None, environ))
+    except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid):
+        return None
+    return roots.code_root().name, found.base_sha
 
 
 def _emit(action: str, body: dict) -> None:
@@ -617,7 +712,10 @@ def main(argv: list[str], environ=os.environ) -> int:
         if args.action == "check-fixes":
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
-        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds, found), breaches, scan=NO_SCAN)
+        who = _authorship(facts, base, head, rounds, found)
+        v = reviewround.decide(head, rounds, who, breaches, scan="")
+        if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
+            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found))
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
             return 0
