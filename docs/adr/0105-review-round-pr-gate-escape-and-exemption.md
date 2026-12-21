@@ -76,6 +76,8 @@ when the PR that carries B5 merges.
    hook reads the file before anything else in the command could rewrite it, and it takes no `--head` or
    `--branch`: it is recorded at the checkout's HEAD. A Skill call records a `pass`
    under its full name when it completes on the head of the open round; `review-triage` opens the round.
+   A submission under a name no required pass matches still has its findings counted, so it can only add work;
+   it never satisfies a required pass, which needs both a `pass` event and a submission under that pass's name.
 5. **The agent's commit identity (Q2).** A new optional `accounts.agent_git: {"name", "email"}` in `instance.json`.
    A session commit whose author name or email differs is a stop (`author_mismatch`). This also catches what
    the commit recorder cannot tell apart: a commit someone else made after the call began, brought in by a pull
