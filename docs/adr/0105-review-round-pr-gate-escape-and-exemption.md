@@ -46,7 +46,10 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
    validates and prints what it would record. guard-github, on PreToolUse, reads F under its existing file-reading
    rules, parses it with `reviewround.parse_findings`, and appends the pass's findings to the ledger
    (`Ledger.findings`, exclusive create). The command stays read-only; the hook writes. `submit` is a fifth action,
-   additive within the command's v1 output (ADR 0104 decision 10).
+   additive within the command's v1 output (ADR 0104 decision 10): it re-reads the file at the head and reports
+   `recorded`, exiting 0 when the hook recorded this submission, 1 when it is valid but not recorded (no live
+   recorder, or another submission for the pass stands), 2 when it is invalid. A Skill call records a `pass`
+   under its full name when it completes on the head of the open round; `review-triage` opens the round.
 5. **The agent's commit identity (Q2).** A new optional `accounts.agent_git: {"name", "email"}` in `instance.json`.
    A session commit whose author name or email differs is a stop (`author_mismatch`). This also catches what
    the commit recorder cannot tell apart: a commit someone else made after the call began, brought in by a pull

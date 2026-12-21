@@ -7,10 +7,13 @@ import unittest
 from pathlib import Path
 
 from hook_fixture import without_hook_overrides
+from trimtab import reviewround
+from trimtab.adapters import review_round_record as rrr
 from trimtab.reviewround_ledger import Ledger, session_hash
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD_GITHUB = ROOT / "hooks" / "guard-github.sh"
+GUARD_PATHS = ROOT / "hooks" / "guard-paths.sh"
 SESSION = "session-under-test"
 REPO, BRANCH = "owner/proj", "feat/x"
 FIXED_TIME = "2026-12-20T10:00:00+00:00"
@@ -21,8 +24,15 @@ def git(root, *args):
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
-class CallRecorder(unittest.TestCase):
-    """guard-github records each `trimtab review-round` call with the session and the head."""
+def block(*rows):
+    return "\n".join((reviewround.OPEN, *reviewround.HEADER, *rows, reviewround.CLOSE)) + "\n"
+
+
+ROW = "| high | a.py | 1 | naming | ENG-1 | The name says little. | Name it for what it holds. |"
+
+
+class Checkout(unittest.TestCase):
+    """A checkout with one GitHub origin on a feature branch, and a private config directory."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -42,6 +52,10 @@ class CallRecorder(unittest.TestCase):
         self.env = without_hook_overrides()
         self.env["CLAUDE_CONFIG_DIR"] = str(self.config)
         self.ledger = Ledger(self.config, REPO, BRANCH, clock=lambda: FIXED_TIME)
+
+
+class CallRecorder(Checkout):
+    """guard-github records each `trimtab review-round` call with the session and the head."""
 
     def hook(self, command, cwd=None, session=SESSION):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
@@ -104,6 +118,142 @@ class CallRecorder(unittest.TestCase):
         done = self.hook("trimtab review-round verdict")
 
         self.assertEqual((done.returncode, "could not be recorded" in done.stderr), (2, True))
+
+    def submit(self, body, skill="code-review", name="findings.md"):
+        (self.repo / name).write_text(body)
+        return self.hook(f"trimtab review-round submit --skill {skill} --file {name}")
+
+    def submitted(self):
+        rounds = self.ledger.rounds()
+        return {e["skill"]: e["items"] for e in rounds[-1] if e["type"] == "findings"} if rounds else {}
+
+    def test_a_submission_records_the_passs_findings_keyed_at_the_head(self):
+        self.ledger.triage(self.head)
+
+        done = self.submit(block(ROW))
+
+        items = self.submitted()["code-review"]
+        self.assertEqual((done.returncode, [(i["path"], i["line"], i["severity"]) for i in items]),
+                         (0, [("a.py", 1, "high")]))
+
+    def test_an_empty_submission_records_a_pass_that_found_nothing(self):
+        self.ledger.triage(self.head)
+
+        done = self.submit(block())
+
+        self.assertEqual((done.returncode, self.submitted()), (0, {"code-review": []}))
+
+    def test_the_same_submission_twice_is_recorded_once(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+
+        again = self.submit(block(ROW))
+
+        self.assertEqual((again.returncode, len(self.submitted()["code-review"])), (0, 1))
+
+    def test_a_different_second_submission_for_the_pass_is_refused(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+
+        other = self.submit(block())
+
+        self.assertEqual((other.returncode, "already submitted" in other.stderr), (2, True))
+
+    def test_a_submission_with_no_round_open_is_refused(self):
+        done = self.submit(block(ROW))
+
+        self.assertEqual((done.returncode, "no round is open" in done.stderr), (2, True))
+
+    def test_a_finding_on_a_line_the_head_does_not_have_is_refused(self):
+        self.ledger.triage(self.head)
+
+        done = self.submit(block(ROW.replace("| 1 |", "| 9 |")))
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+    def test_a_submission_that_is_not_one_block_is_refused(self):
+        self.ledger.triage(self.head)
+
+        done = self.submit("no block here\n")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+    def test_a_submission_naming_its_pass_by_an_expansion_is_refused(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook("trimtab review-round submit --skill $PASS --file findings.md")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+    def test_a_submission_without_a_file_is_refused(self):
+        self.ledger.triage(self.head)
+
+        done = self.hook("trimtab review-round submit --skill code-review")
+
+        self.assertEqual((done.returncode, "needs --skill and --file" in done.stderr), (2, True))
+
+
+class SkillRecorder(Checkout):
+    """guard-paths on the Skill tool: review-triage opens a round, and a skill completing on its head is a
+    pass (ADR 0105 B2)."""
+
+    def hook(self, skill, event, response=None):
+        payload = {"hook_event_name": event, "tool_name": "Skill", "tool_input": {"skill": skill},
+                   "cwd": str(self.repo), "session_id": SESSION, "tool_use_id": "toolu_0001"}
+        if response is not None:
+            payload["tool_response"] = response
+        return subprocess.run([str(GUARD_PATHS)], input=json.dumps(payload), capture_output=True, text=True,
+                              env=self.env, timeout=60)
+
+    def rounds(self):
+        return [[(e["type"], e.get("skill")) for e in r] for r in self.ledger.rounds()]
+
+    def test_review_triage_opens_a_round_on_the_head(self):
+        done = self.hook("review-triage", "PreToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()), (0, [[("triage", None)]]))
+
+    def test_a_skill_completing_on_an_open_rounds_head_is_a_pass_under_its_full_name(self):
+        self.hook("review-triage", "PreToolUse")
+
+        done = self.hook("code-review:code-review high", "PostToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()[0][1:]), (0, [("pass", "code-review:code-review")]))
+
+    def test_a_skill_with_no_round_open_records_nothing(self):
+        done = self.hook("code-review", "PostToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()), (0, []))
+
+    def test_a_skill_that_failed_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+
+        self.hook("code-review", "PostToolUse", response={"is_error": True})
+
+        self.assertEqual(self.rounds(), [[("triage", None)]])
+
+    def test_a_new_head_opens_the_next_round(self):
+        self.hook("review-triage", "PreToolUse")
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        self.hook("review-triage", "PreToolUse")
+
+        self.assertEqual(len(self.rounds()), 2)
+
+    def test_a_plan_branch_records_nothing_here(self):
+        git(self.repo, "switch", "-qc", "plan/0001-x/item-01-part1")
+
+        self.assertIsNone(rrr.checkout(self.repo))
+
+    def test_an_eleventh_round_is_refused(self):
+        for n in range(10):
+            self.ledger.triage(f"{n + 1:040x}")
+
+        done = self.hook("review-triage", "PreToolUse")
+
+        self.assertEqual((done.returncode, "eleventh" in done.stderr), (2, True))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,9 @@ manifests and the ledger's session events (as `SessionEvent`) in.
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import os
 import re
 import shlex
@@ -207,6 +209,18 @@ def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | 
         if seen.severity != severity:
             raise FactsError(f"the {category} finding at {path}:{line} is listed at two severities")
     return list(out.values())
+
+
+def ledger_items(found: Sequence[Finding]) -> list[dict]:
+    """A pass's findings as the ledger holds them (the skill is the file's, not each item's)."""
+    return [{"severity": f.severity, "path": f.path, "line": f.line, "category": f.category, "rule": f.rule,
+             "key": f.key, "text": f.text, "fix": f.fix} for f in found]
+
+
+def submission_digest(items: Sequence[Mapping]) -> str:
+    """What makes two submissions of one pass the same: the findings, not the file's bytes."""
+    canonical = json.dumps(list(items), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # ---- the round policy ----------------------------------------------------------------------------------------

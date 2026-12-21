@@ -17,7 +17,7 @@ from trimtab import config as project_config
 
 from test_enforcement_tools import git
 from test_scrub import isolate_git
-from trimtab import cli
+from trimtab import cli, reviewround
 from trimtab.reviewround_ledger import Ledger
 
 REPO, BRANCH = "owner/proj", "feat/x"
@@ -86,6 +86,62 @@ class Command(unittest.TestCase):
         for skill in passes:
             self.ledger.review_pass(head, skill)
             self.ledger.findings(head, skill, f"{FLOOR.index(skill) + 1:064x}", (findings or {}).get(skill, []))
+
+
+class Submit(Command):
+    """`submit` checks a pass's findings file and says whether the hook recorded it (ADR 0105 decision 4)."""
+
+    ROW = "| high | app/x.py | 2 | naming | ENG-1 | Return says nothing. | Name it. |"
+
+    def body(self, *rows):
+        return "\n".join((reviewround.OPEN, *reviewround.HEADER, *rows, reviewround.CLOSE)) + "\n"
+
+    def submit(self, body, skill="code-review"):
+        path = self.cfg.parent / "findings.md"
+        path.write_text(body)
+        return self.run_cli("submit", "--skill", skill, "--file", str(path))
+
+    def record(self, body, skill="code-review"):
+        """What guard-github records before the command runs."""
+        found = reviewround.parse_findings(skill, body, lambda p, n: (self.repo / p).read_text().split("\n")[n - 1])
+        items = reviewround.ledger_items(found)
+        self.ledger.findings(self.head, skill, reviewround.submission_digest(items), items)
+
+    def test_a_recorded_submission_reports_it_recorded(self):
+        self.ledger.triage(self.head)
+        self.record(self.body(self.ROW))
+
+        code, out, err = self.submit(self.body(self.ROW))
+
+        self.assertEqual((code, json.loads(out)["recorded"], json.loads(out)["findings"]), (0, True, 1), err)
+
+    def test_a_valid_submission_the_hook_did_not_record_exits_1(self):
+        self.ledger.triage(self.head)
+
+        code, out, _ = self.submit(self.body(self.ROW))
+
+        self.assertEqual((code, json.loads(out)["recorded"]), (1, False))
+
+    def test_a_submission_other_than_the_recorded_one_reports_it_not_recorded(self):
+        self.ledger.triage(self.head)
+        self.record(self.body())
+
+        code, out, _ = self.submit(self.body(self.ROW))
+
+        self.assertEqual((code, json.loads(out)["recorded"]), (1, False))
+
+    def test_a_finding_on_a_line_the_head_does_not_have_decides_nothing(self):
+        code, out, err = self.submit(self.body(self.ROW.replace("| 2 |", "| 40 |")))
+
+        self.assertEqual((code, out, "not at the reviewed head" in err), (2, "", True))
+
+    def test_a_submission_without_a_skill_decides_nothing(self):
+        path = self.cfg.parent / "findings.md"
+        path.write_text(self.body())
+
+        code, _, err = self.run_cli("submit", "--file", str(path))
+
+        self.assertEqual((code, "--skill and --file" in err), (2, True))
 
 
 class Status(Command):

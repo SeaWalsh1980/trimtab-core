@@ -201,6 +201,24 @@ class Facts:
                 return True
         return False
 
+    def line_reader(self, commit: str):
+        """A `read_line(path, n)` over the files at `commit`, each file read once, as raw blobs."""
+        texts: dict[str, list[str] | None] = {}
+
+        def read_line(path: str, line: int) -> str | None:
+            if path not in texts:
+                tree = self._tree(commit, [path])
+                entry = tree.get(path)
+                if entry is None or entry[1] != "blob" or entry[0] not in ("100644", "100755"):
+                    texts[path] = None
+                else:
+                    body = self._blobs({path: entry[2]})[path]
+                    texts[path] = body.decode("utf-8", errors="replace").split("\n")
+            lines = texts[path]
+            return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
+
+        return read_line
+
     def is_instance(self) -> bool:
         """Whether this checkout is the instance repository itself. It only adds protected paths; an unset or
         unreadable instance is a failed read here, as for the fix limits."""
@@ -406,6 +424,29 @@ def _finding(f: reviewround.Finding) -> dict:
             "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix, "security": reviewround.is_security(f)}
 
 
+def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
+    """Check a pass's findings file and say whether the hook recorded it (ADR 0105 decision 4). The command
+    writes nothing: guard-github recorded the submission before this ran. Exit 0 recorded, 1 valid but not
+    recorded (the recorder is not live, or another submission stands), 2 invalid."""
+    if not skill or not file:
+        raise ReadError("submit needs --skill and --file")
+    try:
+        body = Path(file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        raise ReadError(f"the findings file cannot be read ({type(err).__name__})") from err
+    found = reviewround.parse_findings(skill, body, facts.line_reader(head))
+    items = reviewround.ledger_items(found)
+    digest = reviewround.submission_digest(items)
+    try:
+        rounds = facts.ledger.rounds()
+    except LedgerError as err:
+        raise ReadError(f"the ledger: {err}") from err
+    open_round = rounds[-1] if rounds and rounds[-1][0]["head"] == head else []
+    recorded = any(e["type"] == "findings" and e["skill"] == skill and e["digest"] == digest for e in open_round)
+    _emit("submit", {"skill": skill, "head": head, "findings": len(items), "recorded": recorded})
+    return 0 if recorded else 1
+
+
 def _checkout_repo(root: Path, given: str | None) -> str:
     """The repository the loop is judged for: the checkout's GitHub `origin` (ADR 0105 decision 6). A
     `--repo` may only agree with it, since it decides whether `comment` withholds security detail."""
@@ -424,7 +465,9 @@ def _checkout_repo(root: Path, given: str | None) -> str:
 def main(argv: list[str], environ=os.environ) -> int:
     parser = argparse.ArgumentParser(prog="trimtab review-round", allow_abbrev=False,
                                      description="the review loop's rounds, fix limits and verdict (ADR 0104)")
-    parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment"))
+    parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment", "submit"))
+    parser.add_argument("--skill", help="submit: the pass whose findings these are, by its full name")
+    parser.add_argument("--file", help="submit: the file holding the pass's one round findings block")
     parser.add_argument("--repo", help="owner/name; must be the checkout's origin, which is the default "
                                        "(ADR 0105 decision 6)")
     parser.add_argument("--branch", help="the branch (default: the checkout's)")
@@ -444,6 +487,8 @@ def main(argv: list[str], environ=os.environ) -> int:
             _emit("status", report)
             return 0 if report["enforced"] else 1
         head = facts.sha(args.head)
+        if args.action == "submit":
+            return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
         rounds = _rounds(facts, base)
         breaches = _breaches(facts, base, rounds, head, _limits(environ))
