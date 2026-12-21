@@ -262,16 +262,20 @@ class Facts:
         """The harness items triage takes for base..head, as the review-triage skill's step 3 derives them
         without a plan: every item of a path-scoped rule that reaches a path the change touches, old or new,
         deleted or renamed away included. Never read from the model, so the recomputed selection is the floor
-        the recorded passes must cover."""
+        the recorded passes must cover. The rules at the base and at the head both count: the head's bring in
+        a rule the change adds, and the base's keep one the change deletes, moves or swaps for a link, so the
+        change under review can add to the rules that judge it but never remove one."""
         paths = sorted({c.path for c in self.changes(base, head)})
-        rules, _ = self.rules(head)
-        try:
-            reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
-                       for r in matched if not r.always}
-        except (OSError, ValueError) as err:
-            raise ReadError(f"the harness items for the change: {err}") from err
-        ids = sorted({item.id for r in reached.values() for item in r.items if not item.withdrawn})
-        return ",".join(ids) or "none"
+        ids: set[str] = set()
+        for commit in dict.fromkeys((base, head)):
+            rules, _ = self.rules(commit)
+            try:
+                reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
+                           for r in matched if not r.always}
+            except (OSError, ValueError) as err:
+                raise ReadError(f"the harness items for the change: {err}") from err
+            ids |= {item.id for r in reached.values() for item in r.items if not item.withdrawn}
+        return ",".join(sorted(ids)) or "none"
 
     def required(self, base: str, head: str) -> tuple[frozenset, str]:
         """What triage selects for base..head, recomputed from facts alone, or why it failed: one

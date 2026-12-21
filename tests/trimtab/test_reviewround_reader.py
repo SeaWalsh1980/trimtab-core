@@ -925,6 +925,37 @@ class Fixes(Command):
 
         self.assertIn("APP-1", items.split(","))
 
+    def on_main(self, path: str, body: str) -> None:
+        """A rule merged on the default branch before the change, and the branch rebased onto it."""
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, path, body)
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+
+    def test_a_rule_the_change_deletes_still_reaches_it(self):
+        path = f"{project_config.ProjectConfig.rules_dir}/App.md"
+        self.on_main(path, self.rule("APP"))
+        git(self.repo, "rm", "-q", path)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "drop rule")
+        head = git(self.repo, "rev-parse", "HEAD")
+
+        items = self.facts().items(git(self.repo, "merge-base", "main", head), head)
+
+        self.assertIn("APP-1", items.split(","))
+
+    def test_a_rule_the_change_swaps_for_a_link_still_reaches_it(self):
+        path = f"{project_config.ProjectConfig.rules_dir}/App.md"
+        self.on_main(path, self.rule("APP"))
+        (self.repo / path).unlink()
+        (self.repo / path).symlink_to("/dev/null")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "link rule")
+        head = git(self.repo, "rev-parse", "HEAD")
+
+        items = self.facts().items(git(self.repo, "merge-base", "main", head), head)
+
+        self.assertIn("APP-1", items.split(","))
+
     def test_an_uncommitted_rule_file_is_not_read(self):
         rules = self.repo / project_config.ProjectConfig.rules_dir
         rules.mkdir(parents=True, exist_ok=True)

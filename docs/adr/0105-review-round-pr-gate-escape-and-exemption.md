@@ -124,7 +124,8 @@ when the PR that carries B5 merges.
    runs under; nothing checks that it or its packages are root-owned. A YAML-free item derivation was rejected (options).
    A reader that times out, exits non-zero (PyYAML missing included) or prints anything but a JSON object refuses
    the ready mark as a fault in the gate: a missing verdict is never `done`, never exempt and never escaped.
-10. **The rest of ADR 0104's "Not yet".** The rules are read at the head as raw blobs, not from the work tree. A
+10. **The rest of ADR 0104's "Not yet".** The rules are read at the head as raw blobs, not from the work tree, and at the base as well: the items
+    are the union, so a change can add a rule that judges it but cannot delete, move or swap one away. A
     commit counts as the user's on a server fact: GitHub's activity shows the admin account pushed it, or GitHub
     verifies its signature with the admin as author. A push's commits are GitHub's compare of that push, newest
     ten pushes at most, and the signatures one GraphQL query per hundred commits; both are read only when a
