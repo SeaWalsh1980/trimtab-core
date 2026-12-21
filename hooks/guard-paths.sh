@@ -939,6 +939,8 @@ hl_on=1
 # The session's mode as the classifier decides it for the call's cwd, once per
 # call: autonomous or interactive, or "" until a check needs it (ADR 0097).
 gp_mode=""
+# 1 when E21's adapter judged this Bash command to be the gate's own report (ADR 0107).
+gp_report=0
 
 # Spelt in two pieces so the base's citation test, which refuses any plans
 # directory path in a tracked file, does not read this as a citation.
@@ -1002,6 +1004,9 @@ case "$tool" in
       ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
         "$gp_runner" "$gp_real/.." trimtab.adapters.plan_gate <<<"$payload"
       gp_rc=$?
+      # 3: allowed, and the command is the gate's own report. Its first word, the installed bin/trimtab,
+      # is then spared the strict control-plane scan below, and nothing else is (ADR 0107).
+      (( gp_rc == 3 )) && { gp_report=1; gp_rc=0; }
       if (( gp_rc != 0 )); then
         # The adapter printed its reason; any other non-zero is a fault, and blocks.
         (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3)" >&2
@@ -1582,9 +1587,15 @@ if [[ -n "$cmd" ]]; then
   gp_locked || gp_strict=1
   gp_scan() {
     gd_scan_cmd "$1"
-    (( gp_strict )) && cp_scan_cmd "$1"
+    (( gp_strict )) && cp_scan_cmd "${2-$1}"
     return 0
   }
+  # The E21 report's first word is the installed bin/trimtab, inside the live control plane; the E21
+  # message names it as the one command left, so the strict scan spares that word, and only that word.
+  # A command that does not start with it as plain text (leading space, quotes) is spared nothing.
+  gp_first="${cmd%% *}"
+  gp_cp_cmd="$cmd"
+  (( gp_report )) && gp_cp_cmd="${cmd#"$gp_first"}"
 
   # The redacting inspector is the sanctioned way to answer "what config
   # exists" without exposing values, so its own invocation must not be
@@ -1608,10 +1619,12 @@ if [[ -n "$cmd" ]]; then
     # any protected path on the line.
   fi
 
-  gp_scan "$cmd"
+  gp_scan "$cmd" "$gp_cp_cmd"
 
+  gp_tok_n=0
   # shellcheck disable=SC2086
   for tok in $cmd; do
+    gp_tok_n=$(( gp_tok_n + 1 ))
     tok="${tok%[,;\"\')]}"
     tok="${tok#[\"\'(]}"
     [[ "$tok" == -* ]] && continue
@@ -1619,6 +1632,7 @@ if [[ -n "$cmd" ]]; then
     check_path "$tok" "shell command referencing"
     [[ "$tok" == *[\*\?\[]* ]] && dl_glob_check "$tok"
     (( gp_strict )) || continue
+    (( gp_report && gp_tok_n == 1 )) && [[ "$tok" == "$gp_first" ]] && continue
     # Relative tokens resolve against the hook's cwd, which the whole-string
     # scan above cannot do.
     cp_check "$tok" "shell command referencing"

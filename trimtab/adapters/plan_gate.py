@@ -26,6 +26,9 @@ from trimtab import planacts, planguard, planledger, planrows, roots
 from trimtab.enforcement import guardgate
 
 ALLOW, BLOCK = 0, 2
+# Allowed, and the command is the gate's own report: guard-paths then exempts its first word, the installed
+# bin/trimtab, from the control-plane scan an autonomous run's Bash gets, and from nothing else (ADR 0107).
+REPORT = 3
 DEADLINE = 8  # seconds, inside the hook's own 10: the ls-remote alone is bounded at 3 (ADR 0063 §3)
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # A Skill call writes no file, but a review round recorded while the gate fails would count for E10,
@@ -110,7 +113,7 @@ def decide(payload: dict, holds=None, resume=planacts.resume_ok) -> tuple[int, s
         if not isinstance(command, str):
             return BLOCK, "guard-paths: blocked: a Bash command that is not a string, in a plan run"
         if reports_only(command, where):
-            return ALLOW, ""
+            return REPORT, ""
     if not holds(where):
         return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}"
     if tool == "Skill":

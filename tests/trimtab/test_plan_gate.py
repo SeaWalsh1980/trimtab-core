@@ -167,7 +167,16 @@ class GuardPathsHalf(unittest.TestCase):
 
         report = f"{(roots.code_root() / 'bin' / 'trimtab').resolve()} check-enforcement"
         self.assertEqual(self.decide(payload(tool="Bash", command=report,
-                                             cwd=str(roots.code_root())))[0], ALLOW)
+                                             cwd=str(roots.code_root())))[0], plan_gate.REPORT)
+
+    def test_the_report_is_named_as_the_report_whether_or_not_the_gate_holds(self):
+        # guard-paths exempts the report's own binary from its control-plane scan only on this answer, so a
+        # run can make the one command the E21 message names, before and after the gate passes.
+        report = f"{(roots.code_root() / 'bin' / 'trimtab').resolve()} check-enforcement"
+        load = payload(tool="Bash", command=report)
+
+        self.assertEqual([self.decide(load, holds=h)[0] for h in (False, True)],
+                         [plan_gate.REPORT, plan_gate.REPORT])
 
     def test_a_passing_gate_allows_the_call(self):
         self.assertEqual(self.decide(payload(), holds=True)[0], ALLOW)
@@ -756,6 +765,36 @@ class TheHookBranch(unittest.TestCase):
                              {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": tmp})
 
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def installed(self, tmp):
+        """A config dir laid out as bootstrap lays it out: its bin/ links to the package's, so the report's
+        binary sits inside the live control plane the strict scan refuses."""
+        config = Path(tmp) / "config"
+        config.mkdir()
+        (config / "bin").symlink_to(roots.code_root() / "bin")
+        return config
+
+    def test_a_run_session_allows_the_report_named_through_the_live_control_plane(self):
+        # The E21 message names this command; the strict scan once refused its first word as the live
+        # control plane, so a blocked run could not ask why (ADR 0107).
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self.installed(tmp)
+            done = self.hook({"tool_name": "Bash", "cwd": tmp,
+                              "tool_input": {"command": f"{config}/bin/trimtab check-enforcement"}},
+                             {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": str(config)})
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_reports_arguments_still_meet_the_control_plane_scan(self):
+        # Only the first word is exempt: an option's value naming the control plane is refused as before.
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self.installed(tmp)
+            command = f"{config}/bin/trimtab check-enforcement --instance {config}/bin/x"
+            done = self.hook({"tool_name": "Bash", "cwd": tmp, "tool_input": {"command": command}},
+                             {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": str(config)})
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("control plane", done.stderr)
 
 
 if __name__ == "__main__":
