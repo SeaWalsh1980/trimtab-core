@@ -178,6 +178,47 @@ class CallRecorder(Checkout):
 
         self.assertEqual((done.returncode, self.submitted()), (2, {}))
 
+    def test_a_submission_after_another_part_of_the_command_is_refused(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook("touch other.md && trimtab review-round submit --skill code-review --file findings.md")
+
+        self.assertEqual((done.returncode, "only part" in done.stderr, self.submitted()), (2, True, {}))
+
+    def test_a_submission_with_its_options_before_the_action_is_recorded(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook("trimtab review-round --skill code-review --file findings.md submit")
+
+        self.assertEqual((done.returncode, len(self.submitted()["code-review"])), (0, 1))
+
+    def test_a_submission_naming_a_head_is_refused(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook(f"trimtab review-round submit --skill code-review --file findings.md --head {self.head}")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+    def test_a_finding_on_a_file_that_is_not_utf8_is_recorded(self):
+        (self.repo / "l.py").write_bytes(b"caf\xe9 = 1\n")
+        git(self.repo, "add", "l.py")
+        git(self.repo, "commit", "-qm", "latin-1")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.ledger.triage(head)
+        (self.repo / "findings.md").write_text(block(ROW.replace("a.py", "l.py")))
+
+        done = self.hook("trimtab review-round submit --skill code-review --file findings.md")
+
+        self.assertEqual((done.returncode, len(self.submitted()["code-review"])), (0, 1))
+
+    def test_a_call_after_a_directory_change_says_it_does_not_count(self):
+        done = self.hook("cd /tmp && trimtab review-round verdict")
+
+        self.assertIn("does not count", done.stdout + done.stderr)
+
     def test_a_submission_naming_its_pass_by_an_expansion_is_refused(self):
         self.ledger.triage(self.head)
         (self.repo / "findings.md").write_text(block(ROW))
@@ -198,9 +239,9 @@ class SkillRecorder(Checkout):
     """guard-paths on the Skill tool: review-triage opens a round, and a skill completing on its head is a
     pass (ADR 0105 B2)."""
 
-    def hook(self, skill, event, response=None):
+    def hook(self, skill, event, response=None, cwd=None):
         payload = {"hook_event_name": event, "tool_name": "Skill", "tool_input": {"skill": skill},
-                   "cwd": str(self.repo), "session_id": SESSION, "tool_use_id": "toolu_0001"}
+                   "cwd": str(self.repo) if cwd is None else cwd, "session_id": SESSION, "tool_use_id": "toolu_0001"}
         if response is not None:
             payload["tool_response"] = response
         return subprocess.run([str(GUARD_PATHS)], input=json.dumps(payload), capture_output=True, text=True,
@@ -254,6 +295,74 @@ class SkillRecorder(Checkout):
         done = self.hook("review-triage", "PreToolUse")
 
         self.assertEqual((done.returncode, "eleventh" in done.stderr), (2, True))
+
+    def test_a_skill_completing_after_the_head_moved_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        done = self.hook("code-review", "PostToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()), (0, [[("triage", None)]]))
+
+    def test_review_triage_under_a_plugin_prefix_opens_a_round(self):
+        done = self.hook("trimtab:review-triage", "PreToolUse")
+
+        self.assertEqual((done.returncode, self.rounds()), (0, [[("triage", None)]]))
+
+    def test_a_skill_whose_result_says_iserror_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+
+        self.hook("code-review", "PostToolUse", response={"isError": True})
+
+        self.assertEqual(self.rounds(), [[("triage", None)]])
+
+    def test_a_skill_whose_result_carries_an_error_records_no_pass(self):
+        self.hook("review-triage", "PreToolUse")
+
+        self.hook("code-review", "PostToolUse", response={"error": "the skill could not run"})
+
+        self.assertEqual(self.rounds(), [[("triage", None)]])
+
+    def test_a_review_step_with_a_relative_cwd_is_refused(self):
+        done = self.hook("review-triage", "PreToolUse", cwd="work")
+
+        self.assertEqual((done.returncode, "cannot be read" in done.stderr, self.rounds()), (2, True, []))
+
+
+class RecorderEntryPoint(Checkout):
+    """The recorder as guard-paths runs it (`run_module.py`, `-I -S -B`): input it cannot read blocks the call
+    (fail closed, ADR 0001)."""
+
+    def run_recorder(self, stdin):
+        return subprocess.run(["python3", "-I", "-S", "-B", str(ROOT / "hooks" / "run_module.py"), str(ROOT),
+                               "trimtab.adapters.review_round_record"], input=stdin, capture_output=True, text=True,
+                              env=self.env, timeout=60)
+
+    def test_input_that_is_not_json_is_blocked(self):
+        done = self.run_recorder("{not json")
+
+        self.assertEqual((done.returncode, "could not be read" in done.stderr), (2, True))
+
+    def test_a_payload_that_is_not_an_object_is_blocked(self):
+        done = self.run_recorder(json.dumps(["Skill"]))
+
+        self.assertEqual((done.returncode, "could not be read" in done.stderr), (2, True))
+
+    def test_a_skill_call_whose_input_is_not_an_object_is_blocked(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Skill", "tool_input": ["review-triage"],
+                   "cwd": str(self.repo), "session_id": SESSION}
+
+        done = self.run_recorder(json.dumps(payload))
+
+        self.assertEqual((done.returncode, "could not be read" in done.stderr), (2, True))
+
+    def test_a_readable_call_outside_the_loop_is_allowed(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "true"}}
+
+        done = self.run_recorder(json.dumps(payload))
+
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

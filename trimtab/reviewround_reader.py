@@ -21,11 +21,14 @@ import argparse
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
+import tempfile
+import urllib.parse
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
@@ -36,13 +39,18 @@ from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
+MAX_RULE_FILES = 500  # under the project's rules directory at one commit
 GH_TIMEOUT = 20
-# Whether the recorders and the PR-create gate this command relies on are in this base. ADR 0104 PR B sets it.
-RECORDERS_BUILT = False
+# Whether the recorders and the ready gate this command relies on are in this base (ADR 0105 B1-B5).
+RECORDERS_BUILT = True
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
 # one, the scan is never shown to pass, so no head is `done`.
-NO_SCAN = "no local secret scan result is read yet (RVL-1 names no scanner; ADR 0104 PR B)"
+MANAGED_SETTINGS = Path("/etc/claude-code/managed-settings.json")  # Linux's; the only platform these machines run
+# What a scan job reads from the repository besides its workflow: local actions, other workflows it calls, and
+# the scanners' exemption lists (SEC-7). A change touching any of them is not judged by its own scan.
+SCAN_INPUT_DIRS = (".github/",)
+SCAN_INPUT_FILES = frozenset({".gitleaks.toml", ".trivyignore", ".bandit-allowlist.yml"})
 
 
 class ReadError(Exception):
@@ -70,7 +78,7 @@ class Facts:
         self._changes: dict[tuple[str, str], tuple[Change, ...]] = {}
         self._triage_config: tuple[object, str] | None = None
         self._required: dict[tuple[str, str], tuple[frozenset, str]] = {}
-        self._rules: tuple[list, str] | None = None
+        self._rules: dict[str, tuple[list, str]] = {}
 
     def _git(self, *args: str) -> str:
         try:
@@ -83,6 +91,24 @@ class Facts:
 
     def merge_base(self, head: str) -> str:
         return self._git("merge-base", "--end-of-options", self.sha(self.base), head).strip()
+
+    def blob_at(self, commit: str, path: str) -> str:
+        """The blob id of the regular file at `path` in `commit`, or "" when there is none."""
+        entry = self._tree(commit, [path]).get(path)
+        return entry[2] if entry and entry[1] == "blob" and entry[0] in ("100644", "100755") else ""
+
+    def authors(self, commits: frozenset[str]) -> dict[str, tuple[str, str]]:
+        """Each commit's author (name, email), as the commit object records it, mailmap not applied."""
+        if not commits:
+            return {}
+        out = self._git("show", "-s", "--no-mailmap", "--format=%H%x00%an%x00%ae", "--end-of-options",
+                        *sorted(commits))
+        found = {}
+        for line in out.splitlines():
+            sha, _, rest = line.partition("\0")
+            name, _, email = rest.partition("\0")
+            found[sha] = (name, email)
+        return found
 
     def commits(self, base: str, head: str) -> tuple[str, ...]:
         out = self._git("rev-list", f"--max-count={MAX_COMMITS + 1}", "--end-of-options", f"{base}..{head}").split()
@@ -167,39 +193,20 @@ class Facts:
         finally:
             objects.close()
 
-    def differs_from_head(self, paths: tuple[str, ...]) -> bool:
-        """Whether the work tree under `paths` holds anything but HEAD's files there, byte for byte. Compared
-        directly, not asked of `git status`, so no index flag, exclude, cache or repository setting can hide a
-        change: a file HEAD lacks, one it has that is gone, a changed byte, or a link where a file was."""
-        tree = self._tree("HEAD", list(paths))
-        if any(kind != "blob" for _, kind, _ in tree.values()):
-            return True  # a submodule here cannot be compared byte for byte
-        on_disk: dict[str, Path] = {}
-        for top in paths:
-            start = self.root / top
-            try:
-                st = os.lstat(start)
-            except FileNotFoundError:
-                continue
-            if not stat.S_ISDIR(st.st_mode):
-                on_disk[top] = start
-                continue
-            for folder, dirs, files in os.walk(start, followlinks=False):
-                links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]  # an entry, never entered
-                for name in (*files, *links):
-                    full = Path(folder) / name
-                    on_disk[full.relative_to(self.root).as_posix()] = full
-        if set(on_disk) != set(tree):
-            return True
+    def _materialise(self, commit: str, paths: list[str], top: Path) -> None:
+        """Write the regular files under `paths` at `commit` into `top`, as raw blobs. Links and submodules
+        are left out, so nothing outside `top` is read through them; at most MAX_RULE_FILES files."""
+        tree = {n: e for n, e in self._tree(commit, paths).items() if e[1] == "blob" and e[0] in ("100644", "100755")}
+        if len(tree) > MAX_RULE_FILES:
+            raise ReadError(f"more than {MAX_RULE_FILES} files under {', '.join(paths)} at {commit[:12]}")
         bodies = self._blobs({n: sha for n, (_, _, sha) in tree.items()})
-        for name, full in on_disk.items():
-            st = os.lstat(full)
-            if stat.S_ISLNK(st.st_mode):
-                if tree[name][0] != "120000" or os.fsencode(os.readlink(full)) != bodies[name]:
-                    return True
-            elif not stat.S_ISREG(st.st_mode) or tree[name][0] == "120000" or full.read_bytes() != bodies[name]:
-                return True
-        return False
+        for name, body in bodies.items():
+            rel = PurePosixPath(name)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ReadError(f"git named a file outside the repository: {name!r}")
+            target = top.joinpath(*rel.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
 
     def line_reader(self, commit: str):
         """A `read_line(path, n)` over the files at `commit`, each file read once, as raw blobs."""
@@ -227,40 +234,48 @@ class Facts:
         except (roots.InstanceNotSet, roots.InstanceInvalid, OSError) as err:
             raise ReadError(f"the instance: {err}") from err
 
-    def rules(self) -> tuple[list, str]:
-        """The rule corpus and the project's rules directory, read once. The project's rule files are read from
-        the work tree, not the round's head (ADR 0104: PR B reads them at the head)."""
-        if self._rules is None:
+    def rules(self, commit: str) -> tuple[list, str]:
+        """The rule corpus and the project's rules directory at `commit`, once per commit. The project lock
+        and rule files are read from the commit's tree into a temporary directory, deleted after, never from
+        the work tree, so an uncommitted edit chooses nothing (ADR 0105 decision 10)."""
+        if commit not in self._rules:
             try:
-                lock, problems = project_config.load(self.root)
-                if problems:
-                    raise ReadError(f"the project's .claude/trimtab.json: {problems[0]}")
-                rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
-                # Read from the work tree, so it must hold what HEAD holds there: an uncommitted edit to the
-                # rules or the project lock would otherwise choose the review it is judged by.
-                if self.differs_from_head((project_config.PATH, rules_dir)):
-                    raise ReadError(f"the work tree's project configuration or {rules_dir} differs from HEAD; "
-                                    "commit or discard that change first")
-                base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
-                self._rules = (rules_for.corpus(self.root, rules_dir, base_root), rules_dir)
+                with tempfile.TemporaryDirectory(prefix="trimtab-review-rules-") as tmp:
+                    top = Path(tmp)
+                    self._materialise(commit, [project_config.PATH], top)
+                    lock, problems = project_config.load(top)
+                    if problems:
+                        raise ReadError(f"the project's {project_config.PATH} at {commit[:12]}: {problems[0]}")
+                    rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
+                    self._materialise(commit, [rules_dir], top)
+                    base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
+                    if base_root is not None and base_root.resolve() == self.root.resolve():
+                        # The instance repository itself: its own rules/ are read at the commit as well.
+                        self._materialise(commit, ["rules"], top)
+                        base_root = top
+                    self._rules[commit] = (rules_for.corpus(top, rules_dir, base_root), rules_dir)
             except (OSError, ValueError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
-                raise ReadError(f"the harness rules: {err}") from err
-        return self._rules
+                raise ReadError(f"the harness rules at {commit[:12]}: {err}") from err
+        return self._rules[commit]
 
     def items(self, base: str, head: str) -> str:
         """The harness items triage takes for base..head, as the review-triage skill's step 3 derives them
         without a plan: every item of a path-scoped rule that reaches a path the change touches, old or new,
         deleted or renamed away included. Never read from the model, so the recomputed selection is the floor
-        the recorded passes must cover."""
+        the recorded passes must cover. The rules at the base and at the head both count: the head's bring in
+        a rule the change adds, and the base's keep one the change deletes, moves or swaps for a link, so the
+        change under review can add to the rules that judge it but never remove one."""
         paths = sorted({c.path for c in self.changes(base, head)})
-        rules, _ = self.rules()
-        try:
-            reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
-                       for r in matched if not r.always}
-        except (OSError, ValueError) as err:
-            raise ReadError(f"the harness items for the change: {err}") from err
-        ids = sorted({item.id for r in reached.values() for item in r.items if not item.withdrawn})
-        return ",".join(ids) or "none"
+        ids: set[str] = set()
+        for commit in dict.fromkeys((base, head)):
+            rules, _ = self.rules(commit)
+            try:
+                reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
+                           for r in matched if not r.always}
+            except (OSError, ValueError) as err:
+                raise ReadError(f"the harness items for the change: {err}") from err
+            ids |= {item.id for r in reached.values() for item in r.items if not item.withdrawn}
+        return ",".join(sorted(ids)) or "none"
 
     def required(self, base: str, head: str) -> tuple[frozenset, str]:
         """What triage selects for base..head, recomputed from facts alone, or why it failed: one
@@ -321,14 +336,132 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
     return tuple(out)
 
 
-def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...]) -> reviewround.Authorship:
+def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...],
+                found: instance.InstanceFile) -> reviewround.Authorship:
     try:
         events = facts.ledger.session_events()
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
     typed = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
                                       sha=e.get("sha", "")) for e in events]
-    return reviewround.bind(typed, facts.commits(base, head), head, frozenset(r.head for r in rounds))
+    commits, heads = facts.commits(base, head), frozenset(r.head for r in rounds)
+    first = reviewround.bind(typed, commits, head, heads)
+    if first.unbound:
+        return first  # a stop whoever wrote the commits: no server read is needed to say so
+    others = tuple(c for c in commits if c not in first.session)
+    user = _user_commits(facts.repo, facts.branch, others, found.admin)
+    agent = (found.agent_git.name, found.agent_git.email) if found.agent_git else None
+    in_range = first.session & frozenset(commits)  # a recorded commit since amended away is not read
+    return reviewround.bind(typed, commits, head, heads, user=user, authors=facts.authors(in_range),
+                            agent=agent)
+
+
+ZERO_SHA = "0" * 40
+SHA = re.compile(r"[0-9a-f]{40}")
+SIGNED_BATCH = 100  # commits asked about in one GraphQL query
+MAX_PUSH_COMPARES = 3  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count
+# none. Measured: about 0.4 s each, so 3 keeps the verdict near 3.5 s at worst (ADR 0105 decision 8).
+PUSH_TYPES = frozenset({"push", "force_push", "branch_creation"})
+
+
+def _gh_json(args: list[str], what: str) -> object:
+    """One GET through `gh api`, its JSON body; any failure is a failed read (SEC-2.5), never an empty answer."""
+    try:
+        done = _gh(["api", *args])
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise ReadError(f"{what} could not be read ({type(err).__name__})") from err
+    if done.returncode != 0:
+        raise ReadError(f"{what} could not be read (gh exited {done.returncode})")
+    try:
+        return json.loads(done.stdout)
+    except ValueError as err:
+        raise ReadError(f"{what}: GitHub's answer is not JSON") from err
+
+
+def _user_commits(repo: str, branch: str, candidates: tuple[str, ...],
+                  admin: str | None) -> frozenset[str]:
+    """The candidates a server fact shows the admin wrote (ADR 0105 decision 10): GitHub verifies the commit's
+    signature with the admin as both signer and author, or the admin's own push to this branch brought it, as
+    GitHub compares that push. The local commit graph decides none of it: grafts or a commit-graph file the agent
+    can write would make a push seem to hold the agent's commit. No admin named credits nothing."""
+    if not candidates or admin is None:
+        return frozenset()
+    signed = _signed_by(repo, candidates, admin)
+    rest = frozenset(candidates) - signed
+    return signed | (_pushed_by(repo, branch, rest, admin) if rest else frozenset())
+
+
+def _signed_by(repo: str, candidates: tuple[str, ...], admin: str) -> frozenset[str]:
+    owner, name = repo.split("/")
+    out: set[str] = set()
+    for start in range(0, len(candidates), SIGNED_BATCH):
+        batch = candidates[start:start + SIGNED_BATCH]
+        if not all(SHA.fullmatch(c) for c in batch):
+            raise ReadError("a commit id is not 40 hex digits")
+        fields = " ".join(f'c{i}: object(oid: "{c}") {{ ... on Commit {{ oid author {{ user {{ login }} }} '
+                          f'signature {{ isValid signer {{ login }} }} }} }}' for i, c in enumerate(batch))
+        query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        body = _gh_json(["graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}"],
+                        "the commits' signatures")
+        found = (body.get("data") or {}).get("repository") if isinstance(body, dict) else None
+        if not isinstance(found, dict) or (isinstance(body, dict) and body.get("errors")):
+            raise ReadError("the commits' signatures: GitHub's answer has no repository")
+        for value in found.values():
+            if isinstance(value, dict) and value.get("oid") in batch and _is_admin(value, admin):
+                out.add(value["oid"])
+    return frozenset(out)
+
+
+def _is_admin(commit: dict, admin: str) -> bool:
+    sig, author = commit.get("signature") or {}, (commit.get("author") or {}).get("user") or {}
+    signer = (sig.get("signer") or {}).get("login")
+    return sig.get("isValid") is True and isinstance(signer, str) and isinstance(author.get("login"), str) \
+        and signer.casefold() == admin.casefold() == author["login"].casefold()
+
+
+def _default_branch(repo: str) -> str:
+    body = _gh_json([f"repos/{repo}"], "the repository's default branch")
+    name = body.get("default_branch") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ReadError("the repository's default branch: GitHub's answer has none")
+    return name
+
+
+def _pushed_by(repo: str, branch: str, candidates: frozenset[str], admin: str) -> frozenset[str]:
+    ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
+    who = urllib.parse.quote(admin, safe="")
+    events = _gh_json([f"repos/{repo}/activity?ref={ref}&actor={who}&per_page=100&direction=desc"],
+                      "the branch's push activity")
+    if not isinstance(events, list):
+        raise ReadError("the branch's push activity: GitHub's answer is not a list")
+    out: set[str] = set()
+    compared = 0
+    default = ""  # read once, only for a push that created the branch
+    for event in events:
+        if out >= candidates or compared >= MAX_PUSH_COMPARES:
+            break
+        if not isinstance(event, dict) or event.get("activity_type") not in PUSH_TYPES:
+            continue
+        actor = (event.get("actor") or {}).get("login")
+        before, after = event.get("before"), event.get("after")
+        if not (isinstance(actor, str) and actor.casefold() == admin.casefold()
+                and isinstance(before, str) and isinstance(after, str)
+                and SHA.fullmatch(before) and SHA.fullmatch(after)):
+            continue
+        if before == ZERO_SHA:
+            # The push created the branch: its commits are those the server's default branch lacks. The local
+            # base is the agent's to choose, so it never bounds what the admin is credited with.
+            default = default or _default_branch(repo)
+            since = urllib.parse.quote(default, safe="")
+        else:
+            since = before
+        compared += 1
+        body = _gh_json([f"repos/{repo}/compare/{since}...{after}?per_page=250"], "an admin push's commits")
+        listed = body.get("commits") if isinstance(body, dict) else None
+        if not isinstance(listed, list):
+            raise ReadError("an admin push's commits: GitHub's answer has no commit list")
+        out |= {c["sha"] for c in listed if isinstance(c, dict) and c.get("sha") in candidates}
+    return frozenset(out)
 
 
 def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], head: str,
@@ -342,26 +475,68 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
     base_lines = facts.lines_at(base, sorted({c.path for c in fixes if reviewround.TEST_FILE.search(c.path)}))
     markers, thresholds = limits
     return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
-                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules()[1],
+                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules(base)[1],
                                    instance_repo=facts.is_instance())
 
 
-def _limits(environ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
-    markers and no threshold. No instance named, or one that cannot be read, is a failed read (ENG-2): the
-    thresholds would be unknown, and a lowered one would pass."""
+def _instance(environ) -> instance.InstanceFile:
+    """The instance file. No instance named, or one that cannot be read, is a failed read (ENG-2): the fix
+    thresholds, the admin and the agent's identity would be unknown, and a lowered threshold would pass."""
     try:
-        found = instance.load(roots.instance_root(None, environ))
+        return instance.load(roots.instance_root(None, environ))
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
         raise ReadError(f"the instance: {err}") from err
+
+
+def _scan(facts: Facts, base: str, head: str, found: instance.InstanceFile) -> str:
+    """Why the secret scan does not show `head` clean, or "" (ADR 0105 decision 7). The instance's
+    `secret_scan` job must have passed on the exact head, and the workflow that runs it must be the default
+    branch's byte for byte (the same blob), so a change cannot weaken the scan that judges it. A change that
+    touches anything else the scan reads (SCAN_INPUT_DIRS, SCAN_INPUT_FILES) is not shown clean by it either."""
+    scan = found.secret_scan
+    if scan is None:
+        return "the instance names no secret_scan job"
+    touched = sorted(c.path for c in facts.changes(base, head)
+                     if c.path.startswith(SCAN_INPUT_DIRS) or c.path.rpartition("/")[2] in SCAN_INPUT_FILES)
+    if touched:
+        return f"the change edits {touched[0]}, which the scan reads, so its own scan cannot show it clean"
+    entry = facts.blob_at(head, scan.workflow)
+    default = _gh_json([f"repos/{facts.repo}/contents/{urllib.parse.quote(scan.workflow)}"],
+                       "the default branch's secret-scan workflow")
+    if not isinstance(default, dict) or not isinstance(default.get("sha"), str) or not default["sha"]:
+        raise ReadError("the default branch's secret-scan workflow: GitHub's answer has no blob")
+    if entry != default["sha"]:
+        return f"{scan.workflow} at the head is not the default branch's"
+    try:
+        state = _scan_reader(facts, found).secret_scan(head, facts.branch)
+    except FactsError as err:
+        raise ReadError(f"the secret scan: {err}") from err
+    return "" if state == "pass" else f"the {scan.job} job on the head is {state}"
+
+
+def _scan_reader(facts: Facts, found: instance.InstanceFile):
+    """The plan gate's reader of a job's runs on a head (planfacts), over the trusted gh."""
+    from trimtab.capture.ghapi import GhApi
+    from trimtab.enforcement import tools
+    from trimtab.planfacts import GitHubFacts
+    try:
+        api = GhApi(tools.gh_runner(tools.GhAuth(facts.environ)))
+    except (ToolError, OSError) as err:
+        raise ReadError(f"gh cannot start ({type(err).__name__})") from err
+    return GitHubFacts(facts.repo, api, Git(environ=facts.environ), facts.root, found)
+
+
+def _limits(found: instance.InstanceFile) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
+    markers and no threshold."""
     if found.fix_limits is None:
         return instance.DEFAULT_FIX_MARKERS, ()
     return found.fix_limits.markers, found.fix_limits.thresholds
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess:
-    """One `gh` call: the one network read this command makes (a GET), by a root-owned `gh` only, so nothing on
-    PATH decides what is withheld."""
+    """One `gh` call, a read (a GET, or a GraphQL query), by a root-owned `gh` only, so nothing on PATH decides
+    what is withheld."""
     try:
         gh = trusted("gh")
     except ToolError as err:
@@ -396,6 +571,15 @@ def _settings(path: Path) -> tuple[dict | None, str]:
     return (data, "") if isinstance(data, dict) else (None, "not a JSON object")
 
 
+def _managed_layer(platform: str) -> tuple[str, dict | None, str]:
+    """The managed settings layer as (name, data, error). Only Linux's path is read; on another platform the
+    layer is reported unreadable, so `status` fails closed rather than calling the guards enforced unseen."""
+    if not platform.startswith("linux"):
+        return ("managed settings", None, f"only Linux's {MANAGED_SETTINGS} is read, and this platform is {platform}")
+    return (str(MANAGED_SETTINGS), *_settings(MANAGED_SETTINGS)) if MANAGED_SETTINGS.exists() \
+        else (str(MANAGED_SETTINGS), None, "")
+
+
 def status(facts: Facts, config: Path, environ) -> dict:
     """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live. Reads the
     facts; `reviewround.enforcement_problems` judges them."""
@@ -407,10 +591,58 @@ def status(facts: Facts, config: Path, environ) -> dict:
         ledger_error = str(err)
     settings = config / "settings.json"
     data, unreadable = _settings(settings)
+    layers = [(str(p), *_settings(p)) if p.exists() else (str(p), None, "")
+              for p in (facts.root / ".claude" / "settings.json", facts.root / ".claude" / "settings.local.json")]
+    layers.append(_managed_layer(sys.platform))
+    try:
+        found, instance_problems = instance.load(roots.instance_root(None, environ)), []
+    except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
+        found, instance_problems = None, [f"the instance cannot be read: {err}"]
+    if found is not None:
+        if found.agent_git is None:
+            instance_problems.append("the instance sets no accounts.agent_git, so no session commit can be checked "
+                                     "and no verdict reaches done (ADR 0105 decision 5)")
+        if found.secret_scan is None:
+            instance_problems.append("the instance sets no secret_scan job, so no verdict reaches done (ADR 0105 "
+                                     "decision 7)")
     problems = reviewround.enforcement_problems(
         recorders_built=RECORDERS_BUILT, ledger_error=ledger_error, settings=data, settings_error=unreadable,
-        settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)])
+        settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)], layers=layers,
+        hook_files=_hook_files(data, environ),
+        base=(roots.code_root().name, found.base_sha) if found is not None else None) + instance_problems
     return {"enforced": not problems, "problems": problems}
+
+
+def _hook_files(settings: dict | None, environ) -> dict[str, str]:
+    """Each hook file the loop needs, as the user settings register it, and why it cannot run, or ""."""
+    out: dict[str, str] = {}
+    for file, event, matcher in reviewround.NEEDED_HOOKS:
+        for command in reviewround.registered_commands(settings, file, event, matcher):
+            path = _command_path(command, environ)
+            if path is None:
+                why = "its path is not a fixed file"
+            elif not path.is_file():
+                why = f"{path} is not a file"
+            elif not os.access(path, os.X_OK):
+                why = f"{path} is not executable"
+            else:
+                why = ""
+            out[file] = out.get(file) or why
+    return out
+
+
+def _command_path(command: str, environ) -> Path | None:
+    """The script a hook command runs: its first word, with `$HOME` (as `bootstrap.sh` writes it) expanded and
+    nothing else, so a path that needs the shell to say where it points is not trusted."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    first = words[0] if words else ""
+    for form in ("$HOME/", "${HOME}/"):
+        if first.startswith(form) and environ.get("HOME"):
+            first = environ["HOME"].rstrip("/") + "/" + first[len(form):]
+    return Path(first) if first.startswith("/") and "$" not in first and "`" not in first else None
 
 
 def _emit(action: str, body: dict) -> None:
@@ -427,7 +659,8 @@ def _finding(f: reviewround.Finding) -> dict:
 def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
     """Check a pass's findings file and say whether the hook recorded it (ADR 0105 decision 4). The command
     writes nothing: guard-github recorded the submission before this ran. Exit 0 recorded, 1 valid but not
-    recorded (the recorder is not live, or another submission stands), 2 invalid."""
+    recorded (the recorder was not live, as after a cd), 2 invalid. guard-github refuses, before this runs, a
+    submission it cannot record: an invalid file, or one other than the submission that stands for the pass."""
     if not skill or not file:
         raise ReadError("submit needs --skill and --file")
     try:
@@ -491,11 +724,15 @@ def main(argv: list[str], environ=os.environ) -> int:
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
         rounds = _rounds(facts, base)
-        breaches = _breaches(facts, base, rounds, head, _limits(environ))
+        found = _instance(environ)
+        breaches = _breaches(facts, base, rounds, head, _limits(found))
         if args.action == "check-fixes":
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
-        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds), breaches, scan=NO_SCAN)
+        who = _authorship(facts, base, head, rounds, found)
+        v = reviewround.decide(head, rounds, who, breaches, scan="")
+        if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
+            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found))
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
             return 0
@@ -509,3 +746,7 @@ def main(argv: list[str], environ=os.environ) -> int:
                       "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
                       "file": [_finding(f) for f in v.to_file]})
     return 0
+
+
+if __name__ == "__main__":  # the review gate runs the installed reader this way (ADR 0105 decision 9)
+    sys.exit(main(sys.argv[1:]))

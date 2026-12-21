@@ -483,14 +483,15 @@ class Repo:
         out = self.out("ls-tree", "-z", "--name-only", "--full-tree", sha, "--", *paths)
         return frozenset(os.fsdecode(p) for p in out.split(b"\0") if p)
 
-    def show(self, sha: str, path: str) -> str | None:
-        """A regular file's text in the commit, or None where the commit has none there."""
+    def show(self, sha: str, path: str, *, lenient: bool = False) -> str | None:
+        """A regular file's text in the commit, or None where the commit has none there. `lenient`: bytes
+        that are not UTF-8 are replaced, not refused."""
         out = self.out("ls-tree", "-z", "--full-tree", sha, "--", path)
         meta = out.split(b"\t", 1)[0].decode("ascii", errors="replace").split(" ")
         if len(meta) != 3 or meta[0] not in ("100644", "100755") or meta[1] != "blob":
             return None
         try:
-            return self.out("cat-file", "blob", meta[2]).decode("utf-8")
+            return self.out("cat-file", "blob", meta[2]).decode("utf-8", errors="replace" if lenient else "strict")
         except UnicodeDecodeError:
             return None
 

@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Designed with the operator in an interactive
-session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
+Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions.
+Designed with the operator in an interactive session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
 selection and for session binding. It rewrites no record. It is the "sibling design" ADR 0088 line 19 depends on,
 and the trimtab-core record for the command that instance ADR 0055 decisions 6 and 7 require.
 
@@ -215,5 +215,5 @@ The operator decided the open questions this record left to PR B on 2026-12-20: 
 launch override `HOOK_ALLOW_UNREVIEWED_PR=1`, and exemptions live in the instance's `instance.json`, with
 trimtab-core the only one. ADR 0105 records those, the answers to the questions planning PR B raised (the findings
 submit action, the agent's commit identity, the repository the gate uses, the marker, issue runs, the secret scan),
-the options rejected, and how PR B closes this record's "Not yet" list. Nothing above is rewritten; where 0105
+the options rejected, and how PR B closes this record's "Not yet" list. Nothing above is rewritten but the Status line, which points here; where 0105
 decides something this record left open, 0105 governs.

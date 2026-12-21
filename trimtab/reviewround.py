@@ -2,7 +2,7 @@
 limits and the one PR comment.
 
 Pure: no I/O. `trimtab.reviewround_reader` reads the ledger, git and GitHub and calls these, as `planfacts`
-does for `planreview` (ARC-3). The verdict is never stored: the command and the PR-create guard (PR B) call the
+does for `planreview` (ARC-3). The verdict is never stored: the command and the ready gate (PR B) call the
 same `decide` on the same facts, so they cannot disagree. Standard library only (ENG-3), and it imports only
 pure modules (`planreview`, `planrows`, `reviewfindings`, `reviewround_shape`), never the ledger's storage, so a
 hook that runs Python with `-I -S` can load it. The caller passes the instance's markers, the dependency
@@ -134,6 +134,7 @@ class Authorship:
     session: frozenset[str]  # commits this session's hook recorded it making
     user: frozenset[str]  # commits the server shows the user pushed, or signed with a key it verifies
     unbound: str = ""  # why no session is bound to the head, or ""
+    mismatch: str = ""  # why a session commit's author is not the agent's identity, or ""
 
 
 @dataclass(frozen=True)
@@ -325,11 +326,16 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
 
 
 def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
-         loop_heads: frozenset[str]) -> Authorship:
+         loop_heads: frozenset[str], *, user: frozenset[str] = frozenset(),
+         authors: Mapping[str, tuple[str, str]] | None = None, agent: tuple[str, str] | None = None) -> Authorship:
     """Who wrote the change, from the ledger's session events (ADR 0104 decisions 5 and 6). The session is the
     one whose latest `call` is on `head`; calls from more than one session on this loop's heads (its rounds' and
-    `head`) are a stop. A `commit` event counts only for the bound session. The user's commits are server facts,
-    not read yet: none counts, so a commit no recorder saw stops the loop rather than passing it."""
+    `head`) are a stop. A `commit` event counts only for the bound session. `user` holds the commits a server
+    fact shows the admin wrote (ADR 0105 decision 10); a commit neither recorded nor in it stops the loop.
+
+    `authors` maps each session commit to its (name, email), and `agent` is the instance's `accounts.agent_git`
+    (ADR 0105 decision 5): a session commit with another author, or no identity to check against, is a
+    mismatch. Names compare exactly, emails without case."""
     calls = [e for e in events if e.type == "call" and (e.head in loop_heads or e.head == head)]
     on_head = [e.session for e in calls if e.head == head]
     if len({e.session for e in calls}) > 1:
@@ -339,7 +345,20 @@ def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
     else:
         unbound = ""
     mine = frozenset(e.sha for e in events if e.type == "commit" and on_head and e.session == on_head[-1])
-    return Authorship(commits=commits, session=mine, user=frozenset(), unbound=unbound)
+    return Authorship(commits=commits, session=mine, user=user, unbound=unbound,
+                      mismatch=_mismatch([c for c in commits if c in mine], authors or {}, agent))
+
+
+def _mismatch(session: Sequence[str], authors: Mapping[str, tuple[str, str]], agent: tuple[str, str] | None) -> str:
+    if not session:
+        return ""
+    if agent is None:
+        return "the instance sets no accounts.agent_git, so the session's commits cannot be checked"
+    for sha in session:
+        found = authors.get(sha)
+        if found is None or found[0] != agent[0] or found[1].casefold() != agent[1].casefold():
+            return f"commit {sha[:12]}'s author is not accounts.agent_git"
+    return ""
 
 
 def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequence[str], *, scan: str) -> Verdict:
@@ -350,6 +369,8 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
         return Verdict("stop", n, head, reason=f"report only: {who.unbound}", code="report_only")
     if not who.commits:
         return Verdict("stop", n, head, reason="the change has no commits", code="no_commits")
+    if who.mismatch:
+        return Verdict("stop", n, head, reason=f"report only: {who.mismatch}", code="author_mismatch")
     foreign = [c for c in who.commits if c not in who.session and c not in who.user]
     if foreign:
         return Verdict("stop", n, head, reason=f"report only: commit {foreign[0][:12]} was not written by this "
@@ -492,9 +513,10 @@ def _cell(text: str) -> str:
 NEEDED_HOOKS = (("guard-paths.sh", "PreToolUse", "Skill"), ("guard-paths.sh", "PostToolUse", "Skill"),
                 *(("guard-paths.sh", "PreToolUse", tool) for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit",
                                                                       "Bash")),
-                ("guard-github.sh", "PreToolUse", "Bash"), ("bash-writes.sh", "PostToolUse", "Bash"))
+                ("guard-github.sh", "PreToolUse", "Bash"), ("bash-writes.sh", "PostToolUse", "Bash"),
+                ("guard-mcp.sh", "PreToolUse", "mcp__.*"))  # it denies the MCP ready mark (ADR 0105)
 # The lifts that switch off a guard the loop relies on.
-LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
+LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB", "HOOK_ALLOW_MCP")
 
 
 def _hook_file(command: object) -> str:
@@ -506,26 +528,51 @@ def _hook_file(command: object) -> str:
     return words[0].rpartition("/")[2] if words else ""
 
 
-def _registered(settings: Mapping | None, file: str, event: str, matcher: str) -> bool:
+def registered_commands(settings: Mapping | None, file: str, event: str, matcher: str) -> list[str]:
+    """The hook commands that run `file` for `event` on `matcher` in `settings`."""
     hooks = settings.get("hooks") if settings else None
     entries = hooks.get(event) if isinstance(hooks, Mapping) else None
+    out = []
     for entry in entries if isinstance(entries, list) else []:
         named = entry.get("matcher") if isinstance(entry, Mapping) else None
         if not isinstance(named, str) or matcher not in named.split("|"):
             continue
         for hook in entry.get("hooks") or []:
             if isinstance(hook, Mapping) and _hook_file(hook.get("command")) == file:
-                return True
-    return False
+                out.append(hook["command"])
+    return out
+
+
+def _registered(settings: Mapping | None, file: str, event: str, matcher: str) -> bool:
+    return bool(registered_commands(settings, file, event, matcher))
 
 
 def enforcement_problems(*, recorders_built: bool, ledger_error: str, settings: Mapping | None, settings_name: str,
-                         lifted: Sequence[str], settings_error: str = "") -> list[str]:
+                         lifted: Sequence[str], settings_error: str = "",
+                         layers: Sequence[tuple[str, Mapping | None, str]] = (),
+                         hook_files: Mapping[str, str] | None = None, base: tuple[str, str] | None = None) -> list[str]:
     """Why the loop is not enforced (RVL-1's self-report), or [] when it is. `settings` is the user settings
-    file as read (None when unreadable); `lifted` the `LIFTS` set in the environment."""
+    file as read (None when unreadable); `lifted` the `LIFTS` set in the environment.
+
+    `layers` are the other settings files Claude Code reads (project, local, managed) as (name, data, error):
+    a missing one is (name, None, ""), and any that cannot be read or switches the user's hooks off is a
+    problem. `hook_files` maps each hook file the user settings register to why it cannot run, or "".
+    `base` is (the snapshot this command runs from, the instance's pinned commit). ADR 0105 decision 10."""
     problems: list[str] = []
+    for name, data, error in layers:
+        if error:
+            problems.append(f"{name} cannot be read: {error}")
+        elif data and data.get("disableAllHooks") is True:
+            problems.append(f"{name} disables all hooks")
+        elif data and data.get("allowManagedHooksOnly") is True:
+            problems.append(f"{name} allows managed hooks only, so the user's hooks do not run")
+    for file, why in sorted((hook_files or {}).items()):
+        if why:
+            problems.append(f"the hook {file} cannot run: {why}")
+    if base is not None and base[0] != base[1]:
+        problems.append(f"this command runs from {base[0] or 'a checkout'}, not the pinned base {base[1][:12]}")
     if not recorders_built:
-        problems.append("the round recorders and the PR-create gate are not in this base (ADR 0104 PR B)")
+        problems.append("the round recorders and the ready gate are not in this base (ADR 0104 PR B)")
     if ledger_error:
         problems.append(f"the ledger is unreadable: {ledger_error}")
     if settings_error:

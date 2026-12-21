@@ -2164,13 +2164,17 @@ tm pass "PR edit: the reviewers"              "$(j $PR_EDIT_NAME "{$PR_REF,\"rev
 tm pass "PR edit: title, body and reviewers"  "$(j $PR_EDIT_NAME "{$PR_REF,\"title\":\"t\",\"body\":\"b\",\"reviewers\":[]}")"
 tm pass "PR edit: no change at all"           "$(j $PR_EDIT_NAME "{$PR_REF}")"
 tm pass "PR edit: an empty argument object"   "$(j $PR_EDIT_NAME '{}')"
-tm pass "PR edit: marking ready"              "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")"
+# Marking ready is judged only on gh pr ready, by guard-github's review gate (ADR 0105 decision 13).
+tm deny "PR edit: marking ready"              "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$PATH" . "review gate"
+tm deny "PR edit: draft as a string"          "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":\"false\"}")" "$PATH" . "review gate"
+tm deny "PR edit: draft null"                 "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":null}")" "$PATH" . "review gate"
+tm pass "PR edit: back to draft"              "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":true}")"
 tm pass "PR edit: marking draft"              "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":true}")"
 tm ask  "PR edit: closing"                    "$(j $PR_EDIT_NAME "{$PR_REF,\"state\":\"closed\"}")"
 tm ask  "PR edit: a new base"                 "$(j $PR_EDIT_NAME "{$PR_REF,\"base\":\"dev\"}")"
 tm ask  "PR edit: maintainer_can_modify"      "$(j $PR_EDIT_NAME "{$PR_REF,\"maintainer_can_modify\":true}")"
-tm pass "PR edit: a body with draft as well"  "$(j $PR_EDIT_NAME "{$PR_REF,\"body\":\"b\",\"draft\":false}")"
-tm ask  "PR edit: draft with a close"          "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false,\"state\":\"closed\"}")"
+tm deny "PR edit: a body with draft as well"  "$(j $PR_EDIT_NAME "{$PR_REF,\"body\":\"b\",\"draft\":false}")" "$PATH" . "review gate"
+tm deny "PR edit: draft with a close"          "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false,\"state\":\"closed\"}")" "$PATH" . "review gate"
 tm ask  "PR edit: an argument it does not know" "$(j $PR_EDIT_NAME "{$PR_REF,\"labels\":[\"x\"]}")"
 tm ask  "PR edit: a key that spells two allowed ones" "$(j $PR_EDIT_NAME "{$PR_REF,\"title\\nbody\":\"x\"}")"
 tm ask  "PR edit: arguments that are not an object" '{"tool_name":"mcp__github__update_pull_request","tool_input":["title"]}'
@@ -3081,7 +3085,7 @@ if command -v jq >/dev/null 2>&1; then
   tm pass "jq only: a read still passes"        "$MCP_READ"  "$STUB"
   tm ask  "jq only: a write asks"               "$MCP_WRITE" "$STUB"
   tm pass "jq only: a PR title edit passes"     "$(j $PR_EDIT_NAME "{$PR_REF,\"title\":\"t\"}")" "$STUB"
-  tm pass "jq only: marking a PR ready passes"   "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$STUB"
+  tm deny "jq only: marking a PR ready is denied" "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$STUB" . "review gate"
   tm ask  "jq only: closing a PR asks"           "$(j $PR_EDIT_NAME "{$PR_REF,\"state\":\"closed\"}")" "$STUB"
   tm pass "jq only: a draft create passes"       "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$STUB"
   tm pass "jq only: a comment passes"            "$(j $GH_COMMENT_NAME "{$CM,\"body\":\"b\"}")" "$STUB"
@@ -3112,7 +3116,7 @@ tm pass "python3 only: a read still passes"   "$MCP_READ"  "$STUB"
 tm ask  "python3 only: a write asks"          "$MCP_WRITE" "$STUB"
 tm ask  "python3 only: garbage payload asks"  'NOT JSON AT ALL' "$STUB"
 tm pass "python3 only: a PR title edit passes" "$(j $PR_EDIT_NAME "{$PR_REF,\"title\":\"t\"}")" "$STUB"
-tm pass "python3 only: marking a PR ready passes" "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$STUB"
+tm deny "python3 only: marking a PR ready is denied" "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$STUB" . "review gate"
 tm ask  "python3 only: closing a PR asks"        "$(j $PR_EDIT_NAME "{$PR_REF,\"state\":\"closed\"}")" "$STUB"
 tm pass "python3 only: a draft create passes"    "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$STUB"
 tm pass "python3 only: a reply passes"           "$(j $GH_REPLY_NAME "{$RP,\"body\":\"b\"}")" "$STUB"
@@ -3168,6 +3172,18 @@ printf '{"query":"mutation { \\u0064eleteRepositoryRuleset(input:{repositoryRule
 mkfifo "$GG/fifo"
 # Valid JSON with draft true, so only the size limit refuses it.
 python3 -c 'import json,sys; json.dump({"draft": True, "pad": "x" * 1100000}, open(sys.argv[1], "w"))' "$GG/big.json"
+# Marking a PR ready is judged by the review gate (ADR 0105 decision 13): outside an exempt repository it
+# asks GitHub and runs the reader. The ready cases run in GGC, a checkout on a feature branch whose origin,
+# o/r, the instance GGI exempts, so they stay off the network; the gate itself is in test_review_gate.py.
+GGC="$CPTMP/guard-github-checkout"
+GGI="$CPTMP/guard-github-instance"
+mkdir -p "$GGC" "$GGI/rules"
+git -C "$GGC" init -q -b main
+git -C "$GGC" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$GGC" switch -q -c feature/x
+git -C "$GGC" remote add origin https://github.com/o/r.git
+printf '{"schema_version":1,"repo":"o/instance","base":{"repo":"o/base","sha":"%s"},"review_loop":{"exempt":["o/r"]}}' \
+  "$(printf '0%.0s' $(seq 40))" > "$GGI/instance.json"
 gg_payload() { # gg_payload <command> [cwd]  — a Bash payload with a cwd
   python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$1" "${2:-$GG}"
 }
@@ -3188,6 +3204,14 @@ GUARD_TESTS_JOBS="${GUARD_TESTS_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 TG_OUT="$CPTMP/tg-results"
 mkdir -p "$TG_OUT"
 tg_n=0 tg_running=0 tg_flushed=0
+tgc() { # tgc <expected-exit> <command> [label]  — a ready-mark case, run in the exempt checkout GGC
+  local want="$1" label="${3:-$2}" command="$2"
+  tg_n=$((tg_n+1))
+  if (( tg_running >= GUARD_TESTS_JOBS )); then wait -n; tg_running=$((tg_running-1)); fi
+  ( export TRIMTAB_INSTANCE="$GGI"; t guard-github.sh "$want" "$label" "$(gg_payload "$command" "$GGC")" "$GGC" ) \
+    > "$TG_OUT/$(printf '%05d' "$tg_n")" &
+  tg_running=$((tg_running+1))
+}
 tg() { # tg <expected-exit> <command> [label]  — one guard-github case, run in the fixture
   local want="$1" label="${3:-$2}" command="$2"
   tg_n=$((tg_n+1))
@@ -3340,7 +3364,14 @@ tg 0 'gh pr review 12 --approve=false --comment -b x'
 tg 0 'gh pr review 12 --comment -b "please approve"'
 tg 0 'gh pr review 12 -r -b x'
 tg 0 'gh pr review 12 -b --approve'                      'gh pr review -b --approve (the body is "--approve")'
-tg 0 'gh pr ready 12'
+tgc 0 'gh pr ready 12'                                   'a ready mark in an exempt repository'
+tg 2 'gh pr ready 12'                                    'the review gate: not a checkout it can judge'
+tgc 2 'gh pr ready 12 -R x/y'                            'a ready mark in a repository the instance does not exempt'
+tgc 2 "script -qc 'gh pr ready 12' /dev/null"            'a ready mark in text read only naively'
+tgc 2 'gh alias set rd "pr ready 12"'                    'an alias that marks a PR ready'
+tgc 2 'gh api -X PATCH repos/x/y/pulls/12 -F draft=false' 'a REST ready mark in another repository'
+tgc 0 'gh api -X PATCH repos/o/r/pulls/12 -F draft=false' 'a REST ready mark in an exempt repository'
+tgc 2 "gh api graphql -f query='mutation { markPullRequestReadyForReview(input:{pullRequestId:\"x\"}) { clientMutationId } }'" 'the GraphQL ready mutation'
 tg 0 'gh pr ready 12 --undo'
 tg 0 'gh pr view 12 --json reviews'
 # --- REST: a PR create sends a typed draft of true ---------------------------
