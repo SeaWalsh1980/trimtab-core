@@ -26,9 +26,7 @@
 #     conversation and says resolve (unresolve
 #     removed first, any case)                      -> deny
 #     merge_pull_request                            -> deny
-#     [args] create_pull_request                    -> deny (a non-draft as such; a draft
-#                                                      too: the review gate judges only
-#                                                      gh pr create --draft, ADR 0105)
+#     [args] create_pull_request                    -> deny unless draft is true
 #     [args] pull_request_review_write,
 #     create_pull_request_review,
 #     create_and_submit_pull_request_review,
@@ -57,10 +55,11 @@
 #   __message_coordinator, by exact full name
 #   (HEARTHBOT_ALLOW below, ADR 0089, 0090, 0091)   -> pass
 #   [args] mcp__github__update_pull_request
-#   (PR_EDIT below, ADR 0034, ADR 0052)             -> pass when it sets only
-#                                                      title, body, reviewers or
-#                                                      the draft flag; ask
-#                                                      otherwise
+#   (PR_EDIT below, ADR 0034, ADR 0052)             -> deny when it marks the PR
+#                                                      ready (ADR 0105); pass when
+#                                                      it sets only title, body,
+#                                                      reviewers or draft true;
+#                                                      ask otherwise
 #   [args] mcp__github__create_pull_request
 #   (PR_CREATE below, ADR 0052)                     -> a draft, the denies above
 #                                                      having refused any other:
@@ -200,6 +199,7 @@ gh_args() {
       .tool_input as $a
       | if ($a | type) != "object" then "no-object"
         elif $mode == "create" then (if $a.draft == true then "draft" else "not-draft" end)
+        elif $mode == "ready" then (if ($a | has("draft")) and $a.draft != true then "ready" else "stays-draft" end)
         elif $mode == "issue" then (if $a.method == "create" or $a.method == "update" then "listed" else "unlisted" end)
         elif ($a | has("event")) and ($a.event | type) != "string" then "unreadable"
         elif ($a | has("event")) and ($a.event | ascii_upcase | explode | map(select(. != 32 and (. < 9 or . > 13))) | implode) == "APPROVE" then "approve"
@@ -219,6 +219,8 @@ if not isinstance(a, dict):
     v = "no-object"
 elif mode == "create":
     v = "draft" if a.get("draft") is True else "not-draft"
+elif mode == "ready":
+    v = "ready" if "draft" in a and a["draft"] is not True else "stays-draft"
 elif mode == "issue":
     v = "listed" if a.get("method") in ("create", "update") and isinstance(a.get("method"), str) else "unlisted"
 elif "event" in a and not isinstance(a["event"], str):
@@ -442,13 +444,14 @@ PR_EDIT=(
   mcp__github__update_pull_request
 )
 for allowed in "${PR_EDIT[@]}"; do
-  [[ "$name" == "$allowed" ]] \
-    && pr_args_answer '["owner","repo","pullNumber","title","body","reviewers","draft"]' "the title, body, reviewers or draft flag (state, base or another)"
+  [[ "$name" == "$allowed" ]] || continue
+  # Marking a PR ready is judged by guard-github's review gate, on `gh pr ready` (ADR 0105 decision 13).
+  [[ "$(gh_args ready)" != ready ]] \
+    || deny "$name may mark the PR ready for review, which only gh pr ready does, where guard-github's review gate judges it (ADR 0105). Edit the title or body here; mark it ready with gh pr ready from the PR's checkout."
+  pr_args_answer '["owner","repo","pullNumber","title","body","reviewers","draft"]' "the title, body, reviewers or draft flag (state, base or another)"
 done
-# Opening a PR. The deny above refuses anything but a draft; this check asks the
+# Opening a PR. The deny above refuses anything but a draft; this pass asks the
 # same question again, so a guard that lost that deny cannot pass a non-draft.
-# A draft is denied too: a PR opens through gh pr create --draft, where
-# guard-github's review gate reads the loop's verdict (ADR 0105 decision 1).
 PR_CREATE=(
   mcp__github__create_pull_request
 )
@@ -456,7 +459,7 @@ for allowed in "${PR_CREATE[@]}"; do
   [[ "$name" == "$allowed" ]] || continue
   [[ "$(gh_args create)" == draft ]] \
     || deny "$name is not a draft whose arguments could be read, so it is denied (fail closed, ADR 0052)."
-  deny "$name opens a PR outside the review gate, so it is denied: open it with gh pr create --draft, which guard-github judges (ADR 0105)."
+  pr_args_answer '["owner","repo","title","body","head","base","draft"]' "the repository, title, body, branches or draft flag (maintainer_can_modify, reviewers or another)"
 done
 # A comment on a PR or issue, and a reply to a review comment. A reaction, or a
 # comment_id that aims one, is not on the lists and asks.

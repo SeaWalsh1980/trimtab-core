@@ -2,7 +2,7 @@
 limits and the one PR comment.
 
 Pure: no I/O. `trimtab.reviewround_reader` reads the ledger, git and GitHub and calls these, as `planfacts`
-does for `planreview` (ARC-3). The verdict is never stored: the command and the PR-create guard (PR B) call the
+does for `planreview` (ARC-3). The verdict is never stored: the command and the ready gate (PR B) call the
 same `decide` on the same facts, so they cannot disagree. Standard library only (ENG-3), and it imports only
 pure modules (`planreview`, `planrows`, `reviewfindings`, `reviewround_shape`), never the ledger's storage, so a
 hook that runs Python with `-I -S` can load it. The caller passes the instance's markers, the dependency
@@ -571,7 +571,7 @@ def enforcement_problems(*, recorders_built: bool, ledger_error: str, settings: 
     if base is not None and base[0] != base[1]:
         problems.append(f"this command runs from {base[0] or 'a checkout'}, not the pinned base {base[1][:12]}")
     if not recorders_built:
-        problems.append("the round recorders and the PR-create gate are not in this base (ADR 0104 PR B)")
+        problems.append("the round recorders and the ready gate are not in this base (ADR 0104 PR B)")
     if ledger_error:
         problems.append(f"the ledger is unreadable: {ledger_error}")
     if settings_error:
