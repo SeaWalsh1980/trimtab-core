@@ -187,6 +187,52 @@ def made(sha, session):
     return rr.SessionEvent(type="commit", session=session, sha=sha)
 
 
+AGENT = ("agent", "agent@example.invalid")
+
+
+class Identity(unittest.TestCase):
+    def bound(self, authors, agent=AGENT, user=frozenset()):
+        return rr.bind([made(C1, S1), call(S1, H1)], (C1, C2), H1, frozenset(), user=user,
+                       authors=authors, agent=agent)
+
+    def test_a_session_commit_by_the_agents_identity_is_no_mismatch(self):
+        who = self.bound({C1: AGENT}, user=frozenset({C2}))
+
+        self.assertEqual(decide([round_()], authorship=who).kind, "done")
+
+    def test_a_session_commit_by_another_author_stops_the_loop(self):
+        who = self.bound({C1: ("someone", "someone@example.invalid")})
+
+        v = decide([round_()], authorship=who)
+
+        self.assertEqual((v.kind, v.code), ("stop", "author_mismatch"))
+
+    def test_an_email_differing_only_in_case_is_the_same_identity(self):
+        who = self.bound({C1: ("agent", "Agent@Example.invalid")})
+
+        self.assertEqual(who.mismatch, "")
+
+    def test_a_name_differing_only_in_case_is_another_identity(self):
+        who = self.bound({C1: ("Agent", "agent@example.invalid")})
+
+        self.assertIn(C1[:12], who.mismatch)
+
+    def test_no_agent_identity_set_stops_a_change_with_session_commits(self):
+        who = self.bound({C1: AGENT}, agent=None)
+
+        self.assertIn("agent_git", who.mismatch)
+
+    def test_a_change_with_no_session_commits_needs_no_agent_identity(self):
+        who = rr.bind([call(S1, H1)], (C2,), H1, frozenset(), user=frozenset({C2}), authors={}, agent=None)
+
+        self.assertEqual(decide([round_()], authorship=who).kind, "done")
+
+    def test_the_users_commits_are_not_held_to_the_agents_identity(self):
+        who = self.bound({C1: AGENT, C2: ("user", "user@example.invalid")}, user=frozenset({C2}))
+
+        self.assertEqual(who.mismatch, "")
+
+
 class Bind(unittest.TestCase):
     def test_the_session_with_a_call_on_the_head_owns_its_recorded_commits(self):
         who = rr.bind([made(C1, S1), call(S1, H1)], (C1,), H1, frozenset())

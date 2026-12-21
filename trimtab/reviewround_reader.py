@@ -24,8 +24,10 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
+import urllib.parse
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
@@ -36,6 +38,7 @@ from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
+MAX_RULE_FILES = 500  # under the project's rules directory at one commit
 GH_TIMEOUT = 20
 # Whether the recorders and the PR-create gate this command relies on are in this base. ADR 0104 PR B sets it.
 RECORDERS_BUILT = False
@@ -70,7 +73,7 @@ class Facts:
         self._changes: dict[tuple[str, str], tuple[Change, ...]] = {}
         self._triage_config: tuple[object, str] | None = None
         self._required: dict[tuple[str, str], tuple[frozenset, str]] = {}
-        self._rules: tuple[list, str] | None = None
+        self._rules: dict[str, tuple[list, str]] = {}
 
     def _git(self, *args: str) -> str:
         try:
@@ -83,6 +86,19 @@ class Facts:
 
     def merge_base(self, head: str) -> str:
         return self._git("merge-base", "--end-of-options", self.sha(self.base), head).strip()
+
+    def authors(self, commits: frozenset[str]) -> dict[str, tuple[str, str]]:
+        """Each commit's author (name, email), as the commit object records it, mailmap not applied."""
+        if not commits:
+            return {}
+        out = self._git("show", "-s", "--no-mailmap", "--format=%H%x00%an%x00%ae", "--end-of-options",
+                        *sorted(commits))
+        found = {}
+        for line in out.splitlines():
+            sha, _, rest = line.partition("\0")
+            name, _, email = rest.partition("\0")
+            found[sha] = (name, email)
+        return found
 
     def commits(self, base: str, head: str) -> tuple[str, ...]:
         out = self._git("rev-list", f"--max-count={MAX_COMMITS + 1}", "--end-of-options", f"{base}..{head}").split()
@@ -167,39 +183,20 @@ class Facts:
         finally:
             objects.close()
 
-    def differs_from_head(self, paths: tuple[str, ...]) -> bool:
-        """Whether the work tree under `paths` holds anything but HEAD's files there, byte for byte. Compared
-        directly, not asked of `git status`, so no index flag, exclude, cache or repository setting can hide a
-        change: a file HEAD lacks, one it has that is gone, a changed byte, or a link where a file was."""
-        tree = self._tree("HEAD", list(paths))
-        if any(kind != "blob" for _, kind, _ in tree.values()):
-            return True  # a submodule here cannot be compared byte for byte
-        on_disk: dict[str, Path] = {}
-        for top in paths:
-            start = self.root / top
-            try:
-                st = os.lstat(start)
-            except FileNotFoundError:
-                continue
-            if not stat.S_ISDIR(st.st_mode):
-                on_disk[top] = start
-                continue
-            for folder, dirs, files in os.walk(start, followlinks=False):
-                links = [d for d in dirs if os.path.islink(os.path.join(folder, d))]  # an entry, never entered
-                for name in (*files, *links):
-                    full = Path(folder) / name
-                    on_disk[full.relative_to(self.root).as_posix()] = full
-        if set(on_disk) != set(tree):
-            return True
+    def _materialise(self, commit: str, paths: list[str], top: Path) -> None:
+        """Write the regular files under `paths` at `commit` into `top`, as raw blobs. Links and submodules
+        are left out, so nothing outside `top` is read through them; at most MAX_RULE_FILES files."""
+        tree = {n: e for n, e in self._tree(commit, paths).items() if e[1] == "blob" and e[0] in ("100644", "100755")}
+        if len(tree) > MAX_RULE_FILES:
+            raise ReadError(f"more than {MAX_RULE_FILES} files under {', '.join(paths)} at {commit[:12]}")
         bodies = self._blobs({n: sha for n, (_, _, sha) in tree.items()})
-        for name, full in on_disk.items():
-            st = os.lstat(full)
-            if stat.S_ISLNK(st.st_mode):
-                if tree[name][0] != "120000" or os.fsencode(os.readlink(full)) != bodies[name]:
-                    return True
-            elif not stat.S_ISREG(st.st_mode) or tree[name][0] == "120000" or full.read_bytes() != bodies[name]:
-                return True
-        return False
+        for name, body in bodies.items():
+            rel = PurePosixPath(name)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ReadError(f"git named a file outside the repository: {name!r}")
+            target = top.joinpath(*rel.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
 
     def line_reader(self, commit: str):
         """A `read_line(path, n)` over the files at `commit`, each file read once, as raw blobs."""
@@ -227,25 +224,29 @@ class Facts:
         except (roots.InstanceNotSet, roots.InstanceInvalid, OSError) as err:
             raise ReadError(f"the instance: {err}") from err
 
-    def rules(self) -> tuple[list, str]:
-        """The rule corpus and the project's rules directory, read once. The project's rule files are read from
-        the work tree, not the round's head (ADR 0104: PR B reads them at the head)."""
-        if self._rules is None:
+    def rules(self, commit: str) -> tuple[list, str]:
+        """The rule corpus and the project's rules directory at `commit`, once per commit. The project lock
+        and rule files are read from the commit's tree into a temporary directory, deleted after, never from
+        the work tree, so an uncommitted edit chooses nothing (ADR 0105 decision 10)."""
+        if commit not in self._rules:
             try:
-                lock, problems = project_config.load(self.root)
-                if problems:
-                    raise ReadError(f"the project's .claude/trimtab.json: {problems[0]}")
-                rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
-                # Read from the work tree, so it must hold what HEAD holds there: an uncommitted edit to the
-                # rules or the project lock would otherwise choose the review it is judged by.
-                if self.differs_from_head((project_config.PATH, rules_dir)):
-                    raise ReadError(f"the work tree's project configuration or {rules_dir} differs from HEAD; "
-                                    "commit or discard that change first")
-                base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
-                self._rules = (rules_for.corpus(self.root, rules_dir, base_root), rules_dir)
+                with tempfile.TemporaryDirectory(prefix="trimtab-review-rules-") as tmp:
+                    top = Path(tmp)
+                    self._materialise(commit, [project_config.PATH], top)
+                    lock, problems = project_config.load(top)
+                    if problems:
+                        raise ReadError(f"the project's {project_config.PATH} at {commit[:12]}: {problems[0]}")
+                    rules_dir = lock.rules_dir if lock else project_config.ProjectConfig.rules_dir
+                    self._materialise(commit, [rules_dir], top)
+                    base_root = roots.instance_root(None, self.environ) if self.environ.get(roots.ENV) else None
+                    if base_root is not None and base_root.resolve() == self.root.resolve():
+                        # The instance repository itself: its own rules/ are read at the commit as well.
+                        self._materialise(commit, ["rules"], top)
+                        base_root = top
+                    self._rules[commit] = (rules_for.corpus(top, rules_dir, base_root), rules_dir)
             except (OSError, ValueError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
-                raise ReadError(f"the harness rules: {err}") from err
-        return self._rules
+                raise ReadError(f"the harness rules at {commit[:12]}: {err}") from err
+        return self._rules[commit]
 
     def items(self, base: str, head: str) -> str:
         """The harness items triage takes for base..head, as the review-triage skill's step 3 derives them
@@ -253,7 +254,7 @@ class Facts:
         deleted or renamed away included. Never read from the model, so the recomputed selection is the floor
         the recorded passes must cover."""
         paths = sorted({c.path for c in self.changes(base, head)})
-        rules, _ = self.rules()
+        rules, _ = self.rules(head)
         try:
             reached = {r.source: r for matched in rules_for.governing(paths, rules, self.root).values()
                        for r in matched if not r.always}
@@ -321,14 +322,130 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
     return tuple(out)
 
 
-def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...]) -> reviewround.Authorship:
+def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...],
+                found: instance.InstanceFile) -> reviewround.Authorship:
     try:
         events = facts.ledger.session_events()
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
     typed = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
                                       sha=e.get("sha", "")) for e in events]
-    return reviewround.bind(typed, facts.commits(base, head), head, frozenset(r.head for r in rounds))
+    commits, heads = facts.commits(base, head), frozenset(r.head for r in rounds)
+    first = reviewround.bind(typed, commits, head, heads)
+    if first.unbound:
+        return first  # a stop whoever wrote the commits: no server read is needed to say so
+    others = tuple(c for c in commits if c not in first.session)
+    user = _user_commits(facts.repo, facts.branch, others, found.admin)
+    agent = (found.agent_git.name, found.agent_git.email) if found.agent_git else None
+    return reviewround.bind(typed, commits, head, heads, user=user, authors=facts.authors(first.session),
+                            agent=agent)
+
+
+ZERO_SHA = "0" * 40
+SHA = re.compile(r"[0-9a-f]{40}")
+SIGNED_BATCH = 100  # commits asked about in one GraphQL query
+MAX_PUSH_COMPARES = 10  # ENG-6.4: the admin's pushes compared on the server, newest first; older ones count none
+PUSH_TYPES = frozenset({"push", "force_push", "branch_creation"})
+
+
+def _gh_json(args: list[str], what: str) -> object:
+    """One GET through `gh api`, its JSON body; any failure is a failed read (SEC-2.5), never an empty answer."""
+    try:
+        done = _gh(["api", *args])
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise ReadError(f"{what} could not be read ({type(err).__name__})") from err
+    if done.returncode != 0:
+        raise ReadError(f"{what} could not be read (gh exited {done.returncode})")
+    try:
+        return json.loads(done.stdout)
+    except ValueError as err:
+        raise ReadError(f"{what}: GitHub's answer is not JSON") from err
+
+
+def _user_commits(repo: str, branch: str, candidates: tuple[str, ...],
+                  admin: str | None) -> frozenset[str]:
+    """The candidates a server fact shows the admin wrote (ADR 0105 decision 10): GitHub verifies the commit's
+    signature with the admin as both signer and author, or the admin's own push to this branch brought it, as
+    GitHub compares that push. The local commit graph decides none of it: grafts or a commit-graph file the agent
+    can write would make a push seem to hold the agent's commit. No admin named credits nothing."""
+    if not candidates or admin is None:
+        return frozenset()
+    signed = _signed_by(repo, candidates, admin)
+    rest = frozenset(candidates) - signed
+    return signed | (_pushed_by(repo, branch, rest, admin) if rest else frozenset())
+
+
+def _signed_by(repo: str, candidates: tuple[str, ...], admin: str) -> frozenset[str]:
+    owner, name = repo.split("/")
+    out: set[str] = set()
+    for start in range(0, len(candidates), SIGNED_BATCH):
+        batch = candidates[start:start + SIGNED_BATCH]
+        if not all(SHA.fullmatch(c) for c in batch):
+            raise ReadError("a commit id is not 40 hex digits")
+        fields = " ".join(f'c{i}: object(oid: "{c}") {{ ... on Commit {{ oid author {{ user {{ login }} }} '
+                          f'signature {{ isValid signer {{ login }} }} }} }}' for i, c in enumerate(batch))
+        query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        body = _gh_json(["graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}"],
+                        "the commits' signatures")
+        found = body.get("data", {}).get("repository") if isinstance(body, dict) else None
+        if not isinstance(found, dict) or (isinstance(body, dict) and body.get("errors")):
+            raise ReadError("the commits' signatures: GitHub's answer has no repository")
+        for value in found.values():
+            if isinstance(value, dict) and value.get("oid") in batch and _is_admin(value, admin):
+                out.add(value["oid"])
+    return frozenset(out)
+
+
+def _is_admin(commit: dict, admin: str) -> bool:
+    sig, author = commit.get("signature") or {}, (commit.get("author") or {}).get("user") or {}
+    signer = (sig.get("signer") or {}).get("login")
+    return sig.get("isValid") is True and isinstance(signer, str) and isinstance(author.get("login"), str) \
+        and signer.casefold() == admin.casefold() == author["login"].casefold()
+
+
+def _default_branch(repo: str) -> str:
+    body = _gh_json([f"repos/{repo}"], "the repository's default branch")
+    name = body.get("default_branch") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ReadError("the repository's default branch: GitHub's answer has none")
+    return name
+
+
+def _pushed_by(repo: str, branch: str, candidates: frozenset[str], admin: str) -> frozenset[str]:
+    ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
+    who = urllib.parse.quote(admin, safe="")
+    events = _gh_json([f"repos/{repo}/activity?ref={ref}&actor={who}&per_page=100&direction=desc"],
+                      "the branch's push activity")
+    if not isinstance(events, list):
+        raise ReadError("the branch's push activity: GitHub's answer is not a list")
+    out: set[str] = set()
+    compared = 0
+    default = ""  # read once, only for a push that created the branch
+    for event in events:
+        if out >= candidates or compared >= MAX_PUSH_COMPARES:
+            break
+        if not isinstance(event, dict) or event.get("activity_type") not in PUSH_TYPES:
+            continue
+        actor = (event.get("actor") or {}).get("login")
+        before, after = event.get("before"), event.get("after")
+        if not (isinstance(actor, str) and actor.casefold() == admin.casefold()
+                and isinstance(before, str) and isinstance(after, str)
+                and SHA.fullmatch(before) and SHA.fullmatch(after)):
+            continue
+        if before == ZERO_SHA:
+            # The push created the branch: its commits are those the server's default branch lacks. The local
+            # base is the agent's to choose, so it never bounds what the admin is credited with.
+            default = default or _default_branch(repo)
+            since = urllib.parse.quote(default, safe="")
+        else:
+            since = before
+        compared += 1
+        body = _gh_json([f"repos/{repo}/compare/{since}...{after}?per_page=250"], "an admin push's commits")
+        listed = body.get("commits") if isinstance(body, dict) else None
+        if not isinstance(listed, list):
+            raise ReadError("an admin push's commits: GitHub's answer has no commit list")
+        out |= {c["sha"] for c in listed if isinstance(c, dict) and c.get("sha") in candidates}
+    return frozenset(out)
 
 
 def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], head: str,
@@ -342,26 +459,30 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
     base_lines = facts.lines_at(base, sorted({c.path for c in fixes if reviewround.TEST_FILE.search(c.path)}))
     markers, thresholds = limits
     return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
-                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules()[1],
+                                   manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules(base)[1],
                                    instance_repo=facts.is_instance())
 
 
-def _limits(environ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
-    markers and no threshold. No instance named, or one that cannot be read, is a failed read (ENG-2): the
-    thresholds would be unknown, and a lowered one would pass."""
+def _instance(environ) -> instance.InstanceFile:
+    """The instance file. No instance named, or one that cannot be read, is a failed read (ENG-2): the fix
+    thresholds, the admin and the agent's identity would be unknown, and a lowered threshold would pass."""
     try:
-        found = instance.load(roots.instance_root(None, environ))
+        return instance.load(roots.instance_root(None, environ))
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:
         raise ReadError(f"the instance: {err}") from err
+
+
+def _limits(found: instance.InstanceFile) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The fix limits' (markers, thresholds): the instance's `fix_limits` when it sets them, else E18's default
+    markers and no threshold."""
     if found.fix_limits is None:
         return instance.DEFAULT_FIX_MARKERS, ()
     return found.fix_limits.markers, found.fix_limits.thresholds
 
 
 def _gh(args: list[str]) -> subprocess.CompletedProcess:
-    """One `gh` call: the one network read this command makes (a GET), by a root-owned `gh` only, so nothing on
-    PATH decides what is withheld."""
+    """One `gh` call, a read (a GET, or a GraphQL query), by a root-owned `gh` only, so nothing on PATH decides
+    what is withheld."""
     try:
         gh = trusted("gh")
     except ToolError as err:
@@ -491,11 +612,12 @@ def main(argv: list[str], environ=os.environ) -> int:
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
         rounds = _rounds(facts, base)
-        breaches = _breaches(facts, base, rounds, head, _limits(environ))
+        found = _instance(environ)
+        breaches = _breaches(facts, base, rounds, head, _limits(found))
         if args.action == "check-fixes":
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
-        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds), breaches, scan=NO_SCAN)
+        v = reviewround.decide(head, rounds, _authorship(facts, base, head, rounds, found), breaches, scan=NO_SCAN)
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
             return 0
