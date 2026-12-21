@@ -529,6 +529,16 @@ class Scan(Command):
 
         self.assertEqual((code, out), (2, ""))
 
+    def test_an_empty_blob_id_from_github_decides_nothing(self):
+        # An empty id would equal blob_at's "" for a workflow missing at the head.
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._gh",
+                        return_value=mock.Mock(returncode=0, stdout=json.dumps({"sha": ""}))):
+            code, out, _ = self.run_cli("verdict")
+
+        self.assertEqual((code, out), (2, ""))
+
     def test_a_change_to_a_scanner_exemption_list_stops(self):
         head = commit(self.repo, ".gitleaks.toml", "[allowlist]\n")
         self.head = head
@@ -642,6 +652,18 @@ class StatusLayers(Command):
             {"matcher": "Bash", "hooks": [{"type": "command", "command": f'"{hook}"'}]}]}}))
 
         self.assertTrue(any(f"{hook} is not executable" in p for p in self.problems()))
+
+    def test_managed_settings_on_a_platform_whose_path_is_not_read_are_unreadable(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform):
+                _, data, error = reviewround_reader._managed_layer(platform)
+
+                self.assertEqual((data, bool(error)), (None, True))
+
+    def test_managed_settings_on_linux_are_read_from_their_path(self):
+        name, _, _ = reviewround_reader._managed_layer("linux")
+
+        self.assertEqual(name, str(reviewround_reader.MANAGED_SETTINGS))
 
     def test_a_command_run_from_outside_the_pinned_base_is_a_problem(self):
         self.assertTrue(any("not the pinned base" in p for p in self.problems()))

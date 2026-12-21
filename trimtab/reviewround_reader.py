@@ -46,7 +46,7 @@ RECORDERS_BUILT = True
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
 # one, the scan is never shown to pass, so no head is `done`.
-MANAGED_SETTINGS = Path("/etc/claude-code/managed-settings.json")
+MANAGED_SETTINGS = Path("/etc/claude-code/managed-settings.json")  # Linux's; the only platform these machines run
 # What a scan job reads from the repository besides its workflow: local actions, other workflows it calls, and
 # the scanners' exemption lists (SEC-7). A change touching any of them is not judged by its own scan.
 SCAN_INPUT_DIRS = (".github/",)
@@ -503,7 +503,7 @@ def _scan(facts: Facts, base: str, head: str, found: instance.InstanceFile) -> s
     entry = facts.blob_at(head, scan.workflow)
     default = _gh_json([f"repos/{facts.repo}/contents/{urllib.parse.quote(scan.workflow)}"],
                        "the default branch's secret-scan workflow")
-    if not isinstance(default, dict) or not isinstance(default.get("sha"), str):
+    if not isinstance(default, dict) or not isinstance(default.get("sha"), str) or not default["sha"]:
         raise ReadError("the default branch's secret-scan workflow: GitHub's answer has no blob")
     if entry != default["sha"]:
         return f"{scan.workflow} at the head is not the default branch's"
@@ -571,6 +571,15 @@ def _settings(path: Path) -> tuple[dict | None, str]:
     return (data, "") if isinstance(data, dict) else (None, "not a JSON object")
 
 
+def _managed_layer(platform: str) -> tuple[str, dict | None, str]:
+    """The managed settings layer as (name, data, error). Only Linux's path is read; on another platform the
+    layer is reported unreadable, so `status` fails closed rather than calling the guards enforced unseen."""
+    if not platform.startswith("linux"):
+        return ("managed settings", None, f"only Linux's {MANAGED_SETTINGS} is read, and this platform is {platform}")
+    return (str(MANAGED_SETTINGS), *_settings(MANAGED_SETTINGS)) if MANAGED_SETTINGS.exists() \
+        else (str(MANAGED_SETTINGS), None, "")
+
+
 def status(facts: Facts, config: Path, environ) -> dict:
     """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live. Reads the
     facts; `reviewround.enforcement_problems` judges them."""
@@ -583,8 +592,8 @@ def status(facts: Facts, config: Path, environ) -> dict:
     settings = config / "settings.json"
     data, unreadable = _settings(settings)
     layers = [(str(p), *_settings(p)) if p.exists() else (str(p), None, "")
-              for p in (facts.root / ".claude" / "settings.json", facts.root / ".claude" / "settings.local.json",
-                        MANAGED_SETTINGS)]
+              for p in (facts.root / ".claude" / "settings.json", facts.root / ".claude" / "settings.local.json")]
+    layers.append(_managed_layer(sys.platform))
     try:
         found, instance_problems = instance.load(roots.instance_root(None, environ)), []
     except (instance.InstanceFileError, roots.InstanceNotSet, roots.InstanceInvalid) as err:

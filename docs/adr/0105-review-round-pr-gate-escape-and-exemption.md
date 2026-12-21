@@ -134,6 +134,9 @@ when the PR that carries B5 merges.
     a commit-graph file the agent can write would make seem to hold the agent's commits. Any failed read decides
     nothing. `status` checks every settings layer (user, project, local,
     managed), that each hook file exists and is executable, and that the command is installed from the pinned base.
+    The managed layer is read only at Linux's path, the only platform these machines run; on another platform
+    `status` reports it unreadable. Project and local layers are checked for disabling flags only: Claude Code
+    adds their hooks to the user's, so they cannot remove a guard.
 11. **Issue runs (Q5).** No hook-readable signal marks an autonomous issue run today, so the escape cannot exclude
     one mechanically. Accepted: only the operator can export the variable, and the issue-run rules forbid an
     unreviewed PR. Raised upstream as harness feedback, with the AGW-2 marker gap and RVL-1 naming no scanner.
