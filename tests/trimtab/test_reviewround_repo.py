@@ -83,6 +83,14 @@ class Choose(unittest.TestCase):
 
         self.assertEqual(rr.choose(rr.parse_config(raw)), REPO)
 
+    def test_a_push_rewrite_hidden_behind_a_longer_same_repository_rewrite_is_refused(self):
+        raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
+               "url.git@github.com:owner/.insteadof\nhttps://github.com/owner/\0"
+               "url.https://github.com/attacker/.pushinsteadof\nhttps://github.com/\0")
+
+        with self.assertRaises(RepoError):
+            rr.choose(rr.parse_config(raw))
+
     def test_the_longest_matching_prefix_decides(self):
         raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
                "url.git@github.com:.insteadof\nhttps://github.com/\0"

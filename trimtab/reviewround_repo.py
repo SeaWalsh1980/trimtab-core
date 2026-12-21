@@ -19,7 +19,7 @@ _URL = re.compile(
 REMOTE_KEY = re.compile(r"^remote\.(?P<remote>.+)\.(?P<field>url|pushurl|gh-resolved)$", re.I)
 # `url.<base>.insteadOf` rewrites a remote's URL before git or gh uses it, so the literal URL is not where the
 # push goes. Kept under the remote name REWRITE.
-REWRITE_KEY = re.compile(r"^url\.(?P<base>.+)\.(?:insteadof|pushinsteadof)$", re.I)
+REWRITE_KEY = re.compile(r"^url\.(?P<base>.+)\.(?P<kind>insteadof|pushinsteadof)$", re.I)
 REWRITE = "\0rewrites"
 CONFIG_PATTERN = r"^(remote\..*\.(url|pushurl|gh-resolved)|url\..*\.(insteadof|pushinsteadof))$"
 
@@ -45,7 +45,7 @@ def parse_config(raw: str) -> dict[str, dict[str, list[str]]]:
         if m:
             out.setdefault(m["remote"], {}).setdefault(m["field"].lower(), []).append(value)
         elif (m := REWRITE_KEY.fullmatch(key)):
-            out.setdefault(REWRITE, {}).setdefault("rule", []).append(f"{m['base']}\n{value}")
+            out.setdefault(REWRITE, {}).setdefault(m["kind"].lower(), []).append(f"{m['base']}\n{value}")
     return out
 
 
@@ -59,7 +59,9 @@ def _rewritten(url: str, rules: list[tuple[str, str]]) -> str:
 def choose(remotes: dict[str, dict[str, list[str]]]) -> str | None:
     """The repository, or None when the checkout has no GitHub remote at all. Raises RepoError when the
     answer would be a choice."""
-    rules = [tuple(r.split("\n", 1)) for r in remotes.get(REWRITE, {}).get("rule", [])]
+    rules = [tuple(r.split("\n", 1)) for r in remotes.get(REWRITE, {}).get("insteadof", [])]
+    # A pushInsteadOf takes precedence for a push over any insteadOf, so one that matches refuses outright.
+    pushes = [r.split("\n", 1)[1] for r in remotes.get(REWRITE, {}).get("pushinsteadof", [])]
     named: dict[str, set[str]] = {}
     for remote, fields in remotes.items():
         if remote == REWRITE:
@@ -67,6 +69,8 @@ def choose(remotes: dict[str, dict[str, list[str]]]) -> str | None:
         urls = fields.get("url", []) + fields.get("pushurl", [])
         # A rewrite that keeps the GitHub repository (the common HTTPS-to-SSH one) changes only the transport.
         # One that changes it, or leaves no GitHub repository, means the URL is not where the push goes.
+        if any(url.startswith(prefix) for url in urls for prefix in pushes):
+            raise RepoError(f"a url.*.pushInsteadOf rewrites remote {remote!r}, so its URL is not where it pushes")
         for url in urls:
             used = _rewritten(url, rules)
             if used != url and (github_repo(used) or "").casefold() != (github_repo(url) or "\0").casefold():
