@@ -92,9 +92,16 @@ class Choose(unittest.TestCase):
             rr.choose(rr.parse_config(raw))
 
     def test_a_second_remote_on_github_in_a_form_not_read_is_refused(self):
-        for url in ("git://github.com/other/proj", "http://github.com/other/proj", "https://github.com:443/other/proj"):
+        for url in ("git://github.com/other/proj", "http://github.com/other/proj", "https://github.com:443/other/proj",
+                    "https://github.com./other/proj", "https://www.github.com/other/proj", "git@GitHub.com.:other/proj",
+                    "ssh://git@ssh.github.com:443/other/proj"):
             with self.subTest(url=url), self.assertRaises(RepoError):
                 rr.choose({"origin": {"url": [f"https://github.com/{REPO}"]}, "mirror": {"url": [url]}})
+
+    def test_a_remote_gh_prefers_over_origin_is_refused_whatever_its_url(self):
+        for name in ("upstream", "github", "Upstream"):
+            with self.subTest(name=name), self.assertRaises(RepoError):
+                rr.choose({"origin": {"url": [f"https://github.com/{REPO}"]}, name: {"url": ["gh-alias:other/proj"]}})
 
     def test_a_remote_on_another_host_is_still_ignored(self):
         found = rr.choose({"origin": {"url": [f"https://github.com/{REPO}"]},

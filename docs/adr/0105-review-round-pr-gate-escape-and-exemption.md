@@ -84,7 +84,9 @@ when the PR that carries B5 merges.
    edit it.
 6. **The repository (Q3).** The single GitHub remote named `origin`. More than one GitHub remote, or a gh default
    repository (`gh-resolved`) naming another, is refused, and so is a `url.*.insteadOf` or `pushInsteadOf` whose
-   prefix matches origin's URL (the push would go elsewhere). All are agent-editable, so they may only refuse. A
+   prefix matches origin's URL (the push would go elsewhere). A remote named `upstream` or `github`, which gh
+   prefers over origin, refuses whatever its URL (an ssh_config alias can hide github.com), and a remote on
+   github.com (or a subdomain) in a form the guard cannot read refuses rather than being ignored. All are agent-editable, so they may only refuse. A
    `trimtab review-round --repo` that differs from it is refused too.
 7. **Secret scan (Q6).** `done` requires the instance's `secret_scan` job to have passed on the exact head, read as
    `planfacts.secret_scan` reads it, so the head is pushed first (a draft push is medium blast radius, AGW-3). The

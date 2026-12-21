@@ -9,6 +9,7 @@ than chosen between. Pure parsing here; the callers read the config (stdlib only
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 # owner/name as GitHub allows them; `.git` is dropped before matching.
 _PART = r"[A-Za-z0-9_.-]+"
@@ -24,8 +25,27 @@ REWRITE = "\0rewrites"
 CONFIG_PATTERN = r"^(remote\..*\.(url|pushurl|gh-resolved)|url\..*\.(insteadof|pushinsteadof))$"
 
 
-# Any URL on github.com, whatever its scheme or port: one `github_repo` cannot read is refused, not ignored.
-_GITHUB_HOST = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?github\.com(?::[0-9]*)?(?:[:/]|$)", re.I)
+# gh prefers these remotes over origin, whatever their URL says (an ssh_config alias can hide github.com).
+GH_PREFERRED = frozenset({"upstream", "github"})
+
+
+def _host(url: str) -> str:
+    """The URL's host, lowercased, without a trailing dot: a scheme URL's, or an scp-like `[user@]host:path`'s."""
+    url = url.strip()
+    if "://" in url:
+        try:
+            host = urlsplit(url).hostname or ""
+        except ValueError:
+            return ""
+    else:
+        head = url.split(":", 1)[0] if ":" in url else ""
+        host = head.rpartition("@")[2]
+    return host.lower().rstrip(".")
+
+
+def _on_github(url: str) -> bool:
+    host = _host(url)
+    return host == "github.com" or host.endswith(".github.com")
 
 
 class RepoError(Exception):
@@ -81,7 +101,9 @@ def choose(remotes: dict[str, dict[str, list[str]]]) -> str | None:
                 raise RepoError(f"a url.*.insteadOf rewrites remote {remote!r} to another repository, so its URL "
                                 f"is not where it pushes (check `git config --show-origin --get-regexp "
                                 f"'^url\\.'`)")
-        unread = [u for u in urls if _GITHUB_HOST.match(u.strip()) and github_repo(u) is None]
+        if remote.casefold() in GH_PREFERRED:
+            raise RepoError(f"a remote named {remote!r} is the one gh prefers over origin, so it may act elsewhere")
+        unread = [u for u in urls if _on_github(u) and github_repo(u) is None]
         if unread:
             raise RepoError(f"remote {remote!r} points at github.com in a form this guard does not read")
         found = {github_repo(u) for u in urls}
