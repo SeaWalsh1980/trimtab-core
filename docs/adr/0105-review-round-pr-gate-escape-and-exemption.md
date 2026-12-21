@@ -30,6 +30,14 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
    `-R`, `--head` or `--base` that differs from its own is refused, and the pushed branch head must equal local
    HEAD. Creating a PR by `gh api` (REST `POST .../pulls`, GraphQL `createPullRequest`) or by an MCP tool in a
    repository not exempt is refused with a pointer to `gh pr create --draft`.
+
+   As built (B5): the gate reads the default branch's name and head and the branch's pushed head in one GraphQL
+   query, then runs the reader on the local HEAD with `--branch` its own and `--base` the default branch's head
+   SHA, so neither the branch the ledger is keyed by nor the base that bounds the change is the agent's to pick.
+   A PR opened after a `cd`, from a directory that is not a checkout, or from one with no single GitHub origin is
+   refused. guard-mcp denies `create_pull_request` everywhere, exempt repositories included: a hook in shell
+   cannot read the instance's exemptions as the Python gate does, and `gh pr create --draft` opens a PR in an
+   exempt repository too. A PR opened on a `plan/*` branch is E23's, and the gate does not judge it.
 2. **The escape (operator decision).** `HOOK_ALLOW_UNREVIEWED_PR=1`, exported by the operator before launch, lets
    the gate allow a PR whose verdict is not `done`, only when all hold: the session is interactive (no plan-run
    signal); the literal `--title` starts with `[unreviewed] `; the body (`--body` or a readable `--body-file`)

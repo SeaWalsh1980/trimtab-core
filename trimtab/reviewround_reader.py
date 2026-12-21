@@ -41,8 +41,8 @@ from trimtab.reviewround_ledger import Ledger, LedgerError
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
 MAX_RULE_FILES = 500  # under the project's rules directory at one commit
 GH_TIMEOUT = 20
-# Whether the recorders and the PR-create gate this command relies on are in this base. ADR 0104 PR B sets it.
-RECORDERS_BUILT = False
+# Whether the recorders and the PR-create gate this command relies on are in this base (ADR 0105 B1-B5).
+RECORDERS_BUILT = True
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 # RVL-1 stops on a failed secret scan, and names no local scanner (an upstream gap, ADR 0104). Until PR B reads
 # one, the scan is never shown to pass, so no head is `done`.
@@ -729,3 +729,7 @@ def main(argv: list[str], environ=os.environ) -> int:
                       "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
                       "file": [_finding(f) for f in v.to_file]})
     return 0
+
+
+if __name__ == "__main__":  # the review gate runs the installed reader this way (ADR 0105 decision 9)
+    sys.exit(main(sys.argv[1:]))

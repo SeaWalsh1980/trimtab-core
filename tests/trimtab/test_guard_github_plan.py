@@ -14,6 +14,12 @@ from trimtab.adapters import guard_github
 from trimtab.enforcement.tools import ToolError
 
 
+def OPEN_GATE(*args, **kwargs):
+    """The review gate opens every PR here: these tests judge E23 and the draft rule, and test_review_gate.py
+    the gate (ADR 0105)."""
+    return "", ""
+
+
 def setUpModule():
     plan_fixture.set_up()
 
@@ -52,7 +58,8 @@ def decide(command, run=True, facts=None, git=None, cwd=CWD):
     plan = planguard.PlanSupport(Path(cwd), environ={"TRIMTAB_PLAN_RUN": "1"} if run else {},
                                  facts=facts if facts is not None else FakeFacts(pr_state=DRAFT, head=H1),
                                  git=fake_git(ON_PLAN if git is None else git))
-    return guard_github.decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}, plan)
+    return guard_github.decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}, plan,
+                               gate=OPEN_GATE)
 
 
 class Cases(unittest.TestCase):

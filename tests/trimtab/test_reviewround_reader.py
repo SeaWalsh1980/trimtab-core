@@ -401,12 +401,12 @@ class StatusLayers(Command):
 
 
 class Status(Command):
-    def test_status_reports_the_loop_not_enforced_until_the_recorders_land(self):
+    def test_status_no_longer_reports_the_recorders_missing(self):
         code, out, _ = self.run_cli("status")
 
         report = json.loads(out)
-        self.assertEqual((code, report["enforced"]), (1, False))
-        self.assertTrue(any("PR B" in p for p in report["problems"]))
+        self.assertEqual((code, report["enforced"]), (1, False))  # the test settings register no hook
+        self.assertFalse(any("PR B" in p for p in report["problems"]))
 
     def test_status_names_each_hook_that_is_not_registered(self):
         _, out, _ = self.run_cli("status")

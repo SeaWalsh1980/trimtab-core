@@ -2232,11 +2232,12 @@ done
 GH_CREATE_NAME=mcp__github__create_pull_request
 GH_REVIEW_NAME=mcp__github__pull_request_review_write
 CR='"owner":"o","repo":"r","title":"t","head":"h","base":"main"'
-tm pass "create: a draft passes"                 "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")"
-tm pass "create: a draft with a body"            "$(j $GH_CREATE_NAME "{$CR,\"body\":\"b\",\"draft\":true}")"
-tm ask  "create: a draft with the maintainer flag" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true,\"maintainer_can_modify\":true}")"
-tm ask  "create: a draft with reviewers"         "$(j $GH_CREATE_NAME "{$CR,\"draft\":true,\"reviewers\":[\"u\"]}")"
-tm ask  "create: a draft with an unknown argument" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true,\"labels\":[\"x\"]}")"
+# A draft is denied as well: a PR opens through gh pr create --draft, which the review gate judges (ADR 0105).
+tm deny "create: a draft is denied: the review gate" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$PATH" . "review gate"
+tm deny "create: a draft with a body is denied"  "$(j $GH_CREATE_NAME "{$CR,\"body\":\"b\",\"draft\":true}")" "$PATH" . "review gate"
+tm deny "create: a draft with the maintainer flag is denied" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true,\"maintainer_can_modify\":true}")" "$PATH" . "review gate"
+tm deny "create: a draft with reviewers is denied" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true,\"reviewers\":[\"u\"]}")" "$PATH" . "review gate"
+tm deny "create: a draft with an unknown argument is denied" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true,\"labels\":[\"x\"]}")" "$PATH" . "review gate"
 tm ask  "create: a draft on another server"      "$(j mcp__plugin_github_github__create_pull_request "{$CR,\"draft\":true}")"
 tm ask  "create: a draft on a lookalike server"  "$(j mcp__xgithub__create_pull_request "{$CR,\"draft\":true}")"
 tm deny "create: draft false with an unknown argument" "$(j $GH_CREATE_NAME "{$CR,\"draft\":false,\"labels\":[\"x\"]}")" "$PATH" . "not a draft"
@@ -2249,7 +2250,7 @@ sed -e '/^GH_CREATE=($/,/^)$/{/create_pull_request/d}' "$HOOKS/guard-mcp.sh" > "
 if ! sed -n '/^GH_CREATE=($/,/^)$/p' "$NODENY/guard-mcp.sh" | grep -q create_pull_request; then
   TM_HOOK="$NODENY/guard-mcp.sh"
   tm deny "create: with the deny's list emptied, a non-draft is still refused" "$(j $GH_CREATE_NAME "{$CR,\"draft\":false}")" "$PATH" . "not a draft"
-  tm pass "create: with the deny's list emptied, a draft still passes" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")"
+  tm deny "create: with the deny's list emptied, a draft is still denied" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$PATH" . "review gate"
   unset TM_HOOK
 else
   printf 'FAIL  %-14s %-4s  %s\n' guard-mcp.sh list "create: could not empty the deny's list in a copy of the guard"; fails=$((fails+1))
@@ -2258,7 +2259,6 @@ fi
 # reviewed here too.
 for keys in \
   "'[\"owner\",\"repo\",\"pullNumber\",\"title\",\"body\",\"reviewers\",\"draft\"]'" \
-  "'[\"owner\",\"repo\",\"title\",\"body\",\"head\",\"base\",\"draft\"]'" \
   "'[\"owner\",\"repo\",\"issue_number\",\"body\"]'" \
   "'[\"owner\",\"repo\",\"pullNumber\",\"commentId\",\"body\"]'" \
   "'[\"owner\",\"repo\",\"method\",\"issue_number\",\"title\",\"body\",\"labels\",\"state\",\"state_reason\"]'"; do
@@ -2266,7 +2266,7 @@ for keys in \
     printf 'FAIL  %-14s %-4s  %s\n' guard-mcp.sh list "argument list changed: $keys"; fails=$((fails+1))
   fi
 done
-if [[ $(grep -c "pr_args_answer '\[" "$HOOKS/guard-mcp.sh") -ne 5 ]]; then
+if [[ $(grep -c "pr_args_answer '\[" "$HOOKS/guard-mcp.sh") -ne 4 ]]; then
   printf 'FAIL  %-14s %-4s  %s\n' guard-mcp.sh list "an argument list this matrix does not pin"; fails=$((fails+1))
 fi
 # A comment or a reply passes with its own arguments; a reaction asks. A body
@@ -3083,7 +3083,7 @@ if command -v jq >/dev/null 2>&1; then
   tm pass "jq only: a PR title edit passes"     "$(j $PR_EDIT_NAME "{$PR_REF,\"title\":\"t\"}")" "$STUB"
   tm pass "jq only: marking a PR ready passes"   "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$STUB"
   tm ask  "jq only: closing a PR asks"           "$(j $PR_EDIT_NAME "{$PR_REF,\"state\":\"closed\"}")" "$STUB"
-  tm pass "jq only: a draft create passes"       "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$STUB"
+  tm deny "jq only: a draft create reads as a draft, then meets the review gate" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$STUB" . "review gate"
   tm pass "jq only: a comment passes"            "$(j $GH_COMMENT_NAME "{$CM,\"body\":\"b\"}")" "$STUB"
   tm pass "jq only: closing an issue passes"     "$(j $GH_ISSUE_NAME "{$IS,\"method\":\"update\",\"issue_number\":7,\"state\":\"closed\"}")" "$STUB"
   tm ask  "jq only: an unlisted issue method asks" "$(j $GH_ISSUE_NAME "{$IS,\"method\":\"delete\"}")" "$STUB"
@@ -3114,7 +3114,7 @@ tm ask  "python3 only: garbage payload asks"  'NOT JSON AT ALL' "$STUB"
 tm pass "python3 only: a PR title edit passes" "$(j $PR_EDIT_NAME "{$PR_REF,\"title\":\"t\"}")" "$STUB"
 tm pass "python3 only: marking a PR ready passes" "$(j $PR_EDIT_NAME "{$PR_REF,\"draft\":false}")" "$STUB"
 tm ask  "python3 only: closing a PR asks"        "$(j $PR_EDIT_NAME "{$PR_REF,\"state\":\"closed\"}")" "$STUB"
-tm pass "python3 only: a draft create passes"    "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$STUB"
+tm deny "python3 only: a draft create reads as a draft, then meets the review gate" "$(j $GH_CREATE_NAME "{$CR,\"draft\":true}")" "$STUB" . "review gate"
 tm pass "python3 only: a reply passes"           "$(j $GH_REPLY_NAME "{$RP,\"body\":\"b\"}")" "$STUB"
 tm pass "python3 only: closing an issue passes"  "$(j $GH_ISSUE_NAME "{$IS,\"method\":\"update\",\"issue_number\":7,\"state\":\"closed\"}")" "$STUB"
 for m in '"delete"' '"Create"' 'null' '1' '["create"]'; do
@@ -3168,6 +3168,19 @@ printf '{"query":"mutation { \\u0064eleteRepositoryRuleset(input:{repositoryRule
 mkfifo "$GG/fifo"
 # Valid JSON with draft true, so only the size limit refuses it.
 python3 -c 'import json,sys; json.dump({"draft": True, "pad": "x" * 1100000}, open(sys.argv[1], "w"))' "$GG/big.json"
+# A PR creation is judged by the review gate (ADR 0105): outside an exempt repository it asks GitHub and
+# runs the reader. The draft-rule cases run in GGC, a checkout on a feature branch whose origin, o/r, the
+# instance GGI exempts, so they stay off the network; the gate itself is tested in test_review_gate.py.
+GGC="$CPTMP/guard-github-checkout"
+GGI="$CPTMP/guard-github-instance"
+mkdir -p "$GGC" "$GGI/rules"
+git -C "$GGC" init -q -b main
+git -C "$GGC" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$GGC" switch -q -c feature/x
+git -C "$GGC" remote add origin https://github.com/o/r.git
+find "$GG" -maxdepth 1 -type f -exec cp {} "$GGC/" \;
+printf '{"schema_version":1,"repo":"o/instance","base":{"repo":"o/base","sha":"%s"},"review_loop":{"exempt":["o/r"]}}' \
+  "$(printf '0%.0s' $(seq 40))" > "$GGI/instance.json"
 gg_payload() { # gg_payload <command> [cwd]  — a Bash payload with a cwd
   python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"cwd":sys.argv[2]}))' "$1" "${2:-$GG}"
 }
@@ -3193,6 +3206,14 @@ tg() { # tg <expected-exit> <command> [label]  — one guard-github case, run in
   tg_n=$((tg_n+1))
   if (( tg_running >= GUARD_TESTS_JOBS )); then wait -n; tg_running=$((tg_running-1)); fi
   ( t guard-github.sh "$want" "$label" "$(gg_payload "$command")" "$GG" ) > "$TG_OUT/$(printf '%05d' "$tg_n")" &
+  tg_running=$((tg_running+1))
+}
+tgc() { # tgc <expected-exit> <command> [label]  — a PR-creation case, run in the exempt checkout GGC
+  local want="$1" label="${3:-$2}" command="$2"
+  tg_n=$((tg_n+1))
+  if (( tg_running >= GUARD_TESTS_JOBS )); then wait -n; tg_running=$((tg_running-1)); fi
+  ( export TRIMTAB_INSTANCE="$GGI"; t guard-github.sh "$want" "$label" "$(gg_payload "$command" "$GGC")" "$GGC" ) \
+    > "$TG_OUT/$(printf '%05d' "$tg_n")" &
   tg_running=$((tg_running+1))
 }
 tg_flush() { # print the tg results since the last flush, in call order, and count their FAILs
@@ -3282,14 +3303,15 @@ tg_selftest
 
 # --- gh pr create: a draft, and nothing that opens a form -------------------
 tg 2 'gh pr create --title t --body b'
-tg 0 'gh pr create --draft --title t --body b'
+tgc 0 'gh pr create --draft --title t --body b'
+tg 2 'gh pr create --draft --title t --body b'           'the review gate: not a checkout it can judge'
 tg 2 'gh pr new --title t'                               'gh pr new, create'"'"'s alias'
-tg 0 'gh pr new --draft --title t'
-tg 0 'gh pr create -d -t t -b b'
-tg 0 'gh pr create -df'
+tgc 0 'gh pr new --draft --title t'
+tgc 0 'gh pr create -d -t t -b b'
+tgc 0 'gh pr create -df'
 tg 2 'gh pr create --draft=false --title t'
 tg 2 'gh pr create --draft --draft=false'
-tg 0 'gh pr create --draft=false --draft'
+tgc 0 'gh pr create --draft=false --draft'
 tg 2 'gh pr create --draft --web'
 tg 2 'gh pr create -dw'
 tg 2 'gh pr create --title --draft'                      'gh pr create --title --draft (the title is "--draft")'
@@ -3299,13 +3321,13 @@ tg 2 'gh pr create --unknownflag --draft'                'an unknown option, whi
 tg 2 'gh pr create $FLAGS --title t'                     'a shell expansion where an option may stand'
 tg 2 'gh pr create --draft $EXTRA'                       'an expansion after --draft may unset it'
 tg 2 "bash -c 'gh pr create --draft \$EXTRA'"            'the same inside bash -c, read quote-aware'
-tg 0 'gh pr create --draft --title "$T" --body-file "$F"' 'expansions as option values pass'
+tgc 0 'gh pr create --draft --title "$T" --body-file "$F"' 'expansions as option values pass'
 tg 2 '/usr/bin/gh pr create'
 tg 2 'g"h" pr create'
 tg 2 'g\h pr create'
 tg 2 'cd x && gh pr create'
 tg 2 'gh pr -R o/r create --title t'                     'a persistent option between the group and the command'
-tg 0 'gh pr -R o/r create --draft'
+tgc 0 'gh pr -R o/r create --draft'
 tg 2 "echo 'gh pr create --title t' | bash"              'quoted text piped into a shell'
 tg 2 "bash -c 'gh pr create --title t'"
 tg 2 'bash -lc "gh pr create --title t"'
@@ -3316,12 +3338,12 @@ tg 2 $'echo hi\ngh pr create --title t'                  'a create on the second
 tg 2 'echo "$(gh pr create --title t)"'                  'a create inside a quoted substitution'
 tg 2 'echo "x `gh pr create --title t` y"'               'a create inside quoted backquotes'
 tg 2 'echo "$(echo "$(gh pr review 1 --approve)")"'      'an approval inside nested quoted substitutions'
-tg 0 'gh pr create -t "$(printf x)" --draft'             'a substitution in a value does not cut --draft off'
-tg 0 $'gh pr create --title t --body "$(cat <<\'EOF\'\nSummary (short)\nEOF\n)" --draft' 'a heredoc body in a substitution, --draft after it'
+tgc 0 'gh pr create -t "$(printf x)" --draft'             'a substitution in a value does not cut --draft off'
+tgc 0 $'gh pr create --title t --body "$(cat <<\'EOF\'\nSummary (short)\nEOF\n)" --draft' 'a heredoc body in a substitution, --draft after it'
 tg 2 'X=`gh pr create`'                                  'a create inside backquotes'
 tg 2 'gh alias set mk "pr create --title t"'             'an alias that expands to a non-draft create'
 tg 2 "gh alias set mk '!gh pr review 1 --approve'"       'a shell alias that approves'
-tg 0 'gh alias set mk "pr create --draft"'
+tgc 0 'gh alias set mk "pr create --draft"'
 tg 2 'gh alias import aliases.yml'                       'gh alias import, which this guard cannot read'
 tg 2 'gh "$@"'                                           'gh "$@" (accepted false positive)'
 tg 2 'G=g; ${G}h pr create --title t'                    'a gh word the shell builds still reaches the adapter'
@@ -3345,10 +3367,10 @@ tg 0 'gh pr ready 12 --undo'
 tg 0 'gh pr view 12 --json reviews'
 # --- REST: a PR create sends a typed draft of true ---------------------------
 tg 2 'gh api -X POST repos/o/r/pulls -f title=t -f head=h -f base=main'
-tg 0 'gh api -X POST repos/o/r/pulls -F draft=true -f title=t'
+tgc 0 'gh api -X POST repos/o/r/pulls -F draft=true -f title=t'
 tg 2 'gh api repos/o/r/pulls -F draft=false -f title=t'
 tg 2 'gh api repos/o/r/pulls -f draft=true -f title=t'   'a raw-string draft is not the boolean'
-tg 0 'gh api repos/o/r/pulls --input draft.json'
+tgc 0 'gh api repos/o/r/pulls --input draft.json'
 tg 2 'gh api repos/o/r/pulls --input nodraft.json'
 tg 2 'gh api repos/o/r/pulls --input -'                  'the body on stdin'
 tg 2 'gh api repos/o/r/pulls --input missing.json'       'an unreadable --input file'
@@ -3356,11 +3378,11 @@ tg 2 'gh api repos/o/r/pulls --input garbage.json'       'an --input file that i
 tg 2 'gh api repos/o/r/pulls --input array.json'         'an --input file that is not an object'
 tg 2 'gh api repos/o/r/pulls --input draft.json --dummy' 'an unknown gh api option'
 tg 2 'cd /tmp && gh api repos/o/r/pulls --input draft.json' 'a relative file after cd'
-tg 0 "gh api repos/o/r/pulls --input $GG/draft.json"    'an absolute --input file'
+tgc 0 "gh api repos/o/r/pulls --input $GG/draft.json"    'an absolute --input file'
 tg 2 "printf '{}' > draft.json && gh api repos/o/r/pulls --input draft.json" 'an --input file the same command rewrites'
 tg 2 'cp nodraft.json draft.json; gh api repos/o/r/pulls --input draft.json' 'an --input file the same command copies over'
 tg 2 "printf 'mutation{resolveReviewThread(input:{threadId:1}){clientMutationId}}' > read.graphql; gh api graphql -F query=@read.graphql" 'a query file the same command rewrites'
-tg 0 'cat comment.json; gh api repos/o/r/pulls --input draft.json' 'another file named in the command does not count'
+tgc 0 'cat comment.json; gh api repos/o/r/pulls --input draft.json' 'another file named in the command does not count'
 tg 0 'gh api "repos/$REPO/pulls?state=open"'
 tg 0 'gh api repos/o/r/pulls'
 tg 2 'gh api -XPOST https://api.github.com/repos/o/r/pulls -f title=t'
@@ -3416,17 +3438,17 @@ tg 2 'gh api graphql --input ruleset-esc.json'              'deleteRepositoryRul
 tg 2 "printf '%s' '{\"query\":\"mutation{updateBranchProtectionRule(input:{branchProtectionRuleId:1}){clientMutationId}}\"}' | gh api graphql --input -" 'a protection mutation on stdin'
 tg 0 "gh api graphql -f query='query { repository(owner:\"o\",name:\"r\") { branchProtectionRules(first:10) { nodes { pattern } } rulesets(first:10) { nodes { name } } collaborators(first:10) { nodes { login } } } }'" 'a read of protection, rulesets and collaborators'
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } }'"
-tg 0 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\",draft:true}) { clientMutationId } }'"
+tgc 0 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\",draft:true}) { clientMutationId } }'"
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"t\"}) { clientMutationId } } # draft: true'" 'draft: true in a GraphQL comment sets nothing'
 tg 2 "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"x\",baseRefName:\"main\",headRefName:\"h\",title:\"draft: true\"}) { clientMutationId } }'" 'draft: true in a GraphQL string sets nothing'
 GG_CPR='createPullRequest(input:{repositoryId:"x",baseRefName:"main",headRefName:"h",title:"t"'
 tg 2 "gh api graphql -f query='mutation { $GG_CPR,draft:false}) { clientMutationId } }' -F draft=true" 'draft:false in the query beside an unused draft variable'
-tg 0 "gh api graphql -f query='mutation(\$d:Boolean) { $GG_CPR,draft:\$d}) { clientMutationId } }' -F d=true" 'draft through the variable the query names'
+tgc 0 "gh api graphql -f query='mutation(\$d:Boolean) { $GG_CPR,draft:\$d}) { clientMutationId } }' -F d=true" 'draft through the variable the query names'
 tg 2 "gh api graphql -f query='mutation(\$d:Boolean) { $GG_CPR,draft:\$d}) { clientMutationId } }' -F d=false"
-tg 0 "gh api graphql -f query='mutation(\$draft:Boolean!) { $GG_CPR,draft:\$draft}) { clientMutationId } }' -F draft=true" 'a variable named draft: its definition sets nothing'
+tgc 0 "gh api graphql -f query='mutation(\$draft:Boolean!) { $GG_CPR,draft:\$draft}) { clientMutationId } }' -F draft=true" 'a variable named draft: its definition sets nothing'
 tg 2 "gh api graphql -f query='mutation(\$draft:Boolean!) { $GG_CPR,draft:\$draft}) { clientMutationId } }' -F draft=false"
 tg 2 "gh api graphql -f query='mutation(\$d:Boolean) { $GG_CPR,draft:\$d}) { clientMutationId } }'" 'a draft variable the request never sets'
-tg 0 "gh api graphql -f query='mutation(\$i:CreatePullRequestInput!) { createPullRequest(input:\$i) { clientMutationId } }' -F 'i[draft]=true' -f 'i[title]=t'" 'a whole input object with draft true'
+tgc 0 "gh api graphql -f query='mutation(\$i:CreatePullRequestInput!) { createPullRequest(input:\$i) { clientMutationId } }' -F 'i[draft]=true' -f 'i[title]=t'" 'a whole input object with draft true'
 tg 2 "gh api graphql -f query='mutation(\$i:CreatePullRequestInput!) { createPullRequest(input:\$i) { clientMutationId } }' -F 'i[draft]=false'"
 tg 2 "gh api graphql -f query='mutation(\$i:CreatePullRequestInput!) { createPullRequest(input:\$i) { clientMutationId } }' -f 'i[title]=t'" 'an input object with no draft'
 tg 2 'gh api repos/o/r/pulls/1/reviews -f "event[]=APPROVE"' 'an APPROVE nested in a list'
@@ -3499,8 +3521,8 @@ tg 2 "echo 'pr review 1 --approve' | xargs -I{} sh -c 'gh {}'" 'xargs -I feeds s
 tg 2 "echo x | xargs -I{} eval 'gh pr view {}'"          'xargs feeds stdin into eval'
 tg 2 "echo x | parallel env -S 'gh pr view {}'"          'parallel feeds stdin into env -S'
 tg 0 "sh -c 'gh pr view 1'"                              'a shell script without xargs is read as usual'
-tg 0 'env FOO=1 gh pr create --draft --title t'          'env with an assignment still reads gh'
-tg 0 "env -S 'gh pr create --draft --title t'"
+tgc 0 'env FOO=1 gh pr create --draft --title t'          'env with an assignment still reads gh'
+tgc 0 "env -S 'gh pr create --draft --title t'"
 
 # --- workflow runs: no deleting a run or its logs, no dispatch (ADR 0055) ---
 tg 2 'gh run delete 123'
