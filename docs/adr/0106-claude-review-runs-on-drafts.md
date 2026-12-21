@@ -61,9 +61,8 @@ The constraints:
 - The instance's CLAUDE.md says "In trimtab-core a draft runs no `lint-test` or `claude-review`". After this
   change that holds for `lint-test` only. That text is the instance's and is not edited here; the change is
   proposed to the operator.
-- This PR's own review is a self-review: `pull_request` runs the PR's copy of the workflow, and
-  `claude-code-action` refuses to run when the PR edits its own workflow (ADR 0053's trial). A person reviews
-  the diff.
+- This PR's own review is a self-review: `pull_request` runs the PR's copy of the workflow, so its result is
+  not independent evidence about the change. A person reviews the diff.
 
 ## Tests
 
@@ -73,3 +72,14 @@ required check's. It evaluates the workflow's own `if:` and `name:` expressions 
 raises on any construct it does not know. Negative controls: the previous workflow fails 14 tests; adding
 `ready_for_review` back fails 2; a condition that also runs on a push to a ready PR fails 1; a skip under the
 required name fails 1.
+
+## Trial
+
+On trimtab-core#253, 2026-12-21, read through the API. That PR runs its own copy of this workflow.
+
+| Head | Event | Result |
+|---|---|---|
+| `f1cb976` | draft opened | check `claude-review` `success`, and a review posted on the PR; `lint-test` skipped under its draft name (ADR 0053, unchanged) |
+
+ADR 0053's trial saw the action skip itself on a PR that edited its own workflow. Here it ran and posted a
+review, so that note no longer holds. The push that added this section is the trial of a push to a draft.
