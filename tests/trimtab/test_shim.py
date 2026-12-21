@@ -915,6 +915,58 @@ class Shim(unittest.TestCase):
         data = {**full_document(self.sha), "review": {**REVIEW, "run": {**REVIEW["run"], "event": ["push"]}}}
         self.assertIn("review.run.event", shim_verdict(data))
 
+    def test_the_shim_and_the_package_accept_and_refuse_the_same_review_loop_and_agent_git_values(self):
+        sha = self.sha
+        core, agent = "owner/core", {"name": "Some Agent", "email": "agent@example.invalid"}
+
+        def exempt(value):
+            return {**full_document(sha), "review_loop": value}
+
+        def agent_git(value):
+            doc = full_document(sha)
+            return {**doc, "accounts": {**doc["accounts"], "agent_git": value}}
+
+        cases = [
+            # review_loop (ADR 0105 decision 3)
+            (exempt({"exempt": [core]}), None),
+            (exempt({}), None),
+            (exempt({"exempt": []}), None),
+            (exempt({"exempt": [f"owner/r{i}" for i in range(instance_file.EXEMPT_LIMIT)]}), None),
+            (exempt([core]), "review_loop"),
+            (exempt(None), "review_loop"),
+            (exempt({"exempt": [core], "extra": 1}), "review_loop.extra"),
+            (exempt({"exempt": core}), "review_loop.exempt"),
+            (exempt({"exempt": ["https://github.com/a/b"]}), "review_loop.exempt"),
+            (exempt({"exempt": ["a/.."]}), "review_loop.exempt"),
+            (exempt({"exempt": ["../b"]}), "review_loop.exempt"),
+            (exempt({"exempt": [3]}), "review_loop.exempt"),
+            (exempt({"exempt": [core, core]}), "review_loop.exempt"),
+            (exempt({"exempt": [core, core.upper()]}), "review_loop.exempt"),
+            (exempt({"exempt": [f"owner/r{i}" for i in range(instance_file.EXEMPT_LIMIT + 1)]}),
+             "review_loop.exempt"),
+            # accounts.agent_git (ADR 0105 decision 5)
+            (agent_git(agent), None),
+            (agent_git({**agent, "name": "n" * 100}), None),
+            (agent_git("Some Agent <agent@example.invalid>"), "accounts.agent_git"),
+            (agent_git(None), "accounts.agent_git"),
+            (agent_git({"name": "Some Agent"}), "accounts.agent_git"),
+            (agent_git({"email": "agent@example.invalid"}), "accounts.agent_git"),
+            (agent_git({**agent, "extra": 1}), "accounts.agent_git.extra"),
+            (agent_git({**agent, "name": ""}), "accounts.agent_git.name"),
+            (agent_git({**agent, "name": 5}), "accounts.agent_git.name"),
+            (agent_git({**agent, "name": "a\nb"}), "accounts.agent_git.name"),
+            (agent_git({**agent, "name": "a <b>"}), "accounts.agent_git.name"),
+            (agent_git({**agent, "name": "n" * 101}), "accounts.agent_git.name"),
+            (agent_git({**agent, "email": "nobody"}), "accounts.agent_git.email"),
+            (agent_git({**agent, "email": "a b@c.d"}), "accounts.agent_git.email"),
+            (agent_git({**agent, "email": "<a@b.c>"}), "accounts.agent_git.email"),
+            (agent_git({**agent, "email": "a" * 250 + "@b.cd"}), "accounts.agent_git.email"),
+            (agent_git({**agent, "email": None}), "accounts.agent_git.email"),
+        ]
+        for data, key in cases:
+            with self.subTest(data=data):
+                self.assertAgree(data, key)
+
     def assertAgree(self, data, key):
         """The shim's validator and the package's reader reach the same verdict on `data`. `key`: None when both
         must accept; "same" when only agreement is asserted; else a string both refusals must contain."""

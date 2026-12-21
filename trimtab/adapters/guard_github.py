@@ -24,7 +24,10 @@ Refused, in every spelling read below:
   outside a plan run, a forced one, a delete, a push to a ready PR, a push while the secret scan
   fails, and a fourth CI-fix round, in the spellings of `git push`, the REST ref, contents, merge
   and rename routes, `gh pr close|merge|update-branch` and GraphQL. The rows are in
-  trimtab/planrows.py, the facts in trimtab/planfacts.py, the wiring in trimtab/planguard.py.
+  trimtab/planrows.py, the facts in trimtab/planfacts.py, the wiring in trimtab/planguard.py;
+- outside plan/* and the instance's exempt repositories: a PR opened on a head the review loop has not
+  judged `done`, unless the operator's HOOK_ALLOW_UNREVIEWED_PR opens it marked unreviewed, and any PR
+  opened through `gh api` (ADR 0105; trimtab/adapters/review_gate.py).
 
 How it reads the command. Two passes, and either may refuse:
 
@@ -51,7 +54,7 @@ import re
 import signal
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -312,6 +315,7 @@ class Ctx:
     plan: planguard.PlanSupport | None = None  # the plan-run rows' view (ADR 0063 §5)
     stability: planguard.Stability = planguard.STABLE  # what git commands earlier in the command change
     review_calls: list | None = None  # `trimtab review-round` segments the quote-aware pass found (ADR 0104 §5)
+    readies: list | None = None  # ready marks the command makes, for the review gate (ADR 0105 decision 13)
 
     def unknown(self, what: str) -> None:
         """Something the decision needs cannot be read: refused by the quote-aware pass only."""
@@ -403,6 +407,55 @@ def check_pr_create(args: list[Word], ctx: Ctx) -> None:
     _plan_draft(opts, ctx)
 
 
+def _collect_ready(ready, ctx: Ctx) -> None:
+    """Hand one ready mark to the review gate. Text only the naive pass reads (`script -c`, `watch`, `flock`,
+    `su`) is not read word for word, so a ready mark found there is refused rather than judged."""
+    if ctx.readies is None:
+        return
+    if not ctx.strict:
+        raise Refused("a PR is marked ready inside text this guard does not read word for word (script, watch, "
+                      "flock, su...); run `gh pr ready` as a command of its own")
+    ctx.readies.append(ready)
+
+
+def check_pr_ready(outer: list[Word], args: list[Word], ctx: Ctx) -> None:
+    """`gh pr ready [<number> | <url> | <branch>]`, not `--undo`: the review gate judges it (ADR 0105 decision
+    13). The repository is read from `-R` before or after the subcommand, in each spelling; a selector or
+    repository the shell builds is refused."""
+    from trimtab.adapters.review_gate import GH, Ready
+    opts, positional = parse_options(args, PR_READY_VALUED, PR_READY_BOOL, strict=ctx.strict)
+    if any(o.name == "--undo" and _bool(o) for o in opts):
+        return
+    repos = [outer[k + 1] for k in range(len(outer) - 1) if outer[k].text in GH_GLOBAL_VALUED]
+    repos += [Word(w.text.partition("=")[2] if w.text.startswith("--repo=") else w.text[2:], w.dynamic)
+              for w in outer if w.text.startswith("--repo=") or (w.text.startswith("-R") and len(w.text) > 2)]
+    repos += [o.value for o in opts if o.name in ("-R", "--repo") and o.value is not None]
+    if any(w.dynamic for w in repos) or any(o.name in ("-R", "--repo") and o.value is None for o in opts):
+        raise Refused("the PR's --repo is a shell expansion or missing, so the review gate cannot judge it")
+    if len({w.text.casefold() for w in repos}) > 1:
+        raise Refused("the ready mark names more than one repository")
+    repo = repos[-1].text if repos else None
+    if len(positional) > 1:
+        raise Refused("`gh pr ready` names more than one PR")
+    number = branch = None
+    if positional:
+        sel = positional[0]
+        if sel.dynamic:
+            raise Refused("the PR marked ready is chosen by a shell expansion: write its number literally")
+        text = sel.text
+        if (m := _PR_URL.fullmatch(text)):
+            if repo is not None and repo.casefold() != m.group(1).casefold():
+                raise Refused("the ready mark names more than one repository")
+            repo, number = m.group(1), int(m.group(2))
+        elif "/" in text and ("://" in text or "/pull/" in text):
+            raise Refused("a PR selector that looks like a URL this guard cannot read")
+        elif text.lstrip("#").isascii() and text.lstrip("#").isdigit():
+            number = int(text.lstrip("#"))
+        else:
+            branch = text.rpartition(":")[2]
+    _collect_ready(Ready(GH, repo, number, branch), ctx)
+
+
 def _plan_draft(opts: list[Opt], ctx: Ctx) -> None:
     """E23: a PR opened from `plan/*` needs a complete in-session round on the exact head (ADR 0063 §5)."""
     plan = ctx.plan
@@ -488,6 +541,8 @@ def check_gh(args: list[Word], ctx: Ctx) -> None:
         return
     if group.text in ("pr", "issue"):
         check_plan_gh(group.text, sub.text, args[:i] + rest[:j], tail, ctx)
+    if group.text == "pr" and sub.text == "ready":
+        check_pr_ready(args[:i] + rest[:j], tail, ctx)
     if group.text == "pr" and sub.text in ("create", "new"):  # cobra registers `new` as create's alias
         check_pr_create(tail, ctx)
     elif group.text == "pr" and sub.text == "review":
@@ -518,7 +573,13 @@ def check_alias_set(args: list[Word], ctx: Ctx) -> None:
     shell = text.startswith("!") or any(w.text in ("-s", "--shell") for w in args)
     if not shell and _alias_stops_short(text.split()):
         ctx.unknown("an alias takes more words when it runs, and this one leaves what it does to them")
-    judge(text.removeprefix("!") if shell else "gh " + text, ctx)
+    marked: list = []
+    judge(text.removeprefix("!") if shell else "gh " + text, replace(ctx, readies=marked))
+    if marked:
+        # The review gate judges a ready mark on the PR and head of the moment it runs; an alias runs later,
+        # under a name this guard does not read then (ADR 0105 decision 13).
+        raise Refused("an alias that marks a PR ready is refused: run `gh pr ready` itself, which the review "
+                      "gate judges")
 
 
 def _alias_stops_short(words: list[str]) -> bool:
@@ -781,6 +842,16 @@ def check_api(args: list[Word], ctx: Ctx) -> None:
         draft = _get(body_of(req, ctx), "draft", ctx, "the PR's draft field is a shell expansion")
         if draft is not True and not (isinstance(draft, Unknown) and not ctx.strict):
             raise Refused("a PR opened through the API must send `-F draft=true`")
+    elif (m := R_PULL_EDIT.fullmatch(path)):  # any write, a method the guard cannot read included
+        body = body_of(req, ctx)
+        draft = UNKNOWN if isinstance(body, Unknown) else body.get("draft", True)  # no draft key: not a ready mark
+        # Anything but a literal true may take the PR out of draft, as guard-mcp judges it: false, "false", 0, null.
+        if draft is not True and not (isinstance(draft, str) and draft.strip().lower() == "true"):
+            from trimtab.adapters.review_gate import REST, Ready
+            if isinstance(draft, Unknown) and ctx.readies is not None and ctx.strict:
+                raise Refused("a PR edit whose draft field this guard cannot read may mark it ready, which the "
+                              "review gate judges: send `draft` literally, or use `gh pr ready`")
+            _collect_ready(Ready(REST, m.group(1), int(m.group(2))), ctx)
     elif R_REVIEW.fullmatch(path):
         event = _get(body_of(req, ctx), "event", ctx, "the review's event is a shell expansion or unreadable")
         if _has_unknown(event):
@@ -871,6 +942,9 @@ def check_graphql(req: Request, ctx: Ctx) -> None:
     unknown = _has_unknown(variables)
     text = "\n".join([query, *_strings(variables)]) if not unknown else query
     check_plan_graphql(query, text, unknown, ctx, variables)
+    if _READY_MUTATION.search(query):
+        from trimtab.adapters.review_gate import GRAPHQL, Ready
+        _collect_ready(Ready(GRAPHQL), ctx)
     if _PROTECTION_MUTATION.search(query):
         raise Refused("a change to branch protection, rulesets or collaborators through GraphQL")
     if _RESOLVE.search(query):
@@ -995,6 +1069,8 @@ _UPDATE_PR_MUTATION = re.compile(r"(?<![A-Za-z0-9_])updatePullRequest(?![A-Za-z0
 # names the PR or the thread by an ID this guard cannot read, so in a run session it is refused: a plan row
 # (E5-E10, §1a) rests on every one of them. Outside a run it is no plan row's business and passes.
 _CREATE_PR_MUTATION = re.compile(r"(?<![A-Za-z0-9_])createPullRequest(?![A-Za-z0-9_])", re.I)
+_READY_MUTATION = re.compile(r"(?<![A-Za-z0-9_])markPullRequestReadyForReview(?![A-Za-z0-9_])", re.I)
+R_PULL_EDIT = re.compile(r"repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pulls/([0-9]+)", re.I)
 _RUN_ID_MUTATION = re.compile(r"(?<![A-Za-z0-9_])(?:markPullRequestReadyForReview|convertPullRequestToDraft"
                               r"|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable"
                               r"|addPullRequestReviewThread(?:Reply)?|addPullRequestReview(?:Comment)?"
@@ -1563,7 +1639,7 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
 
             def read_line(path: str, line: int) -> str | None:
                 if path not in texts:
-                    text = repo.show(found.head, path)
+                    text = repo.show(found.head, path, lenient=True)  # decoded as the reader decodes it
                     texts[path] = text.split("\n") if text is not None else None
                 lines = texts[path]
                 return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
@@ -1583,12 +1659,17 @@ def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
     """`... review-round submit --skill S --file F`: the pass's name and the file's text, or None when the
     command is another action. A skill or file the guard cannot read is refused: the submission is what
     the ledger records."""
-    words = [w for w in rest if not w.text.startswith("-")]
-    if len(words) < 2 or words[1].dynamic or words[1].text != "submit":
+    at = next(k for k, w in enumerate(rest) if w.text == "review-round")
+    opts, positional = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=False)
+    if not positional or positional[0].dynamic or positional[0].text != "submit":
+        if positional and positional[0].dynamic:
+            raise Refused("a shell expansion names the review-round action")
         return None
-    after = rest[rest.index(words[1]) + 1:]
-    opts, _ = parse_options(after, SUBMIT_VALUED, set(), strict=True)
+    opts, _ = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=True)
     values = {o.name: o.value for o in opts if o.value is not None}
+    if "--head" in values or "--branch" in values:
+        raise Refused("a submission is recorded at the checkout's HEAD on its branch: leave out --head and "
+                      "--branch")
     skill, file = values.get("--skill"), values.get("--file")
     if skill is None or file is None:
         raise Refused("`trimtab review-round submit` needs --skill and --file")
@@ -1633,7 +1714,8 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
     if ctx.strict and runs_text(command, naive):
         passes.append((False, naive))
     for strict, segs in passes:
-        sub = Ctx(ctx.cwd, ctx.cwd_known, strict, ctx.command, ctx.plan, ctx.stability, ctx.review_calls)
+        sub = Ctx(ctx.cwd, ctx.cwd_known, strict, ctx.command, ctx.plan, ctx.stability, ctx.review_calls,
+                  ctx.readies)
         for words in segs:
             check_segment(words, sub)
 
@@ -1641,7 +1723,10 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
 
 
 
-def decide(payload: dict, plan: planguard.PlanSupport | None = None) -> tuple[int, str]:
+def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=None,
+           environ=os.environ, gate=None) -> tuple[int, str]:
+    """`gate` stands in for the review gate (ADR 0105) where a test judges another rule; `gate_io` for its
+    reads of GitHub and the reader, where a test judges the gate."""
     if payload.get("tool_name") not in (None, "Bash"):
         return ALLOW, ""
     command = (payload.get("tool_input") or {}).get("command")
@@ -1669,9 +1754,10 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None) -> tuple[in
                        "bin/trimtab with `check-enforcement` says which row is not shown. Only the "
                        "operator lifts this, by exporting HOOK_ALLOW_GITHUB=1 before launching claude.")
     calls: list = []
+    readies: list = []
     try:
         judge(command, Ctx(where, cwd_known, True, command, support,
-                           planguard.stability_of(command), calls), parsed)
+                           planguard.stability_of(command), calls, readies), parsed)
     except planrows.Refusal as why:
         return BLOCK, (f"guard-github: blocked: {why}. This is a plan-run rule "
                        "(docs/adr/0063-the-plan-run-enforcement-gate.md); do not look for another route. "
@@ -1681,13 +1767,67 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None) -> tuple[in
                        "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md); "
                        "do not look for another route. Only the operator lifts it, by exporting "
                        "HOOK_ALLOW_GITHUB=1 before launching claude.")
-    if calls and cwd_known:  # after a cd the checkout the command reads is not known: nothing is recorded
+    submissions = [c for c in calls if c is not None]
+    if submissions and len(parsed) > 1:
+        return BLOCK, ("guard-github: blocked: `trimtab review-round submit` records the findings file as it is "
+                       "before the command runs, so it must be the command's only part (ADR 0105 decision 4). "
+                       "Write the file first, then run the submit on its own.")
+    if calls and readies:
+        return BLOCK, ("guard-github: blocked: a command may not both run `trimtab review-round` and mark a PR "
+                       "ready: the two together exceed the hook's time budget (ADR 0105 decision 8). Run them "
+                       "as separate commands.")
+    note = ""
+    if calls and not cwd_known:
+        note = ("guard-github: this `trimtab review-round` call ran after a directory change, so it is not "
+                "recorded and does not count for the review loop; run it from the checkout without cd.")
+    elif calls:
         from trimtab.guardstate import config_dir
-        problem = record_review_call(where, sid, config_dir(), [c for c in calls if c is not None])
+        problem = record_review_call(where, sid, config_dir(), submissions)
         if problem:
             return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
-                           f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104).")
-    return ALLOW, ""
+                           f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104). "
+                           "Run it again from the checkout, without cd; if it fails again, stop and report it "
+                           "to the operator.")
+    if readies and (len(parsed) > 1 or planguard.stability_of(command) != planguard.STABLE):
+        return BLOCK, ("guard-github: blocked: a PR is marked ready in a command that does more, which could "
+                       "change the head between the review gate's check and the mark (ADR 0105). Run `gh pr "
+                       "ready` as a command of its own, after the push.")
+    if readies:
+        from trimtab.adapters import review_gate
+        from trimtab.guardstate import config_dir
+        if _sets_gh_target(parsed):
+            return BLOCK, ("guard-github: blocked: a command that marks a PR ready may not set GH_REPO or GH_HOST, "
+                           "or run a builtin that can set a variable this guard cannot read (export, declare, "
+                           "read, printf -v, source, ...): gh would act where the review gate does not look "
+                           "(ADR 0105). Run `gh pr ready` as a command of its own.")
+        if not cwd_known:
+            return BLOCK, ("guard-github: blocked: a PR is marked ready after a directory change, so the review "
+                           "gate cannot tell which checkout it judges (ADR 0105). Run `gh pr ready` from the "
+                           "PR's checkout, without cd.")
+        refused, note = (gate or review_gate.judge)(readies, where, sid, environ, config_dir(), gate_io,
+                                                    in_run=support.in_run(where))
+        if refused:
+            return BLOCK, (f"guard-github: blocked: {refused} (the review gate, ADR 0105). Correct what it names "
+                           "and run it again; do not look for another route.")
+        return ALLOW, note
+    return ALLOW, note
+
+
+SETTERS = {"export", "declare", "typeset", "local", "readonly", "read", "printf", "source", ".", "set",
+           "mapfile", "readarray"}
+_GH_TARGET = re.compile(r"GH_(?:REPO|HOST)(?![A-Za-z0-9_])")
+
+
+def _sets_gh_target(parsed) -> bool:
+    """Whether a command, read word by word after quote removal, names GH_REPO or GH_HOST, or runs a builtin
+    that can set a variable by a name the guard cannot see."""
+    for seg in parsed:
+        for k, w in enumerate(seg):
+            if _GH_TARGET.search(w.text):
+                return True
+            if w.text in SETTERS and (k == 0 or seg[k - 1].text in ("env", "command", "builtin")):
+                return True
+    return False
 
 
 def _out_of_time(signum, frame):

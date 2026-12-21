@@ -1,11 +1,14 @@
-# 0105. The review loop's PR-create gate, its interactive escape and its exemptions
+# 0105. The review loop's ready gate, its interactive escape and its exemptions
 
 ## Status
 
-Proposed (2026-12-20). Accepted when the PR that adds it merges. Decided by the operator in an interactive session
+Proposed (2026-12-20). Decided by the operator in an interactive session
 on 2026-12-20: the escape is a launch override, exemptions live in instance configuration with trimtab-core the
 only one, and the operator accepted the recommendations recorded below for the six questions planning raised. It
-amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
+amends ADR 0104 (see its Amendment 1) and rewrites nothing in it. On 2026-12-21, after the pre-PR review of the B
+stack, the operator moved the gate from opening a PR to marking it ready (decision 13); decisions 1 and 2 are
+written as amended. It amends ADR 0052's pass for `update_pull_request` with `draft` false (decision 13). Accepted
+when the PR that carries B5 merges.
 
 ## Context
 
@@ -24,32 +27,57 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
 
 ## Decision
 
-1. **The gate.** guard-github refuses `gh pr create` outside `plan/*` branches (E23 still governs those) unless
-   `trimtab review-round verdict` is `done` on the exact head, in a repository not exempt (decision 3). The gate
-   works out the repository (decision 6), the branch, the default branch (from the API) and the head itself; a
-   `-R`, `--head` or `--base` that differs from its own is refused, and the pushed branch head must equal local
-   HEAD. Creating a PR by `gh api` (REST `POST .../pulls`, GraphQL `createPullRequest`) or by an MCP tool in a
-   repository not exempt is refused with a pointer to `gh pr create --draft`.
-2. **The escape (operator decision).** `HOOK_ALLOW_UNREVIEWED_PR=1`, exported by the operator before launch, lets
-   the gate allow a PR whose verdict is not `done`, only when all hold: the session is interactive (no plan-run
-   signal); the literal `--title` starts with `[unreviewed] `; the body (`--body` or a readable `--body-file`)
-   holds the exact line `**Unreviewed:** opened without the pre-PR review loop (ADR 0105).` The gate then records
-   an `unreviewed` event (session hash, head) before it allows; a failed record refuses. `--fill`, `--fill-first`,
-   `--fill-verbose`, `--editor` and `--web` are refused under the escape, since the title is not on the command
-   line. The agent never sets the variable (CFG-2); an inline prefix never reaches the hook.
+1. **The gate (as amended by decision 13).** A draft PR opens freely; the draft rule still refuses any other.
+   guard-github refuses marking a PR ready for review (`gh pr ready`, not `--undo`; a REST `PATCH .../pulls/<n>`
+   whose `draft` is false or unreadable) unless the PR's repository is exempt (decision 3), its head is a `plan/*`
+   branch in a plan run (the plan acts judge it; outside a run the gate judges it as any other), or `trimtab review-round verdict` is `done` on its exact head. The
+   PR's repository is read from `-R` before or after the subcommand, in each spelling, from a PR URL, and from
+   `GH_REPO`/`GH_HOST` in the hook's environment; a command that marks a PR ready and names `GH_REPO`/`GH_HOST`, or
+   runs a builtin that can set a variable the guard cannot see (`export`, `declare`, `read`, `printf -v`, `source`
+   and the like), is refused. The GraphQL `markPullRequestReadyForReview` names the PR by an ID the guard cannot
+   read and is refused; guard-mcp denies `update_pull_request` with `draft` set to anything but true. A ready mark
+   inside text guard-github reads only naively (`script -c`, `watch`, `flock`, `su`), or defined as a gh alias,
+   is refused, because the gate judges a PR at the moment it is marked.
+
+   As built (B5): the gate reads the PR (head branch, head commit, head repository, base, title, body) and the
+   default branch's name and head in one GraphQL query. The PR's head must be this checkout's branch in origin,
+   its base the default branch (a stacked PR is the operator's), and its head commit the local HEAD. The gate then
+   runs the reader on that head with `--branch` its own and `--base` the default branch's head SHA, so neither the
+   branch the ledger is keyed by nor the base that bounds the change is the agent's to pick. A ready mark after a
+   `cd`, from a directory that is not a checkout, from one with no single GitHub origin, or in a command that does
+   anything else (which could move the head between the check and the mark), is refused.
+2. **The escape (operator decision, as amended by decision 13).** `HOOK_ALLOW_UNREVIEWED_PR=1`, exported by the
+   operator before launch, lets the gate allow a ready mark whose verdict is not `done`, only when all hold: the
+   session is interactive (no plan-run signal); the PR's title on GitHub starts with `[unreviewed] `; its body
+   holds the exact line `**Unreviewed:** marked ready without the review loop (ADR 0105).`; and the hook payload
+   carries a session id. The marker is read from the server, so it is what the reviewer sees. The gate then
+   records an `unreviewed` event (session hash, head) before it allows; a failed record refuses. A reader that
+   fails is a fault in the gate, reported, never escaped. The agent never sets the variable (CFG-2); an inline
+   prefix never reaches the hook.
 3. **Exemptions (operator decision).** An optional `review_loop: {"exempt": ["owner/name", ...]}` in the instance's
    `instance.json`, which only the operator edits. Absent means none exempt: the gate is on by default.
    trimtab-core (`SeaWalsh1980/trimtab-core`) is the only entry, added by the instance PR (I1). The key is never
    read from a project's `.claude/trimtab.json`, which the agent can edit, and a lock that carries it is refused.
-   The shim's inline allow-list (ADR 0102) accepts it.
+   The shim's inline allow-list (ADR 0102) accepts it. The exemption is matched on the repository the ready mark
+   acts on, worked out as gh works it out: `-R`, a PR URL, `GH_REPO`, else origin. Everything that could make gh
+   act elsewhere than that name refuses first (another GitHub remote, a `gh-resolved` naming another, an insteadOf
+   to another repository, `GH_REPO`/`GH_HOST` or a variable setter in the command). So pointing origin at an exempt
+   repository only lets the session mark ready a PR in that exempt repository, which the exemption allows anyway;
+   it cannot lift the gate for a PR elsewhere.
 4. **Findings reach the ledger by a submit action (Q1).** `trimtab review-round submit --skill S --file F` only
    validates and prints what it would record. guard-github, on PreToolUse, reads F under its existing file-reading
    rules, parses it with `reviewround.parse_findings`, and appends the pass's findings to the ledger
    (`Ledger.findings`, exclusive create). The command stays read-only; the hook writes. `submit` is a fifth action,
    additive within the command's v1 output (ADR 0104 decision 10): it re-reads the file at the head and reports
    `recorded`, exiting 0 when the hook recorded this submission, 1 when it is valid but not recorded (no live
-   recorder, or another submission for the pass stands), 2 when it is invalid. A Skill call records a `pass`
+   recorder, as after a `cd`), 2 when it is invalid. In practice the hook refuses, before the command runs, a
+   submission it cannot record (an invalid file, or one other than the submission that stands for the pass), so
+   the command sees those only without a live recorder. A submit must be the command's only part, because the
+   hook reads the file before anything else in the command could rewrite it, and it takes no `--head` or
+   `--branch`: it is recorded at the checkout's HEAD. A Skill call records a `pass`
    under its full name when it completes on the head of the open round; `review-triage` opens the round.
+   A submission under a name no required pass matches still has its findings counted, so it can only add work;
+   it never satisfies a required pass, which needs both a `pass` event and a submission under that pass's name.
 5. **The agent's commit identity (Q2).** A new optional `accounts.agent_git: {"name", "email"}` in `instance.json`.
    A session commit whose author name or email differs is a stop (`author_mismatch`). This also catches what
    the commit recorder cannot tell apart: a commit someone else made after the call began, brought in by a pull
@@ -58,14 +86,17 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
    edit it.
 6. **The repository (Q3).** The single GitHub remote named `origin`. More than one GitHub remote, or a gh default
    repository (`gh-resolved`) naming another, is refused, and so is a `url.*.insteadOf` or `pushInsteadOf` whose
-   prefix matches origin's URL (the push would go elsewhere). All are agent-editable, so they may only refuse. A
+   prefix matches origin's URL (the push would go elsewhere). A remote named `upstream` or `github`, which gh
+   prefers over origin, refuses whatever its URL (an ssh_config alias can hide github.com), and a remote on
+   github.com (or a subdomain) in a form the guard cannot read refuses rather than being ignored. All are agent-editable, so they may only refuse. A
    `trimtab review-round --repo` that differs from it is refused too.
 7. **Secret scan (Q6).** `done` requires the instance's `secret_scan` job to have passed on the exact head, read as
    `planfacts.secret_scan` reads it, so the head is pushed first (a draft push is medium blast radius, AGW-3). The
    scan workflow at the head must be byte-identical to the default branch's, so a change cannot weaken its own
-   scan. No job configured, pending, failed or unreadable is the `secret_scan` stop. A change that touches anything
-   else the scan reads from the repository (the Actions folder, which holds local actions and called workflows, or
-   a scanner exemption list from SEC-7's table) is not shown clean by its own scan either: such a change goes
+   scan. No job configured, pending or failed is the `secret_scan` stop; a scan that cannot be read is a read
+   error (exit 2), which the gate refuses as a fault. A change that touches anything
+   else the scan reads from the repository (anything under `.github/`, which holds local actions and called
+   workflows, or a scanner exemption list from SEC-7's table) is not shown clean by its own scan either: such a change goes
    through the escape, with a human review.
 8. **Latency.** Before B5 wires the gate, the wall time of `review-round verdict` is measured on a representative
    consuming repository. Over about 5 s (guard-github's adapter has 6 s), B5 stops and the operator decides; raising
@@ -81,24 +112,48 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
    unsigned, the activity read and up to `MAX_PUSH_COMPARES` compares, about 0.4 s each: at the first limit of
    10 that was over 6 s in the worst case, so the limit is 3 (worst about 3.5 s), and an older admin push
    credits nothing (it fails closed). Under 5 s: B5 proceeds, and S1 is not needed.
+
+   The gate's budget inside the adapter's 6 s: git 1.0 s, the GitHub read 1.5 s, the reader 3.0 s. A verdict
+   slower than 3 s (a change with several unsigned user commits near the worst case) is refused, fail closed, as a
+   gate fault; such a PR is marked ready through the escape or by the operator. Accepted: the gate now runs only on
+   a ready mark, not on every PR creation, so it is rare.
 9. **The reader as a subprocess (ENG-3).** The gate runs the installed reader (`python3 -I -B`, a timeout), not
    in the hook's `-S` interpreter, because the rule corpus is YAML and `rules_for` needs PyYAML. PyYAML is already
-   the base's dependency, not a new one; the subprocess loads it from root-owned system site-packages, never the
-   user's (`-I`). A YAML-free item derivation was rejected (options).
-10. **The rest of ADR 0104's "Not yet".** The rules are read at the head as raw blobs, not from the work tree. A
+   the base's dependency, not a new one; `-I` keeps the user's site-packages and the working directory off the
+   path, so the subprocess loads it from the interpreter's own site-packages. The interpreter is the one the hook
+   runs under; nothing checks that it or its packages are root-owned. A YAML-free item derivation was rejected (options).
+   A reader that times out, exits non-zero (PyYAML missing included) or prints anything but a JSON object refuses
+   the ready mark as a fault in the gate: a missing verdict is never `done`, never exempt and never escaped.
+10. **The rest of ADR 0104's "Not yet".** The rules are read at the head as raw blobs, not from the work tree, and at the base as well: the items
+    are the union, so a change can add a rule that judges it but cannot delete, move or swap one away. A
     commit counts as the user's on a server fact: GitHub's activity shows the admin account pushed it, or GitHub
     verifies its signature with the admin as author. A push's commits are GitHub's compare of that push, newest
     ten pushes at most, and the signatures one GraphQL query per hundred commits; both are read only when a
-    commit is not the session's. Rejected: walking the admin's pushes in the local commit graph, which grafts or
+    commit is not the session's. (The first draft said the newest ten pushes; the latency measurement set the
+    limit to three, `MAX_PUSH_COMPARES`, decision 8.) Rejected: walking the admin's pushes in the local commit graph, which grafts or
     a commit-graph file the agent can write would make seem to hold the agent's commits. Any failed read decides
     nothing. `status` checks every settings layer (user, project, local,
     managed), that each hook file exists and is executable, and that the command is installed from the pinned base.
+    The managed layer is read only at Linux's path, the only platform these machines run; on another platform
+    `status` reports it unreadable. Project and local layers are checked for disabling flags only: Claude Code
+    adds their hooks to the user's, so they cannot remove a guard.
 11. **Issue runs (Q5).** No hook-readable signal marks an autonomous issue run today, so the escape cannot exclude
     one mechanically. Accepted: only the operator can export the variable, and the issue-run rules forbid an
     unreviewed PR. Raised upstream as harness feedback, with the AGW-2 marker gap and RVL-1 naming no scanner.
 12. **Order.** B0 this record; B1 commit and call recorders; B2 triage, pass and findings recorders; B4 the instance key
     (moved ahead of B3, whose identity stop reads it); B3a rules at head, server-fact authorship, the identity stop;
-    B3b secret scan and `status` checks; B5 the gate and escape, which turns `status` to enforced. Then I1, in the instance repository: the new shim, the
+    B3b secret scan and `status` checks; B5 the gate and escape, which turns `status` to enforced.
+
+13. **The gate is on marking ready, not on opening (operator decision, 2026-12-21).** After the review of the B
+    stack found the creation gate missing routes (a `-R` before the subcommand, `GH_REPO`, `gh api` creations from
+    an exempt or `plan/*` checkout, aliases, text read only naively), the operator decided PRs may be created and
+    the delicate step is the merge. The merge is the admin's, on GitHub, and the ledger is local and written by the
+    agent's own hooks, so a merge check cannot trust a status the session posts from it (SEC-2.3: a fact an agent
+    can write may only refuse). Marking ready is the last step a local hook sees before the merge: it starts the CI
+    review and puts the PR before the admin. So the gate moved there. Drafts open through `gh pr create --draft`,
+    `gh api -X POST .../pulls` with `draft` true (the only route a session without GraphQL has, ADR 0021) and the
+    MCP `create_pull_request` with `draft` true, as ADR 0052 allows. RVL-1 still says the loop runs before the PR
+    opens; a change to that text is proposed to the operator, who owns the rules. Then I1, in the instance repository: the new shim, the
     exemption and the base pin, landing together (the old shim refuses the new key; without the key the gate blocks
     trimtab-core's own PRs).
 
@@ -120,16 +175,28 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
 | A scanner run in the hook (gitleaks) | No scanner is pinned in the base; adding one is a new dependency and an exemption list to own. |
 | A YAML-free item derivation in the hook | A second parser of the rule corpus would drift from `rules_for`. |
 | Raise guard-github's timeout now | Unmeasured (ENG-6.1); conditional on B5's measurement (S1). |
+| The gate on opening a PR (B5 as first built) | Every route to a PR had to be caught: `-R` in each position, `GH_REPO`, REST and GraphQL creations, aliases, text read only naively; the review found five such holes. It also blocked a draft, which is reviewed before it lands anyway (AGW-3), and closed the only PR route of a session without GraphQL. |
+| The gate on the merge | The merge is the admin's, on GitHub. A merge check would need a status the session posts from its own ledger, which an agent-written fact may not enable (SEC-2.3), or CI re-deriving the review, which the loop does not feed. |
+| Read the escape's marker from the command line | The marker that counts is the one on the PR the reviewer reads; reading it from GitHub also covers a PR whose title was set earlier. |
 
 ## Consequences
 
 - The loop is enforced once B5 merges and the instance pins it: a PR outside `plan/*` in a repository not exempt
-  opens only with `done` on its head, or through the escape, marked.
+  is marked ready only with `done` on its head, or through the escape, marked. A draft can open unreviewed; it
+  runs no CI review in trimtab-core (ADR 0053) and the admin does not merge a draft.
+- A PR is marked ready from its own checkout, on its branch, with nothing unpushed. A stacked PR, whose base is not
+  the default branch, is never marked ready by the gate: the operator marks it, or it waits until its base merges.
+- `update_pull_request` with `draft` false, which ADR 0052 let pass, is denied; a session marks ready only with
+  `gh pr ready`. The GraphQL ready mutation is refused, so a session limited to REST (ADR 0021) marks ready by
+  `PATCH .../pulls/<n>` with `draft` false.
 - The escape covers the whole session it is exported for, not one PR; every use leaves an `unreviewed` event and a
   marked PR.
 - An autonomous issue run launched with the variable exported could use the escape (decision 11).
-- The head is pushed before it can be `done`, so a draft branch exists before its review finishes.
+- The head is pushed before it can be `done`, so a draft branch, and a draft PR, exist before the review finishes.
 - The gate's subprocess has system site-packages, which the hook's own interpreter does not.
-- trimtab-core's own PRs are blocked until I1 adds its exemption; I1 must land with the pin that carries B5.
-- Repositories with no `secret_scan` job, or no `accounts.agent_git`, can never reach `done`; they open PRs only
-  through the escape.
+- A Skill call whose result is not an object counts as completed, as ADR 0063 accepted for plan rounds: the
+  harness promises no shape, and failing closed on one would stop every pass counting.
+- trimtab-core's own PRs cannot be marked ready by a session until I1 adds its exemption; I1 must land with the
+  pin that carries B5.
+- Repositories with no `secret_scan` job, or no `accounts.agent_git`, can never reach `done`; their PRs are marked
+  ready only through the escape.

@@ -91,8 +91,10 @@ supplies only the skills per review type and the item map, in its
 `trimtab review-round` decides the review loop (RVL-1): its rounds, scope, stuck
 findings, fix limits, verdict and PR comment, from a ledger under
 `guard-state/review-rounds/` that only hooks write. It is read-only, and its
-`status` reports the loop not enforced until the recorders and the PR-create
-gate land (docs/adr/0104-review-round-owns-the-pre-pr-loop.md).
+guard-github's review gate lets a PR be marked ready only when its verdict is
+`done` on the pushed head, or through the operator's launch override, marked
+unreviewed (docs/adr/0104-review-round-owns-the-pre-pr-loop.md,
+docs/adr/0105-review-round-pr-gate-escape-and-exemption.md).
 
 The decisions behind this layout, and behind the guards, are recorded in
 [docs/adr/](docs/adr/).

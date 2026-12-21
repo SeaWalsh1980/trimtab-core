@@ -22,6 +22,12 @@ GIT = {PUSH_REF: f"refs/remotes/origin/{BRANCH}\n", HEAD_REF: f"{BRANCH}\n",
        CONFIG_REF: "remote.origin.url\nhttps://github.com/owner/proj.git\0"}
 
 
+def OPEN_GATE(*args, **kwargs):
+    """The review gate opens every PR here: these tests judge E23 and the draft rule, and test_review_gate.py
+    the gate (ADR 0105)."""
+    return "", ""
+
+
 def setUpModule():
     plan_fixture.set_up()
 
@@ -54,7 +60,7 @@ class Acts(unittest.TestCase):
         plan = planguard.PlanSupport(Path(CWD), environ={"TRIMTAB_PLAN_RUN": "1"} if run else {},
                                      facts=facts if facts is not None else answered_facts(), git=git)
         return guard_github.decide({"tool_name": "Bash", "tool_input": {"command": command},
-                                    "cwd": CWD}, plan)
+                                    "cwd": CWD}, plan, gate=OPEN_GATE)
 
     def refused(self, command, text, **kw):
         code, message = self.decide(command, **kw)
@@ -247,7 +253,7 @@ class TheDraftPr(Acts):
         plan = planguard.PlanSupport(Path(CWD), environ={"TRIMTAB_PLAN_RUN": "1"}, facts=answered_facts(),
                                      git=git)
         code, _ = guard_github.decide({"tool_name": "Bash", "cwd": CWD, "tool_input": {
-            "command": "gh pr create --draft --title x --body y"}}, plan)
+            "command": "gh pr create --draft --title x --body y"}}, plan, gate=OPEN_GATE)
 
         self.assertEqual(code, guard_github.ALLOW)
 

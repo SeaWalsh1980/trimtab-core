@@ -10,6 +10,13 @@ ask on the draft flag goes, and ADR 0038
 whose draft create no longer falls through to an ask. The denies of ADR 0038
 stand and still run first.
 
+Amended by ADR 0105 decision 13
+(`docs/adr/0105-review-round-pr-gate-escape-and-exemption.md`): the ready
+toggle no longer passes. `update_pull_request` with `draft` set to anything but
+true is denied, because marking a PR ready is judged by guard-github's review
+gate on `gh pr ready`. Draft creates, comments, replies and issue writes pass
+as below.
+
 ## Context
 
 The operator wants autonomous cloud sessions that stop only for what needs a
