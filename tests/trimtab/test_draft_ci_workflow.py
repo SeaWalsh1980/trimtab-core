@@ -1,4 +1,5 @@
-"""The wiring that keeps a draft PR from running CI and cancels CI on return to draft (ADR 0053).
+"""The wiring that keeps a draft PR from running CI and cancels CI on return to draft (ADR 0053), and that
+reviews a draft on each push but not a push to a ready PR (ADR 0106).
 
 A repository-consistency check, as test_plan_scope_workflow is: it reads the
 tracked workflows on purpose, because the workflows are what it checks. GitHub's
@@ -95,20 +96,108 @@ class CiWorkflowTest(unittest.TestCase):
                          "${{ github.event.pull_request.draft && 'lint-test (draft, not run)' || 'lint-test' }}")
 
 
+REQUIRED_REVIEW_CHECK = "claude-review"
+# (event action, PR is a draft) -> does the review run (ADR 0106).
+REVIEW_RUNS = {
+    ("opened", True): True,
+    ("reopened", True): True,
+    ("synchronize", True): True,
+    ("converted_to_draft", True): True,
+    ("opened", False): True,
+    ("reopened", False): True,
+    ("synchronize", False): False,
+}
+
+
+_TOKEN = re.compile(r"\s*(\|\||&&|==|!=|\(|\)|'[^']*'|[A-Za-z_][\w.]*)")
+
+
+def evaluate(expression: str, action: str, draft: bool):
+    """A workflow expression for one event, by GitHub's rules for the few operators these jobs use:
+    `||` and `&&` return an operand (so `c && 'a' || 'b'` picks a string), `==`/`!=` compare, and
+    only `github.event.action` and `github.event.pull_request.draft` are known. Anything else raises,
+    so a new construct fails the test rather than being misread."""
+    text = expression.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    tokens, at = [], 0
+    while text[at:].strip():
+        found = _TOKEN.match(text, at)
+        if not found:
+            raise ValueError(f"cannot read {text[at:]!r}")
+        tokens.append(found.group(1))
+        at = found.end()
+    known = {"github.event.action": action, "github.event.pull_request.draft": draft}
+
+    def primary(i):
+        tok = tokens[i]
+        if tok == "(":
+            value, i = either(i + 1)
+            if tokens[i] != ")":
+                raise ValueError("unbalanced parentheses")
+            return value, i + 1
+        if tok.startswith("'"):
+            return tok[1:-1], i + 1
+        if tok not in known:
+            raise ValueError(f"unknown term {tok!r}")
+        return known[tok], i + 1
+
+    def compare(i):
+        left, i = primary(i)
+        if i < len(tokens) and tokens[i] in ("==", "!="):
+            right, j = primary(i + 1)
+            return (left == right) == (tokens[i] == "=="), j
+        return left, i
+
+    def both(i):
+        left, i = compare(i)
+        while i < len(tokens) and tokens[i] == "&&":
+            right, i = compare(i + 1)
+            left = right if left else left
+        return left, i
+
+    def either(i):
+        left, i = both(i)
+        while i < len(tokens) and tokens[i] == "||":
+            right, i = both(i + 1)
+            left = left if left else right
+        return left, i
+
+    value, end = either(0)
+    if end != len(tokens):
+        raise ValueError(f"trailing {tokens[end:]!r}")
+    return value
+
+
 class ClaudeReviewWorkflowTest(unittest.TestCase):
     def setUp(self):
         self.workflow = load(REVIEW_WORKFLOW)
+        self.job = self.workflow["jobs"][REVIEW_JOB]
 
-    def test_returning_to_draft_cancels_a_review_in_progress(self):
-        self.assertIn("converted_to_draft", self.workflow[True]["pull_request"]["types"])
+    def test_a_draft_is_reviewed_on_open_on_each_push_and_on_return_to_draft(self):
+        self.assertEqual(set(self.workflow[True]["pull_request"]["types"]),
+                         {"opened", "reopened", "synchronize", "converted_to_draft"})
+
+    def test_marking_ready_is_not_a_trigger_so_it_cannot_cancel_the_last_draft_review(self):
+        self.assertNotIn("ready_for_review", self.workflow[True]["pull_request"]["types"])
+
+    def test_a_new_event_cancels_the_older_heads_review_in_progress(self):
+        self.assertIn("github.event.pull_request.number", self.workflow["concurrency"]["group"])
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], True)
 
-    def test_the_run_that_cancels_does_not_review(self):
-        self.assertEqual(self.workflow["jobs"][REVIEW_JOB]["if"], "github.event.pull_request.draft == false")
+    def test_the_review_runs_on_a_draft_and_on_a_pr_opened_ready_but_not_on_a_push_to_a_ready_pr(self):
+        for (action, draft), runs in REVIEW_RUNS.items():
+            with self.subTest(action=action, draft=draft):
+                self.assertIs(bool(evaluate(self.job["if"], action, draft)), runs)
 
-    def test_the_skipped_job_never_reports_as_the_required_check(self):
-        self.assertEqual(self.workflow["jobs"][REVIEW_JOB]["name"],
-                         "${{ github.event.pull_request.draft && 'claude-review (draft, not run)' || 'claude-review' }}")
+    def test_only_a_run_that_reviews_reports_as_the_required_check(self):
+        # The ruleset requires `claude-review` by name and a skip under that name
+        # passes it; under another name the required check stays Expected.
+        for (action, draft), runs in REVIEW_RUNS.items():
+            with self.subTest(action=action, draft=draft):
+                name = evaluate(self.job["name"], action, draft)
+
+                self.assertEqual(name == REQUIRED_REVIEW_CHECK, runs, name)
 
     def test_no_key_names_an_app_token_path(self):
         # Restoring the Claude App's token (ADR 0071) means a permission, an input or

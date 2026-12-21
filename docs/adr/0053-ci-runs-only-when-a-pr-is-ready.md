@@ -2,6 +2,9 @@
 
 ## Status
 
+Superseded in part by ADR 0106 (2026-12-21): `claude-review` now runs on drafts, on each push, and not
+on `ready_for_review`. The `ci.yml` half and the never-skipped rule stand.
+
 Accepted on merge. A security control (SEC-7): the operator authorised the
 changes to `.github/workflows/ci.yml` and
 `.github/workflows/claude-code-review.yml` in chat, and set the rule that
