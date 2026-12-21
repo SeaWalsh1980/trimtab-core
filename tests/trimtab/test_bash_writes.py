@@ -15,10 +15,12 @@ from pathlib import Path
 from hook_fixture import hooks_with_path, without_hook_overrides
 from trimtab import planscope
 from trimtab.adapters import bash_writes as bw
+from trimtab.reviewround_ledger import Ledger, session_hash
 
 REPO = Path(__file__).resolve().parents[2]
 HOOK = REPO / "hooks" / "bash-writes.sh"
 SESSION = "session-under-test"
+FIXED_TIME = "2026-12-20T10:00:00+00:00"
 PLAN = "0001-demo"
 PLAN_BRANCH = f"plan/{PLAN}/item-01-part1"
 THEIR_COMMIT_DATE = "2026-01-01T00:00:00+00:00"
@@ -578,6 +580,55 @@ class Hook(unittest.TestCase):
         done = self.around("echo x > stray.txt", env)
 
         self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def on_github(self, branch="feat/x"):
+        git(self.repo, "remote", "set-url", "origin", "https://github.com/owner/proj.git")
+        git(self.repo, "switch", "-qc", branch)
+        return Ledger(self.config, "owner/proj", branch, clock=lambda: FIXED_TIME)
+
+    def commit_events(self, ledger):
+        return [(e["sha"], e["session"]) for e in ledger.session_events() if e["type"] == "commit"]
+
+    def test_a_commit_the_call_made_on_a_github_branch_is_recorded_for_the_session(self):
+        ledger = self.on_github()
+
+        done = self.around("echo two > src/a.py && git -c user.email=t@t -c user.name=t commit -qam x")
+        sha = git(self.repo, "rev-parse", "HEAD")
+
+        self.assertEqual((done.returncode, self.commit_events(ledger)), (0, [(sha, session_hash(SESSION))]))
+
+    def test_a_call_that_commits_nothing_records_nothing(self):
+        ledger = self.on_github()
+
+        self.around("echo two > src/a.py")
+
+        self.assertEqual(self.commit_events(ledger), [])
+
+    def test_someone_elses_commit_brought_in_by_a_pull_is_not_recorded(self):
+        ledger = self.on_github(branch="main-copy")
+        git(self.repo, "remote", "set-url", "origin", str(self.config.parent / "origin"))
+        self.commit_in_origin()
+        git(self.repo, "remote", "set-url", "origin", "https://github.com/owner/proj.git")
+
+        self.around(f"git pull -q {self.config.parent / 'origin'} main")
+
+        self.assertEqual(self.commit_events(ledger), [])
+
+    def test_a_repository_with_no_github_remote_records_nothing(self):
+        git(self.repo, "switch", "-qc", "feat/x")
+
+        done = self.around("echo two > src/a.py && git -c user.email=t@t -c user.name=t commit -qam x")
+
+        self.assertEqual((done.returncode, (self.config / "guard-state" / "review-rounds").exists()), (0, False))
+
+    def test_a_ledger_that_cannot_be_written_is_reported(self):
+        self.on_github()
+        (self.config / "guard-state").mkdir(mode=0o700, exist_ok=True)
+        (self.config / "guard-state" / "review-rounds").write_text("not a directory\n")
+
+        done = self.around("echo two > src/a.py && git -c user.email=t@t -c user.name=t commit -qam x")
+
+        self.assertEqual((done.returncode, "not recorded" in done.stderr), (2, True))
 
     def test_a_write_committed_in_the_same_call_is_reported(self):
         done = self.around("echo two > Makefile && git -c user.email=t@t -c user.name=t commit -qam x")

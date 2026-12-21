@@ -88,6 +88,7 @@ MAX_FILE = 1 << 20
 # Seconds before the adapter gives up and blocks, inside the hook's 10 s timeout (a timeout
 # fails open). The hook also runs it under `timeout`, which kills it shortly after.
 DEADLINE = 6
+CALL_SECONDS = 3  # of DEADLINE, for recording a `trimtab review-round` call
 
 
 class Refused(Exception):
@@ -310,6 +311,7 @@ class Ctx:
     command: str = ""     # the whole command the hook was given
     plan: planguard.PlanSupport | None = None  # the plan-run rows' view (ADR 0063 §5)
     stability: planguard.Stability = planguard.STABLE  # what git commands earlier in the command change
+    review_calls: list | None = None  # `trimtab review-round` segments the quote-aware pass found (ADR 0104 §5)
 
     def unknown(self, what: str) -> None:
         """Something the decision needs cannot be read: refused by the quote-aware pass only."""
@@ -1486,6 +1488,9 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
             if appends:
                 ctx.unknown("xargs or parallel appends arguments to gh that this guard cannot read")
             check_gh(rest, ctx)
+        elif not w.dynamic and base == "trimtab" and ctx.strict and ctx.review_calls is not None \
+                and _names_review_round(rest):
+            ctx.review_calls.append(k)
         elif not w.dynamic and base == "git":
             if appends:
                 ctx.unknown("xargs or parallel appends arguments to git that this guard cannot read")
@@ -1528,6 +1533,40 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
                     break
 
 
+def _names_review_round(rest: list[Word]) -> bool:
+    """`trimtab [options] review-round ...`: the subcommand is the first word that is not an option."""
+    word = next((w for w in rest if not w.text.startswith("-")), None)
+    return word is not None and not word.dynamic and word.text == "review-round"
+
+
+def record_review_call(where: Path, session_id: object, config: Path) -> str:
+    """Record that this session ran `trimtab review-round` on the checkout's head (ADR 0104 decision 5), or
+    say why it could not be. Nothing is recorded outside a branch of a checkout with one GitHub remote: the
+    command then has no loop to read, and the reader refuses it."""
+    from trimtab import reviewround_repo
+    from trimtab.adapters import bash_writes
+    from trimtab.reviewround_ledger import Ledger, LedgerError, utc_now
+
+    root = bash_writes.find_root(str(where))
+    if root is None:
+        return ""
+    try:
+        repo = bash_writes.Repo(root, bash_writes.Deadline(CALL_SECONDS))
+        branch, head = repo.branch(), repo.head()
+        try:
+            name = repo.github_repo()
+        except reviewround_repo.RepoError:
+            return ""
+        if not branch or head is None or name is None:
+            return ""
+        if not isinstance(session_id, str) or not session_id:
+            return "the hook payload carries no session id, so the call cannot be bound to this session"
+        Ledger(config, name, branch, clock=utc_now).call(session_id, head)
+    except (bash_writes.BashWritesError, LedgerError, OSError) as err:
+        return str(err) if not isinstance(err, OSError) else type(err).__name__
+    return ""
+
+
 def _runs_script(appends: bool, ctx: Ctx) -> None:
     """A script run behind xargs or parallel takes stdin text (`-I{}` substitutes it into the script)."""
     if appends:
@@ -1561,7 +1600,7 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
     if ctx.strict and runs_text(command, naive):
         passes.append((False, naive))
     for strict, segs in passes:
-        sub = Ctx(ctx.cwd, ctx.cwd_known, strict, ctx.command, ctx.plan, ctx.stability)
+        sub = Ctx(ctx.cwd, ctx.cwd_known, strict, ctx.command, ctx.plan, ctx.stability, ctx.review_calls)
         for words in segs:
             check_segment(words, sub)
 
@@ -1596,9 +1635,10 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None) -> tuple[in
                        "nothing (ADR 0063 §3, AGW-4). A recorder may have been started; the installed "
                        "bin/trimtab with `check-enforcement` says which row is not shown. Only the "
                        "operator lifts this, by exporting HOOK_ALLOW_GITHUB=1 before launching claude.")
+    calls: list = []
     try:
         judge(command, Ctx(where, cwd_known, True, command, support,
-                           planguard.stability_of(command)), parsed)
+                           planguard.stability_of(command), calls), parsed)
     except planrows.Refusal as why:
         return BLOCK, (f"guard-github: blocked: {why}. This is a plan-run rule "
                        "(docs/adr/0063-the-plan-run-enforcement-gate.md); do not look for another route. "
@@ -1608,6 +1648,12 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None) -> tuple[in
                        "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md); "
                        "do not look for another route. Only the operator lifts it, by exporting "
                        "HOOK_ALLOW_GITHUB=1 before launching claude.")
+    if calls and cwd_known:  # after a cd the checkout the command reads is not known: nothing is recorded
+        from trimtab.guardstate import config_dir
+        problem = record_review_call(where, sid, config_dir())
+        if problem:
+            return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
+                           f"the review loop ({problem}); a verdict it printed would not count (ADR 0104).")
     return ALLOW, ""
 
 

@@ -27,6 +27,7 @@ import os
 import re
 import stat
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from trimtab import guardstate
@@ -60,6 +61,11 @@ ITEM_FIELDS = {"severity": str, "path": str, "line": int, "category": str, "rule
 
 class LedgerError(Exception):
     """A ledger is planted, malformed, over a bound, or an event would break its shape."""
+
+
+def utc_now() -> str:
+    """The time a hook stamps on an event: now, in UTC, ISO 8601."""
+    return datetime.now(timezone.utc).isoformat()
 
 
 def session_hash(session_id: str) -> str:

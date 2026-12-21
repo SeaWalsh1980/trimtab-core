@@ -48,11 +48,14 @@ amends ADR 0104 (see its Amendment 1) and rewrites nothing in it.
    (`Ledger.findings`, exclusive create). The command stays read-only; the hook writes. `submit` is a fifth action,
    additive within the command's v1 output (ADR 0104 decision 10).
 5. **The agent's commit identity (Q2).** A new optional `accounts.agent_git: {"name", "email"}` in `instance.json`.
-   A session commit whose author name or email differs is a stop (`author_mismatch`). Without the field the check
+   A session commit whose author name or email differs is a stop (`author_mismatch`). This also catches what
+   the commit recorder cannot tell apart: a commit someone else made after the call began, brought in by a pull
+   in the same call, is recorded as the session's, and its author is not the agent's. Without the field the check
    cannot be made, and `status` reports the loop not enforced. `git config` is never the source: the agent can
    edit it.
 6. **The repository (Q3).** The single GitHub remote named `origin`. More than one GitHub remote, or a gh default
-   repository (`gh-resolved`) naming another, is refused. Both are agent-editable, so they may only refuse. A
+   repository (`gh-resolved`) naming another, is refused, and so is a `url.*.insteadOf` or `pushInsteadOf` whose
+   prefix matches origin's URL (the push would go elsewhere). All are agent-editable, so they may only refuse. A
    `trimtab review-round --repo` that differs from it is refused too.
 7. **Secret scan (Q6).** `done` requires the instance's `secret_scan` job to have passed on the exact head, read as
    `planfacts.secret_scan` reads it, so the head is pushed first (a draft push is medium blast radius, AGW-3). The
