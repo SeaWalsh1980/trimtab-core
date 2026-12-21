@@ -323,6 +323,19 @@ class OtherRoutes(Gate):
 
         self.assertEqual(code, ALLOW)
 
+    def test_a_rest_edit_setting_draft_to_anything_but_true_is_judged(self):
+        for value in ("0", "null", "-f draft=false", "-f draft=no"):
+            flag = value if value.startswith("-") else f"-F draft={value}"
+            with self.subTest(value=value):
+                code, _ = self.decide(f"gh api -X PATCH repos/{REPO}/pulls/7 {flag}", self.not_done())
+
+                self.assertEqual(code, BLOCK)
+
+    def test_a_rest_edit_setting_draft_true_is_not_judged(self):
+        code, _ = self.decide(f"gh api -X PATCH repos/{REPO}/pulls/7 -F draft=true", NoIO())
+
+        self.assertEqual(code, ALLOW)
+
     def test_a_rest_edit_whose_draft_the_shell_builds_refuses(self):
         command = f'gh api -X PATCH repos/{REPO}/pulls/7 -F draft="$D"'
 

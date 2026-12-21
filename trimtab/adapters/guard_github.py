@@ -844,8 +844,9 @@ def check_api(args: list[Word], ctx: Ctx) -> None:
             raise Refused("a PR opened through the API must send `-F draft=true`")
     elif (m := R_PULL_EDIT.fullmatch(path)):  # any write, a method the guard cannot read included
         body = body_of(req, ctx)
-        draft = UNKNOWN if isinstance(body, Unknown) else body.get("draft")
-        if isinstance(draft, Unknown) or draft is False or (isinstance(draft, str) and draft.lower() == "false"):
+        draft = UNKNOWN if isinstance(body, Unknown) else body.get("draft", True)  # no draft key: not a ready mark
+        # Anything but a literal true may take the PR out of draft, as guard-mcp judges it: false, "false", 0, null.
+        if draft is not True and not (isinstance(draft, str) and draft.strip().lower() == "true"):
             from trimtab.adapters.review_gate import REST, Ready
             if isinstance(draft, Unknown) and ctx.readies is not None and ctx.strict:
                 raise Refused("a PR edit whose draft field this guard cannot read may mark it ready, which the "
