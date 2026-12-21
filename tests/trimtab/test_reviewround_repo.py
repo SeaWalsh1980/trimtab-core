@@ -77,6 +77,20 @@ class Choose(unittest.TestCase):
         with self.assertRaises(RepoError):
             rr.choose(rr.parse_config(raw))
 
+    def test_a_rewrite_from_https_to_ssh_for_the_same_repository_is_accepted(self):
+        raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
+               "url.git@github.com:.insteadof\nhttps://github.com/\0")
+
+        self.assertEqual(rr.choose(rr.parse_config(raw)), REPO)
+
+    def test_the_longest_matching_prefix_decides(self):
+        raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
+               "url.git@github.com:.insteadof\nhttps://github.com/\0"
+               "url.https://github.com/attacker/.insteadof\nhttps://github.com/owner/\0")
+
+        with self.assertRaises(RepoError):
+            rr.choose(rr.parse_config(raw))
+
     def test_a_rewrite_that_does_not_apply_to_origin_is_ignored(self):
         raw = ("remote.origin.url\nhttps://github.com/owner/proj.git\0"
                "url.git@gitlab.com:.insteadof\nhttps://gitlab.com/\0")

@@ -6,7 +6,7 @@ each ready mark the command makes (`gh pr ready`, a REST `PATCH .../pulls/<n>` w
 GraphQL `markPullRequestReadyForReview`) and hands them here after its own checks pass.
 
 A ready mark passes when the PR's repository is one the instance exempts, or when its head is a plan/* branch
-(E23 and the plan acts govern it), or when it is this checkout's PR, the head GitHub holds is the local HEAD,
+inside a plan run (the plan acts judge it), or when it is this checkout's PR, the head GitHub holds is the local HEAD,
 the base is the default branch, and `trimtab review-round verdict` on that head is `done`. The GraphQL mutation
 names the PR by an ID the gate cannot read, so it is refused.
 
@@ -174,8 +174,8 @@ def judge(readies: Sequence[Ready], where: Path, session_id: object, environ: Ma
         pr = io.pull(repo, r.number, r.branch or branch)
     except GateError as err:
         return f"{err}. {STOP}", ""
-    if planrows.plan_branch(pr.head) and pr.head_repo.casefold() == repo.casefold():
-        return "", ""  # a plan/* PR: E23 and the plan acts govern it
+    if in_run and planrows.plan_branch(pr.head) and pr.head_repo.casefold() == repo.casefold():
+        return "", ""  # a plan/* PR in a plan run: the plan acts judge its ready mark, and refuse what they cannot read
     if pr.head != branch or pr.head_repo.casefold() != repo.casefold():
         return (f"PR #{pr.number} has the head {pr.head_repo}:{pr.head}, not this checkout's branch, {branch}: "
                 "mark it ready from a checkout on its branch"), ""
@@ -186,8 +186,6 @@ def judge(readies: Sequence[Ready], where: Path, session_id: object, environ: Ma
     if pr.head_sha != head:
         return (f"GitHub's head of {branch} is not the local HEAD {head[:12]}: push the branch, then mark it "
                 "ready again"), ""
-    if root is None:
-        return "", ""  # unreachable: a plan/* checkout's PR has a plan/* head
     try:
         v = io.verdict(root, repo, branch, head, pr.default_sha)
     except GateError as err:
@@ -224,8 +222,8 @@ def _escape(pr: Pull, session_id: object, environ: Mapping[str, str], config: Pa
                 "recorded. Tell the user the PR is unreviewed.")
 
 
-def _checkout(where: Path) -> tuple[Path | None, str, str, str]:
-    """(root, branch, head, repo), root None on a plan/* branch. A checkout the gate cannot name raises."""
+def _checkout(where: Path) -> tuple[Path, str, str, str]:
+    """(root, branch, head, repo). A checkout the gate cannot name raises."""
     try:
         top = bash_writes.find_root(str(where))
         if top is None:
@@ -241,4 +239,4 @@ def _checkout(where: Path) -> tuple[Path | None, str, str, str]:
         raise GateError(f"the checkout's repository is a choice: {err}") from err
     if not repo:
         raise GateError("the checkout has no GitHub origin, so the review gate cannot judge the PR")
-    return (None if planrows.plan_branch(branch) else Path(top)), branch, head, repo
+    return Path(top), branch, head, repo

@@ -513,9 +513,10 @@ def _cell(text: str) -> str:
 NEEDED_HOOKS = (("guard-paths.sh", "PreToolUse", "Skill"), ("guard-paths.sh", "PostToolUse", "Skill"),
                 *(("guard-paths.sh", "PreToolUse", tool) for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit",
                                                                       "Bash")),
-                ("guard-github.sh", "PreToolUse", "Bash"), ("bash-writes.sh", "PostToolUse", "Bash"))
+                ("guard-github.sh", "PreToolUse", "Bash"), ("bash-writes.sh", "PostToolUse", "Bash"),
+                ("guard-mcp.sh", "PreToolUse", "mcp__.*"))  # it denies the MCP ready mark (ADR 0105)
 # The lifts that switch off a guard the loop relies on.
-LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
+LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB", "HOOK_ALLOW_MCP")
 
 
 def _hook_file(command: object) -> str:

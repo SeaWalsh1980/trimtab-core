@@ -178,6 +178,47 @@ class CallRecorder(Checkout):
 
         self.assertEqual((done.returncode, self.submitted()), (2, {}))
 
+    def test_a_submission_after_another_part_of_the_command_is_refused(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook("touch other.md && trimtab review-round submit --skill code-review --file findings.md")
+
+        self.assertEqual((done.returncode, "only part" in done.stderr, self.submitted()), (2, True, {}))
+
+    def test_a_submission_with_its_options_before_the_action_is_recorded(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook("trimtab review-round --skill code-review --file findings.md submit")
+
+        self.assertEqual((done.returncode, len(self.submitted()["code-review"])), (0, 1))
+
+    def test_a_submission_naming_a_head_is_refused(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        done = self.hook(f"trimtab review-round submit --skill code-review --file findings.md --head {self.head}")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+    def test_a_finding_on_a_file_that_is_not_utf8_is_recorded(self):
+        (self.repo / "l.py").write_bytes(b"caf\xe9 = 1\n")
+        git(self.repo, "add", "l.py")
+        git(self.repo, "commit", "-qm", "latin-1")
+        head = git(self.repo, "rev-parse", "HEAD")
+        self.ledger.triage(head)
+        (self.repo / "findings.md").write_text(block(ROW.replace("a.py", "l.py")))
+
+        done = self.hook("trimtab review-round submit --skill code-review --file findings.md")
+
+        self.assertEqual((done.returncode, len(self.submitted()["code-review"])), (0, 1))
+
+    def test_a_call_after_a_directory_change_says_it_does_not_count(self):
+        done = self.hook("cd /tmp && trimtab review-round verdict")
+
+        self.assertIn("does not count", done.stdout + done.stderr)
+
     def test_a_submission_naming_its_pass_by_an_expansion_is_refused(self):
         self.ledger.triage(self.head)
         (self.repo / "findings.md").write_text(block(ROW))

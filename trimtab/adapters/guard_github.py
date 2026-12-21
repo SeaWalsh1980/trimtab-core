@@ -842,7 +842,7 @@ def check_api(args: list[Word], ctx: Ctx) -> None:
         draft = _get(body_of(req, ctx), "draft", ctx, "the PR's draft field is a shell expansion")
         if draft is not True and not (isinstance(draft, Unknown) and not ctx.strict):
             raise Refused("a PR opened through the API must send `-F draft=true`")
-    elif req.method == "PATCH" and (m := R_PULL_EDIT.fullmatch(path)):
+    elif (m := R_PULL_EDIT.fullmatch(path)):  # any write, a method the guard cannot read included
         body = body_of(req, ctx)
         draft = UNKNOWN if isinstance(body, Unknown) else body.get("draft")
         if isinstance(draft, Unknown) or draft is False or (isinstance(draft, str) and draft.lower() == "false"):
@@ -1638,7 +1638,7 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
 
             def read_line(path: str, line: int) -> str | None:
                 if path not in texts:
-                    text = repo.show(found.head, path)
+                    text = repo.show(found.head, path, lenient=True)  # decoded as the reader decodes it
                     texts[path] = text.split("\n") if text is not None else None
                 lines = texts[path]
                 return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
@@ -1658,12 +1658,17 @@ def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
     """`... review-round submit --skill S --file F`: the pass's name and the file's text, or None when the
     command is another action. A skill or file the guard cannot read is refused: the submission is what
     the ledger records."""
-    words = [w for w in rest if not w.text.startswith("-")]
-    if len(words) < 2 or words[1].dynamic or words[1].text != "submit":
+    at = next(k for k, w in enumerate(rest) if w.text == "review-round")
+    opts, positional = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=False)
+    if not positional or positional[0].dynamic or positional[0].text != "submit":
+        if positional and positional[0].dynamic:
+            raise Refused("a shell expansion names the review-round action")
         return None
-    after = rest[rest.index(words[1]) + 1:]
-    opts, _ = parse_options(after, SUBMIT_VALUED, set(), strict=True)
+    opts, _ = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=True)
     values = {o.name: o.value for o in opts if o.value is not None}
+    if "--head" in values or "--branch" in values:
+        raise Refused("a submission is recorded at the checkout's HEAD on its branch: leave out --head and "
+                      "--branch")
     skill, file = values.get("--skill"), values.get("--file")
     if skill is None or file is None:
         raise Refused("`trimtab review-round submit` needs --skill and --file")
@@ -1761,12 +1766,31 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
                        "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md); "
                        "do not look for another route. Only the operator lifts it, by exporting "
                        "HOOK_ALLOW_GITHUB=1 before launching claude.")
-    if calls and cwd_known:  # after a cd the checkout the command reads is not known: nothing is recorded
+    submissions = [c for c in calls if c is not None]
+    if submissions and len(parsed) > 1:
+        return BLOCK, ("guard-github: blocked: `trimtab review-round submit` records the findings file as it is "
+                       "before the command runs, so it must be the command's only part (ADR 0105 decision 4). "
+                       "Write the file first, then run the submit on its own.")
+    if calls and readies:
+        return BLOCK, ("guard-github: blocked: a command may not both run `trimtab review-round` and mark a PR "
+                       "ready: the two together exceed the hook's time budget (ADR 0105 decision 8). Run them "
+                       "as separate commands.")
+    note = ""
+    if calls and not cwd_known:
+        note = ("guard-github: this `trimtab review-round` call ran after a directory change, so it is not "
+                "recorded and does not count for the review loop; run it from the checkout without cd.")
+    elif calls:
         from trimtab.guardstate import config_dir
-        problem = record_review_call(where, sid, config_dir(), [c for c in calls if c is not None])
+        problem = record_review_call(where, sid, config_dir(), submissions)
         if problem:
             return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
-                           f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104).")
+                           f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104). "
+                           "Run it again from the checkout, without cd; if it fails again, stop and report it "
+                           "to the operator.")
+    if readies and (len(parsed) > 1 or planguard.stability_of(command) != planguard.STABLE):
+        return BLOCK, ("guard-github: blocked: a PR is marked ready in a command that does more, which could "
+                       "change the head between the review gate's check and the mark (ADR 0105). Run `gh pr "
+                       "ready` as a command of its own, after the push.")
     if readies:
         from trimtab.adapters import review_gate
         from trimtab.guardstate import config_dir
@@ -1785,7 +1809,7 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
             return BLOCK, (f"guard-github: blocked: {refused} (the review gate, ADR 0105). Correct what it names "
                            "and run it again; do not look for another route.")
         return ALLOW, note
-    return ALLOW, ""
+    return ALLOW, note
 
 
 SETTERS = {"export", "declare", "typeset", "local", "readonly", "read", "printf", "source", ".", "set",

@@ -30,7 +30,7 @@ when the PR that carries B5 merges.
 1. **The gate (as amended by decision 13).** A draft PR opens freely; the draft rule still refuses any other.
    guard-github refuses marking a PR ready for review (`gh pr ready`, not `--undo`; a REST `PATCH .../pulls/<n>`
    whose `draft` is false or unreadable) unless the PR's repository is exempt (decision 3), its head is a `plan/*`
-   branch (E23 and the plan acts govern it), or `trimtab review-round verdict` is `done` on its exact head. The
+   branch in a plan run (the plan acts judge it; outside a run the gate judges it as any other), or `trimtab review-round verdict` is `done` on its exact head. The
    PR's repository is read from `-R` before or after the subcommand, in each spelling, from a PR URL, and from
    `GH_REPO`/`GH_HOST` in the hook's environment; a command that marks a PR ready and names `GH_REPO`/`GH_HOST`, or
    runs a builtin that can set a variable the guard cannot see (`export`, `declare`, `read`, `printf -v`, `source`
@@ -44,8 +44,8 @@ when the PR that carries B5 merges.
    its base the default branch (a stacked PR is the operator's), and its head commit the local HEAD. The gate then
    runs the reader on that head with `--branch` its own and `--base` the default branch's head SHA, so neither the
    branch the ledger is keyed by nor the base that bounds the change is the agent's to pick. A ready mark after a
-   `cd`, from a directory that is not a checkout, from one with no single GitHub origin, or two in one command, is
-   refused.
+   `cd`, from a directory that is not a checkout, from one with no single GitHub origin, or in a command that does
+   anything else (which could move the head between the check and the mark), is refused.
 2. **The escape (operator decision, as amended by decision 13).** `HOOK_ALLOW_UNREVIEWED_PR=1`, exported by the
    operator before launch, lets the gate allow a ready mark whose verdict is not `done`, only when all hold: the
    session is interactive (no plan-run signal); the PR's title on GitHub starts with `[unreviewed] `; its body
@@ -65,7 +65,11 @@ when the PR that carries B5 merges.
    (`Ledger.findings`, exclusive create). The command stays read-only; the hook writes. `submit` is a fifth action,
    additive within the command's v1 output (ADR 0104 decision 10): it re-reads the file at the head and reports
    `recorded`, exiting 0 when the hook recorded this submission, 1 when it is valid but not recorded (no live
-   recorder, or another submission for the pass stands), 2 when it is invalid. A Skill call records a `pass`
+   recorder, as after a `cd`), 2 when it is invalid. In practice the hook refuses, before the command runs, a
+   submission it cannot record (an invalid file, or one other than the submission that stands for the pass), so
+   the command sees those only without a live recorder. A submit must be the command's only part, because the
+   hook reads the file before anything else in the command could rewrite it, and it takes no `--head` or
+   `--branch`: it is recorded at the checkout's HEAD. A Skill call records a `pass`
    under its full name when it completes on the head of the open round; `review-triage` opens the round.
 5. **The agent's commit identity (Q2).** A new optional `accounts.agent_git: {"name", "email"}` in `instance.json`.
    A session commit whose author name or email differs is a stop (`author_mismatch`). This also catches what
@@ -80,7 +84,8 @@ when the PR that carries B5 merges.
 7. **Secret scan (Q6).** `done` requires the instance's `secret_scan` job to have passed on the exact head, read as
    `planfacts.secret_scan` reads it, so the head is pushed first (a draft push is medium blast radius, AGW-3). The
    scan workflow at the head must be byte-identical to the default branch's, so a change cannot weaken its own
-   scan. No job configured, pending, failed or unreadable is the `secret_scan` stop. A change that touches anything
+   scan. No job configured, pending or failed is the `secret_scan` stop; a scan that cannot be read is a read
+   error (exit 2), which the gate refuses as a fault. A change that touches anything
    else the scan reads from the repository (anything under `.github/`, which holds local actions and called
    workflows, or a scanner exemption list from SEC-7's table) is not shown clean by its own scan either: such a change goes
    through the escape, with a human review.
@@ -174,6 +179,8 @@ when the PR that carries B5 merges.
 - An autonomous issue run launched with the variable exported could use the escape (decision 11).
 - The head is pushed before it can be `done`, so a draft branch, and a draft PR, exist before the review finishes.
 - The gate's subprocess has system site-packages, which the hook's own interpreter does not.
+- A Skill call whose result is not an object counts as completed, as ADR 0063 accepted for plan rounds: the
+  harness promises no shape, and failing closed on one would stop every pass counting.
 - trimtab-core's own PRs cannot be marked ready by a session until I1 adds its exemption; I1 must land with the
   pin that carries B5.
 - Repositories with no `secret_scan` job, or no `accounts.agent_git`, can never reach `done`; their PRs are marked

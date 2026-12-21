@@ -97,6 +97,14 @@ class Authors(Command):
     """Who wrote the change: the session's commits carry the agent's identity, and the user's are server facts
     (ADR 0105 decisions 5 and 10). GitHub is a true external system, so `gh` is replaced here (TST-2)."""
 
+    def test_a_recorded_commit_since_amended_away_does_not_break_the_verdict(self):
+        self.bind(self.head, "f" * 40)  # a commit the session made, amended, and git has since dropped
+        self.full_round(self.head)
+
+        v = self.verdict()
+
+        self.assertEqual(v["head"], self.head)
+
     def user_commit(self) -> str:
         head = commit(self.repo, "app/y.py", "y = 1\n", author="user")
         self.ledger.call(SESSION, head)
@@ -398,6 +406,41 @@ class StatusLayers(Command):
 
     def test_a_command_run_from_outside_the_pinned_base_is_a_problem(self):
         self.assertTrue(any("not the pinned base" in p for p in self.problems()))
+
+
+class StatusInstance(Command):
+    """`status` reads the instance: what keeps every verdict from `done` is reported (ADR 0105 decisions 5, 7)."""
+
+    def write_instance(self, body):
+        (Path(os.environ["TRIMTAB_INSTANCE"]) / "instance.json").write_text(body)
+
+    def problems(self):
+        _, out, _ = self.run_cli("status")
+        return json.loads(out)["problems"]
+
+    def test_an_instance_without_agent_git_is_a_problem(self):
+        self.write_instance(json.dumps({"schema_version": 1, "repo": "owner/instance",
+                                        "base": {"repo": "owner/base", "sha": "0" * 40},
+                                        "accounts": {"admin": ADMIN}}))
+
+        self.assertTrue(any("accounts.agent_git" in p for p in self.problems()))
+
+    def test_an_instance_without_a_secret_scan_job_is_a_problem(self):
+        self.assertTrue(any("secret_scan" in p for p in self.problems()))
+
+    def test_an_instance_that_cannot_be_read_is_a_problem(self):
+        self.write_instance("{")
+
+        self.assertTrue(any("the instance cannot be read" in p for p in self.problems()))
+
+    def test_the_mcp_lift_is_a_problem(self):
+        os.environ["HOOK_ALLOW_MCP"] = "1"
+        self.addCleanup(os.environ.pop, "HOOK_ALLOW_MCP", None)
+
+        self.assertTrue(any("HOOK_ALLOW_MCP is set" in p for p in self.problems()))
+
+    def test_guard_mcp_unregistered_is_a_problem(self):
+        self.assertTrue(any("guard-mcp.sh is not registered" in p for p in self.problems()))
 
 
 class Status(Command):

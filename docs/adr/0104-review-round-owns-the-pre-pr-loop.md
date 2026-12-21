@@ -215,5 +215,5 @@ The operator decided the open questions this record left to PR B on 2026-12-20: 
 launch override `HOOK_ALLOW_UNREVIEWED_PR=1`, and exemptions live in the instance's `instance.json`, with
 trimtab-core the only one. ADR 0105 records those, the answers to the questions planning PR B raised (the findings
 submit action, the agent's commit identity, the repository the gate uses, the marker, issue runs, the secret scan),
-the options rejected, and how PR B closes this record's "Not yet" list. Nothing above is rewritten; where 0105
+the options rejected, and how PR B closes this record's "Not yet" list. Nothing above is rewritten but the Status line, which points here; where 0105
 decides something this record left open, 0105 governs.

@@ -268,6 +268,23 @@ class WhichPr(Gate):
         self.assertEqual(code, BLOCK)
 
 
+class OneCommand(Gate):
+    def test_a_ready_mark_after_another_command_refuses(self):
+        code, why = self.decide("touch x && gh pr ready", NoIO())
+
+        self.assertEqual((code, "command of its own" in why), (BLOCK, True))
+
+    def test_a_ready_mark_beside_a_review_round_call_refuses(self):
+        code, _ = self.decide("trimtab review-round verdict; gh pr ready", NoIO())
+
+        self.assertEqual(code, BLOCK)
+
+    def test_a_rest_edit_whose_method_the_shell_builds_is_judged(self):
+        code, _ = self.decide(f'gh api -X "$M" repos/{REPO}/pulls/7 -F draft=false', self.not_done())
+
+        self.assertEqual(code, BLOCK)
+
+
 class OtherRoutes(Gate):
     def test_an_alias_that_marks_a_pr_ready_is_refused_when_defined(self):
         code, _ = self.decide("gh alias set rd 'pr ready 7'", NoIO())
@@ -352,16 +369,26 @@ class Exempt(Gate):
 
 
 class PlanPr(Gate):
-    """A plan/* PR is marked ready under E23 and the plan acts, so the gate leaves it to them."""
+    """In a plan run the plan acts judge a plan/* PR's ready mark; outside one the gate judges it as any other."""
 
-    def test_a_plan_prs_ready_mark_is_left_to_the_plan_rules(self):
-        plan = "plan/0001-x/item-01-part1"
-        git(self.repo, "switch", "-qc", plan)
+    PLAN = "plan/0001-x/item-01-part1"
 
-        refused, _ = review_gate.judge([review_gate.Ready()], self.repo, SESSION, self.env, self.config,
-                                       FakeIO(self.pr(head=plan)))
+    def test_a_plan_prs_ready_mark_in_a_plan_run_is_left_to_the_plan_acts(self):
+        git(self.repo, "switch", "-qc", self.PLAN)
+        io = FakeIO(self.pr(head=self.PLAN), verdict="fix")
+
+        refused, _ = review_gate.judge([review_gate.Ready()], self.repo, SESSION, self.env, self.config, io,
+                                       in_run=True)
 
         self.assertEqual(refused, "")
+
+    def test_a_plan_prs_ready_mark_outside_a_run_needs_a_done_verdict(self):
+        git(self.repo, "switch", "-qc", self.PLAN)
+        io = FakeIO(self.pr(head=self.PLAN), verdict="fix")
+
+        refused, _ = review_gate.judge([review_gate.Ready()], self.repo, SESSION, self.env, self.config, io)
+
+        self.assertIn("verdict", refused)
 
     def test_a_non_plan_pr_from_a_plan_checkout_refuses(self):
         git(self.repo, "switch", "-qc", "plan/0001-x/item-01-part1")
@@ -425,6 +452,75 @@ class Escape(Gate):
         code, _ = self.escape(self.not_done(title=MARKED_TITLE, body=MARKED_BODY))
 
         self.assertEqual(code, BLOCK)
+
+
+class GitHubReadFailures(unittest.TestCase):
+    """The gate's own GitHub read: every answer it cannot use refuses (SEC-2.5). gh is a true external system,
+    so its process is replaced (TST-2)."""
+
+    def pull(self, returncode=0, stdout="", raises=None):
+        done = mock.Mock(returncode=returncode, stdout=stdout)
+        run = mock.patch("trimtab.adapters.review_gate.subprocess.run", side_effect=raises, return_value=done)
+        with mock.patch("trimtab.adapters.review_gate.trusted", return_value="/usr/bin/gh"), run:
+            return review_gate.IO().pull(REPO, 7, BRANCH)
+
+    def test_a_timeout_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.pull(raises=subprocess.TimeoutExpired("gh", 1.5))
+
+    def test_a_failed_gh_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.pull(returncode=1)
+
+    def test_an_answer_that_is_not_json_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.pull(stdout="not json")
+
+    def test_an_answer_with_no_data_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.pull(stdout=json.dumps({"data": None, "errors": [{"message": "x"}]}))
+
+    def test_a_missing_pr_refuses(self):
+        answer = {"data": {"repository": {"defaultBranchRef": {"name": "main", "target": {"oid": DEFAULT_SHA}},
+                                          "pullRequest": None}}}
+        with self.assertRaises(review_gate.GateError):
+            self.pull(stdout=json.dumps(answer))
+
+    def test_a_readable_answer_names_the_pr(self):
+        pr = {"number": 7, "headRefName": BRANCH, "headRefOid": "a" * 40,
+              "headRepository": {"nameWithOwner": REPO}, "baseRefName": "main", "title": "t", "body": None}
+        answer = {"data": {"repository": {"defaultBranchRef": {"name": "main", "target": {"oid": DEFAULT_SHA}},
+                                          "pullRequest": pr}}}
+
+        found = self.pull(stdout=json.dumps(answer))
+
+        self.assertEqual((found.head, found.head_sha, found.default_sha, found.body), (BRANCH, "a" * 40,
+                                                                                         DEFAULT_SHA, ""))
+
+
+class ReaderFailures(unittest.TestCase):
+    """The gate's run of the reader: every answer it cannot use refuses."""
+
+    def verdict(self, returncode=0, stdout="", raises=None):
+        done = mock.Mock(returncode=returncode, stdout=stdout, stderr="boom")
+        with mock.patch("trimtab.adapters.review_gate.subprocess.run", side_effect=raises, return_value=done):
+            return review_gate.IO().verdict(Path("/nonexistent"), REPO, BRANCH, "a" * 40, DEFAULT_SHA)
+
+    def test_a_timeout_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.verdict(raises=subprocess.TimeoutExpired("python3", 3.0))
+
+    def test_a_failed_reader_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.verdict(returncode=2)
+
+    def test_output_that_is_not_json_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.verdict(stdout="done")
+
+    def test_json_that_is_not_an_object_refuses(self):
+        with self.assertRaises(review_gate.GateError):
+            self.verdict(stdout="[]")
 
 
 class Reader(Gate):
