@@ -10,7 +10,7 @@ launch environment, never the session's shell. With no epoch argument, `record` 
 when it starts (a guard's start). With a malformed one, or when there is no current epoch, it reads
 nothing and writes no pass (it removes nothing either: a pass is only accepted under the current
 epoch, which such a recorder does not hold). Otherwise it holds one lock for its whole run, removes
-the project's cached pass before it reads anything, fetches the default branch into a fresh
+the project's cached pass once it knows which project it is for and before it reads anything else, fetches the default branch into a fresh
 repository, runs the gate, and writes a pass only when every row is shown and the epoch it was
 handed is still current, checked before and after the write (so a recorder an earlier session
 left running, or still waiting on the lock, cannot write after a later session's clear). It
@@ -55,6 +55,7 @@ LOCK = ".lock"
 EPOCH = gate.EPOCH
 PASSED = "passed"
 CLEAR_LOCK_SECONDS = 1.0
+ROOT_SECONDS = 30.0  # no call waits on a recorder, so it can outwait a busy disk
 EPOCH_SHAPE = gate.EPOCH_SHAPE
 
 
@@ -126,8 +127,7 @@ def record(project: Path, epoch: str | None = None) -> str:
         expected = _epoch(config) or ""
     if not expected:
         # No epoch to write under: nothing it read could become a pass, so it reads nothing.
-        line = ("not passed: there is no epoch to write a pass under; only a session start writes one, so retrying "
-                "will not help: start a new session")
+        line = "not passed: there is no epoch to write a pass under; only the start of a run session writes one"
         _try_status(config, None, line)
         return line
     written = False
@@ -136,13 +136,14 @@ def record(project: Path, epoch: str | None = None) -> str:
             scratch = None
             try:
                 git = tools.Git()
-                # Whoever started it named the session's directory, which may be inside the checkout.
-                project = gate.checkout_root(git, project)
+                # Whoever started it named the session's directory, which may be inside the checkout. A project
+                # that cannot be named costs every project its pass (below), so a slow git gets longer here.
+                project = gate.checkout_root(git, project, ROOT_SECONDS)
                 repository = repository_of(project, git)
                 gate.clear_pass(config, repository)  # before any read: an interrupted run leaves no pass
                 # And no "passed": a kill runs none of the cleanup below, so this is what it leaves.
-                _try_status(config, repository, "not passed: this recorder started and has not finished (killed, if "
-                                                "none is running)")
+                _try_status(config, repository, "not passed: the recorder has not finished, or was stopped before "
+                                                "it could")
                 scratch = tools.private_tempdir()
                 facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config,
                                     git=git, fetch_into=scratch / "head.git")

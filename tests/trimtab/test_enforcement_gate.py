@@ -563,6 +563,28 @@ class FindsTheCheckoutsRoot(World):
 
         self.assertEqual(gate.checkout_root(self.git, worktree), worktree.resolve())
 
+    def test_names_the_real_root_through_a_link_from_outside(self):
+        inside = self.proj / "a"
+        inside.mkdir()
+        link = self.tmp / "link"
+        link.symlink_to(inside)
+
+        self.assertEqual(gate.checkout_root(self.git, link), self.proj.resolve())
+
+    def test_a_git_that_is_too_slow_is_a_temporary_failure(self):
+        slow = subprocess.TimeoutExpired("git", 1)
+        with mock.patch.object(gate.subprocess, "run", side_effect=slow), self.assertRaises(GateError) as caught:
+            gate.checkout_root(self.git, self.proj)
+
+        self.assertTrue(gate.temporary(caught.exception))
+
+    def test_no_repository_is_a_lasting_failure_in_gits_own_words(self):
+        with self.assertRaises(GateError) as caught:
+            gate.checkout_root(self.git, self.tmp)
+
+        self.assertFalse(gate.temporary(caught.exception))
+        self.assertIn("not a git repository", str(caught.exception))
+
     def test_refuses_a_directory_in_no_repository(self):
         with self.assertRaises(GateError):
             gate.checkout_root(self.git, self.tmp)
@@ -741,16 +763,26 @@ class TheCommand(World):
         super().setUp()
         (self.inst / "rules").mkdir()
 
-    def main(self, fake):
+    def main(self, fake, repo=None):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
                 mock.patch.object(tools, "Git", lambda **kw: self.git), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}), \
                 mock.patch.object(cli.roots, "code_root", lambda: self.code), \
                 redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(["check-enforcement", "--repository", PROJECT, "--repo", str(self.proj),
+            code = cli.main(["check-enforcement", "--repository", PROJECT, "--repo", str(repo or self.proj),
                              "--instance", str(self.inst)])
         return code, out.getvalue()
+
+    def test_judges_the_checkouts_settings_from_a_directory_inside_it(self):
+        (self.proj / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+        inside = self.proj / "src"
+        inside.mkdir()
+
+        self.assertEqual(self.main(self.gh(), inside), self.main(self.gh()))
+
+    def test_exits_2_where_there_is_no_checkout(self):
+        self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
 
     def cached(self):
         return (self.config / guardstate.ROOT).exists()

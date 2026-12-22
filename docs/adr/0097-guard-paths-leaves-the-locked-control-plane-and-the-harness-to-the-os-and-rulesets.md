@@ -19,7 +19,8 @@ and ADR 0063's plan-run layers, and ADR 0011's guard-security are unchanged.
 
 Amended by [ADR 0063](0063-the-plan-run-enforcement-gate.md) Amendment 5: in a
 run, the installed `bin/trimtab` that begins E21's report command is left out
-of the Bash path scans of decision 5; its arguments are still scanned.
+of every Bash path scan (decision 5's, the deny lists and the guard-disabling
+one); its arguments are still scanned.
 
 Changes base expectations of the guard matrix: 81 guard-paths cases that were
 refused now pass in an interactive session. 79 of them have a twin in an

@@ -52,7 +52,7 @@ class RecorderWorld(World):
                 mock.patch.object(tools, "Git", lambda **kw: self.git), \
                 mock.patch.object(enforcement_record.roots, "instance_root", lambda **kw: self.inst), \
                 mock.patch.object(enforcement_record.roots, "code_root", lambda: self.code), \
-                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}):
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config), guardgate.SWITCH: "1"}):
             yield
 
     def record(self, fake, epoch="current"):
@@ -251,6 +251,27 @@ class Records(RecorderWorld):
 
         self.assertTrue(gate.cached_pass(self.config, PROJECT, self.key()), self.status())
 
+    def test_writes_no_pass_for_a_checkout_whose_config_points_its_worktree_elsewhere(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        git(self.proj, "config", "core.worktree", str(elsewhere))
+
+        self.assertIn("not passed", self.record(self.gh()))
+
+    def test_gives_a_slow_git_longer_than_a_guard_can(self):
+        # A failure to name the project removes every project's pass, so a busy disk must not cause one.
+        real, bounds = subprocess.run, []
+
+        def run(argv, *args, **kw):
+            if "--show-toplevel" in argv:
+                bounds.append(kw["timeout"])
+            return real(argv, *args, **kw)
+
+        with mock.patch.object(gate.subprocess, "run", run):
+            self.record(self.gh())
+
+        self.assertEqual([b > gate.ROOT_SECONDS for b in bounds], [True])
+
     def test_has_no_pass_when_it_starts_reading(self):
         plant_pass(self.config, PROJECT, PINNED)
         seen = []
@@ -358,7 +379,7 @@ class GuardStarted(RecorderWorld):
 
             self.assertFalse(guardgate.holds(self.worktree))
 
-        self.assertIn("no epoch", self.said.getvalue())  # the recorder ran, and said why it wrote nothing
+        self.assertIn("no enforcement epoch", self.said.getvalue())
 
     def subdirectory(self):
         found = self.proj / "src" / "deep"

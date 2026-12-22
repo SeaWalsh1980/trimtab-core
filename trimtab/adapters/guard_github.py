@@ -59,6 +59,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from trimtab import planacts, planguard, planrows
+from trimtab.adapters import plan_gate
 from trimtab.enforcement import guardgate
 
 ALLOW, BLOCK = 0, 2
@@ -1746,8 +1747,10 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     # E21: in a run session nothing reaches GitHub until the gate has passed for the current lock, base
     # and default-branch head. Every command here is one the prefilter read as touching GitHub or a
     # remote ref, so each is refused while the gate fails — guard-paths refuses the whole shell anyway,
-    # and this is the half that holds if only this hook is registered (ADR 0063 §3).
-    if support.in_run(where) and not guardgate.holds(where):
+    # and this is the half that holds if only this hook is registered (ADR 0063 §3). The one command
+    # guard-paths leaves a run, the report on the gate, is not refused here either (Amendment 5): the prefilter
+    # sends most calls that carry a description. It is still judged below like any other command.
+    if support.in_run(where) and not plan_gate.reports_only(command, where) and not guardgate.holds(where):
         return BLOCK, ("guard-github: blocked: E21: no enforcement pass holds for this checkout's settings, "
                        "install, default-branch head and session, so a plan run reaches GitHub with nothing "
                        f"(ADR 0063 §3, AGW-4). {guardgate.next_steps('HOOK_ALLOW_GITHUB')}")

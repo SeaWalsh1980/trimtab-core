@@ -21,7 +21,7 @@ import plan_fixture
 from instance_fixture import make_instance
 from test_planchecks import BRANCH, H1
 from trimtab import guardstate, roots
-from trimtab.adapters import guard_github, plan_gate
+from trimtab.adapters import enforcement_record, guard_github, plan_gate
 from trimtab.enforcement import gate, guardgate, tools
 
 ALLOW, BLOCK = plan_gate.ALLOW, plan_gate.BLOCK
@@ -422,29 +422,48 @@ class TheRefusalsNextStep(unittest.TestCase):
     def test_each_says_to_wait_and_retry_before_the_operator_is_needed(self):
         for guard, message in self.messages().items():
             with self.subTest(guard):
-                self.assertIn("retry", message)
-                self.assertLess(message.index("retry"), message.index("operator"))
+                self.assertIn("retry the same call once", message)
+                self.assertLess(message.index("retry the same call once"), message.index("operator"))
 
     def test_the_command_each_gives_is_the_one_the_gate_allows(self):
         for guard, message in self.messages().items():
             with self.subTest(guard):
-                command = message.split("`")[1]
+                command = report_in(message)
 
                 self.assertTrue(plan_gate.reports_only(command, Path("/")), command)
                 self.assertIn("--repository ", command)
 
-    def test_each_ties_waiting_and_stopping_to_what_the_line_above_says(self):
-        # That line is `holds`'s own, which ends in one of these two for every cause, an unread head included.
+    def test_each_reads_both_verdicts_the_last_line_above_can_give(self):
+        # TheRecorderProcess shows that `holds` gives exactly one of them for each cause.
         for guard, message in self.messages().items():
             with self.subTest(guard):
-                self.assertIn(f"If the line above says to {guardgate.RETRY}", message)
-                self.assertIn(f"If the line above says {guardgate.NO_RETRY}", message)
+                self.assertIn(f"`{guardgate.RETRY}`", message)
+                self.assertIn(f"`{guardgate.STOP}`", message)
 
-    def test_each_names_its_own_override(self):
+    def test_each_ends_in_stopping_whatever_the_report_says(self):
+        for guard, message in self.messages().items():
+            with self.subTest(guard):
+                self.assertLess(message.index("check-enforcement"), message.index("Then stop"))
+
+    def test_with_no_report_command_the_next_step_still_ends_in_stopping(self):
+        for report in (None, Path("/a base/bin/trimtab")):  # the second is a path the gate would refuse
+            with self.subTest(report), mock.patch.object(guardgate, "installed_report", lambda: report):
+                message = guardgate.next_steps("HOOK_ALLOW_X")
+
+                self.assertNotIn("check-enforcement", message)
+                self.assertIn("Then stop", message)
+
+    def test_each_names_the_narrowest_override_of_its_own_half(self):
         found = self.messages()
 
-        self.assertIn("HOOK_ALLOW_PATHS=1", found["guard-paths"])
+        self.assertIn("HOOK_ALLOW_HARNESS=1", found["guard-paths"])  # HOOK_ALLOW_PATHS lifts the deny lists too
+        self.assertNotIn("HOOK_ALLOW_PATHS", found["guard-paths"])
         self.assertIn("HOOK_ALLOW_GITHUB=1", found["guard-github"])
+
+
+def report_in(message):
+    """The report command a refusal's text gives, which it quotes in backticks."""
+    return next(part for part in message.split("`") if "check-enforcement" in part)
 
 
 REPOSITORY = "owner/proj"
@@ -455,7 +474,7 @@ class TheRecorderStart(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
-        patcher = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp)})
+        patcher = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp), guardgate.SWITCH: "1"})
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -553,13 +572,41 @@ class TheRecorderStart(unittest.TestCase):
     def test_a_project_with_no_origin_is_no_pass(self):
         self.assertFalse(guardgate.holds(self.tmp, start=False))
 
-    def test_a_directory_with_no_github_project_says_retrying_will_not_help(self):
+    def test_a_recorder_holding_only_the_cache_lock_is_running(self):
+        # The session-mode hook's recorder takes that lock and not the start lock.
+        started = []
+        with enforcement_record._locked(self.tmp), \
+                mock.patch.object(guardgate.subprocess, "Popen", lambda *a, **kw: started.append(a)):
+            found = guardgate.start_recorder(self.tmp, REPOSITORY)
+
+        self.assertEqual((found.outcome, started), (RUNNING, []))
+
+    def test_a_base_with_no_runner_is_a_failed_start(self):
+        with mock.patch.object(guardgate.roots, "code_root", lambda: self.tmp):
+            found = guardgate.start_recorder(self.tmp, REPOSITORY)
+
+        self.assertEqual(found.outcome, FAILED)
+        self.assertIn(guardgate.RUNNER, found.detail)
+
+    def test_a_directory_with_no_github_project_says_not_to_retry(self):
         subprocess.run(["git", "init", "-q", str(self.tmp / "no-origin")], check=True)
         for project in (self.tmp, self.tmp / "no-origin"):
             with self.subTest(project.name), redirect_stderr(StringIO()) as said:
                 guardgate.holds(project)
 
-                self.assertIn("retrying will not help", said.getvalue())
+                self.assertIn(guardgate.STOP, said.getvalue())
+
+
+def slow_root():
+    """git runs, but the read of a checkout's top directory passes its bound."""
+    real = subprocess.run
+
+    def run(argv, *args, **kw):
+        if "--show-toplevel" in argv:
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        return real(argv, *args, **kw)
+
+    return mock.patch.object(gate.subprocess, "run", run)
 
 
 class TheRecorderProcess(unittest.TestCase):
@@ -574,7 +621,8 @@ class TheRecorderProcess(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         self.origin("https://github.com/owner/proj.git")
         patcher = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config),
-                                               "TRIMTAB_INSTANCE": str(make_instance(self.tmp))})
+                                               "TRIMTAB_INSTANCE": str(make_instance(self.tmp)),
+                                               guardgate.SWITCH: "1"})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.cache = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
@@ -704,7 +752,7 @@ class TheRecorderProcess(unittest.TestCase):
         said = self.stopped_refusal()
 
         self.assertIn("no pass is cached", said)
-        self.assertNotIn("the last recorder said", said)
+        self.assertNotIn("last recorder", said)
 
     def test_a_start_that_fails_says_why_and_what_the_last_recorder_said(self):
         guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
@@ -722,7 +770,119 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_an_instance_that_cannot_be_read_is_said(self):
         with mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": "/nonexistent"}):
-            self.assertIn("instance", self.refusal())
+            self.assertIn("instance", self.verdict(self.refusal(), guardgate.STOP))
+
+    def test_an_old_reason_is_not_relayed_after_its_file_could_not_be_replaced(self):
+        guardstate.write(self.cache / guardgate.started_status(REPOSITORY), "not passed: E9: stale\n")
+        with self.base(""), mock.patch.object(guardgate.guardstate, "write", side_effect=OSError("disk full")):
+            guardgate.start_recorder(self.project, REPOSITORY)
+            self.finished()
+
+        self.assertEqual(guardgate.last_reasons(self.config, REPOSITORY), [])
+
+    # Each cause gives one verdict, in the last line: a blocked run acts on whether waiting can help.
+
+    def verdict(self, said, expected):
+        """The last line of `said`, once shown to be the only one with a verdict, and that to be `expected`."""
+        lines = said.strip().splitlines()
+        given = [(n, word) for n, line in enumerate(lines) for word in (guardgate.RETRY, guardgate.STOP) if word in line]
+        self.assertEqual(given, [(len(lines) - 1, expected)], said)
+        return lines[-1]
+
+    def cache_a_pass(self, base="1" * 40):
+        gate.record_pass(self.config, REPOSITORY, ("e" * 40, base, "d" * 40, "x" * 64), "f" * 32)
+
+    def kept(self):
+        """Whether the cached pass is still there and no recorder, which would remove it, was started."""
+        return (self.cache / gate.cache_name(REPOSITORY)).exists() and not (
+            self.cache / guardgate.started_status(REPOSITORY)).exists()
+
+    def test_a_started_recorder_is_worth_one_retry_whatever_the_last_one_left(self):
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
+
+        self.verdict(self.stopped_refusal(), guardgate.RETRY)
+
+    def test_a_running_recorder_is_worth_waiting_for(self):
+        with enforcement_record._locked(self.config):
+            self.assertIn("running", self.verdict(self.refusal(), guardgate.RETRY))
+
+    def test_a_recorder_switched_off_is_not_worth_a_retry(self):
+        with mock.patch.dict(os.environ, {guardgate.SWITCH: "0"}):
+            self.assertIn(guardgate.SWITCH, self.verdict(self.refusal(), guardgate.STOP))
+
+    def test_no_epoch_is_not_worth_a_retry_and_starts_nothing(self):
+        (self.cache / gate.EPOCH).unlink()
+
+        self.assertIn("epoch", self.verdict(self.refusal(), guardgate.STOP))
+        self.assertFalse((self.cache / guardgate.started_status(REPOSITORY)).exists())
+
+    def test_an_origin_that_is_not_github_is_not_worth_a_retry(self):
+        self.origin("https://example.invalid/owner/proj.git")
+
+        self.assertIn("github.com", self.verdict(self.refusal(), guardgate.STOP))
+
+    def test_a_worktree_pointed_elsewhere_is_refused_and_not_worth_a_retry(self):
+        subprocess.run(["git", "-C", str(self.project), "config", "core.worktree", str(self.tmp)], check=True)
+
+        self.verdict(self.refusal(), guardgate.STOP)
+
+    def test_a_git_too_slow_to_name_the_checkout_is_worth_a_retry(self):
+        self.cache_a_pass()
+        with slow_root():
+            self.assertIn("TimeoutExpired", self.verdict(self.refusal(), guardgate.RETRY))
+
+        self.assertTrue(self.kept())
+
+    def test_a_git_too_slow_to_read_the_origin_is_worth_a_retry(self):
+        def slow(*args):
+            raise tools.ToolError("git config failed (TimeoutExpired)") from subprocess.TimeoutExpired("git", 1)
+
+        with mock.patch.object(tools.Git, "config_get", slow):
+            self.verdict(self.refusal(), guardgate.RETRY)
+
+    def test_a_guard_out_of_time_while_checking_the_pass_keeps_it(self):
+        self.cache_a_pass()
+        with mock.patch.object(gate, "pinned_key", side_effect=TimeoutError("the deadline passed")):
+            self.verdict(self.refusal(), guardgate.RETRY)
+
+        self.assertTrue(self.kept())
+
+    def test_a_pass_whose_base_is_not_here_is_refused_and_a_recorder_started(self):
+        self.cache_a_pass(base="1" * 40)
+        with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: "d" * 40), \
+                mock.patch.object(guardgate, "start_recorder", return_value=guardgate.Start(STARTED)):
+            said = self.refusal()
+
+        self.assertIn("could not be checked", self.verdict(said, guardgate.RETRY))
+        self.assertIn("a recorder was started", said)
+
+    def test_a_pass_that_cannot_be_read_is_said_to_be_that(self):
+        guardstate.write(self.cache / gate.cache_name(REPOSITORY), "{")
+
+        self.assertIn("cannot be read", self.verdict(self.stopped_refusal(), guardgate.RETRY))
+
+    def unanswered(self, gh_error):
+        """A refusal where the server gives no head and gh's token could not be had, for `gh_error`."""
+        def silent(*args, **kw):
+            raise tools.ToolError("git ls-remote exited 128")
+
+        self.cache_a_pass()
+        with mock.patch.object(tools.Git, "ls_remote", silent), \
+                mock.patch.object(tools, "GhAuth", side_effect=gh_error):
+            return self.refusal()
+
+    def test_a_head_unread_for_want_of_a_token_says_so_and_is_not_worth_a_retry(self):
+        said = self.unanswered(tools.ToolError("gh has no token for github.com"))
+
+        self.assertIn("gh has no token", self.verdict(said, guardgate.STOP))
+        self.assertTrue(self.kept())
+
+    def test_a_head_unread_because_gh_was_slow_is_worth_a_retry(self):
+        slow = tools.ToolError("gh auth token failed (TimeoutExpired)")
+        slow.__cause__ = subprocess.TimeoutExpired("gh", 1)
+
+        self.verdict(self.unanswered(slow), guardgate.RETRY)
+        self.assertTrue(self.kept())
 
 
 class TheAdaptersEntryPoints(unittest.TestCase):
@@ -1030,6 +1190,26 @@ class TheReportOnAnInstalledBase(unittest.TestCase):
                 done = self.run_bash(command)
 
                 self.assertEqual(done.returncode, 0, done.stderr)
+
+    def both(self, command):
+        """Each guard's exit code for the call as Claude Code sends it, `description` included: that second key
+        is what sends an ordinary command to guard-github's adapter."""
+        load = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(self.tmp), "session_id": "s1",
+                "tool_input": {"command": command, "description": "Report the gate"}}
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.tmp), "CLAUDE_CONFIG_DIR": str(self.config),
+               "TRIMTAB_PLAN_RUN": "1"}
+        return [subprocess.run(["bash", str(self.code / "hooks" / name)], input=json.dumps(load), text=True,
+                               capture_output=True, env=env).returncode for name in ("guard-paths.sh", "guard-github.sh")]
+
+    def test_the_command_a_refusal_gives_passes_both_guards(self):
+        self.assertEqual(self.both(report_in(guardgate.next_steps("HOOK_ALLOW_X"))), [0, 0])
+
+    def test_neither_guard_passes_anything_more_than_the_report(self):
+        report = f"{self.installed} check-enforcement --repository owner/proj"
+        for command in (f"{report}; gh pr view 7", f"{report} && ls", f"{report}\nls", "gh pr view 7", "ls",
+                        f"'{self.installed}' check-enforcement", f"{self.installed} registry"):
+            with self.subTest(command):
+                self.assertEqual(self.both(command), [2, 2])
 
     def test_anything_more_than_the_report_is_refused(self):
         report = f"{self.installed} check-enforcement"

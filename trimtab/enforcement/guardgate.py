@@ -1,8 +1,8 @@
 """E21: what a guard asks before it allows anything in a run session (ADR 0063 §3).
 
 `holds(project)` answers whether the enforcement cache holds a pass for the current key, and, where it
-does not, starts the recorder once so a merge to the default branch mid-run costs a short wait rather
-than a stop. The guards never read the pass file themselves; they call this.
+does not and a recorder could help, starts one so a merge to the default branch mid-run costs a short
+wait rather than a stop. The guards never read the pass file themselves; they call this.
 
 Standard library only: the hooks run Python with `-I -S` (ENG-3). Everything fails closed: a read that
 fails, a key that cannot be built, or a pass under another key is no pass.
@@ -13,6 +13,7 @@ from __future__ import annotations
 import enum
 import fcntl
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -31,7 +32,11 @@ RUNNER = "run_module.py"
 NO_REASON = "the recorder died before it could say why"
 MAX_REASON = 1000
 SWITCH = "TRIMTAB_ENFORCEMENT_RECORDER"  # `0` stops the session-mode hook's start, and a guard's too
-RETRY, NO_RETRY = "wait a minute and retry the same call", "retrying will not help"
+# The verdict each refusal's last line opens with, and `next_steps` tells the run how to act on.
+RETRY, STOP = "Retry once", "Do not retry"
+# A path bash reads as typed, with at least one slash and nothing it expands: the only spelling of the report
+# command's first word a guard accepts (`plan_gate.reports_only`), and so the only one a refusal gives.
+PLAIN_PATH = re.compile(r"[A-Za-z0-9_.+@/-]*/[A-Za-z0-9_.+@/-]+")
 
 
 class Outcome(enum.Enum):
@@ -41,9 +46,11 @@ class Outcome(enum.Enum):
 
 
 class Start(NamedTuple):
-    """What came of starting a recorder; `detail` is why it failed, or what about a started one went wrong."""
+    """What came of starting a recorder; `detail` is why it failed, or what about a started one went wrong.
+    `retry` is whether the next call may do better."""
     outcome: Outcome
     detail: str = ""
+    retry: bool = True
 
 
 def started_status(repository: str) -> str:
@@ -62,19 +69,29 @@ def installed_report() -> Path | None:
 
 
 def next_steps(override: str) -> str:
-    """What a run refused by E21 does next, for both guards' messages. `override` is the guard's own variable."""
+    """What a run refused by E21 does next, for both guards' messages. It always ends in stopping, so a fault
+    that lasts cannot keep a run retrying. `override` is the narrowest variable that lifts the guard's half."""
     report = installed_report()
-    command = (f"If it is still refused, run exactly `{report} check-enforcement --repository OWNER/NAME` with "
-               "the project's own OWNER/NAME, as the whole command, and report what it prints; it only "
-               "reports, so it can show every row while no pass is cached. "
-               if report else "No report command is available here. ")
-    return (f"If the line above says to {RETRY}, do that. {command}If the line above says "
-            f"{NO_RETRY}, stop and report that line. Do not look for another route: only the operator can override "
-            f"this, by exporting {override}=1 before launching claude.")
+    if report and PLAIN_PATH.fullmatch(str(report)):
+        last = (f"If it is refused again, run `{report} check-enforcement --repository OWNER/NAME` once, as the "
+                "whole command, with the project's own OWNER/NAME. Then stop and report its output and the "
+                "`trimtab:` lines above, even if it shows every row, is itself refused, or asks for a "
+                "`git fetch`, which is refused here too. ")
+    else:
+        last = "If it is refused again, there is no report command to run here. Then stop and report those lines. "
+    return (f"The last `trimtab:` line above says what to do. `{RETRY}`: wait a minute and retry the same call once; "
+            f"while it says a recorder is still running, that may take up to five minutes. {last}`{STOP}`: stop now "
+            "and report the `trimtab:` lines. Do not look for another route: the operator decides, and can lift "
+            f"this guard's half of E21 by exporting {override}=1 before launching claude.")
 
 
 def _say(text: str) -> None:
     print("trimtab: " + _printable(text), file=sys.stderr)
+
+
+def _verdict(retry: bool, why: str) -> None:
+    """The last line before a guard's refusal. The verdict comes first, so a long reason cannot cut it off."""
+    _say(f"{RETRY if retry else STOP}: {why}")
 
 
 def _printable(text: str) -> str:
@@ -94,37 +111,34 @@ def holds(project: Path, environ: Mapping[str, str] = os.environ, *, start: bool
         repository = planfacts.repository_of(git.config_get(root, "remote.origin.url"))
         instance_root, code = roots.instance_root(environ=environ), roots.code_root()
     except (gate.GateError, tools.ToolError, planrows.FactsError, OSError, ValueError) as err:
-        _say(f"no recorder can run: this directory's github.com project cannot be named ({err}); {NO_RETRY} here")
+        _verdict(gate.temporary(err), f"this directory's github.com project cannot be named ({err})")
         return False
     except roots.InstanceError as err:
-        _say(f"no recorder can run: the Trimtab instance cannot be read ({err}); {NO_RETRY}")
+        _verdict(False, f"the Trimtab instance cannot be read ({err})")
         return False
     held = gate.held_pass(repository, root, instance_root, code, config, git)
     if held.holds:
         return True
-    if held.transient:
-        # A recorder clears the pass before it reads the same server, so starting one here would throw away a
-        # pass that may still be right. Nothing is allowed on it meanwhile.
-        _say(f"{held.problem}; the cached pass was kept, so {RETRY}")
-        return False
-    if start:
+    if not held.recorder:
+        _verdict(held.retry, held.problem)
+    elif start:
         reasons = last_reasons(config, repository)  # before the start, which replaces the last child's reason
         _say_start(held.problem, start_recorder(root, repository, environ), reasons)
     return False
 
 
 def _say_start(problem: str, found: Start, reasons: list[str]) -> None:
-    failed = f"the enforcement gate has not passed ({problem})"
     if found.outcome is Outcome.RUNNING:
-        _say(f"{failed}; a recorder is already running, so {RETRY}")
-        return  # the reasons on disk are the running one's own, not yet its last word
-    if found.outcome is Outcome.STARTED:
-        note = f" ({found.detail})" if found.detail else ""
-        _say(f"{failed}; a recorder was started{note}, so {RETRY}")
-    else:
-        _say(f"{failed}; no recorder could be started ({found.detail}), so {NO_RETRY}")
+        # The reasons on disk are the running one's own, not yet its last word.
+        _verdict(True, f"a recorder is still running, perhaps another project's ({problem})")
+        return
     for reason in reasons:
-        _say(f"the last recorder said: {reason}")
+        _say(f"the last recorder's outcome: {reason}")
+    if found.outcome is Outcome.STARTED:
+        note = f"; {found.detail}" if found.detail else ""
+        _verdict(True, f"a recorder was started ({problem}{note})")
+    else:
+        _verdict(found.retry, f"no recorder could be started: {found.detail} ({problem})")
 
 
 def last_reasons(config: Path, repository: str) -> list[str]:
@@ -155,7 +169,7 @@ def recorder_running(config: Path) -> bool:
     try:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        except BlockingIOError:
             return True
         fcntl.flock(handle, fcntl.LOCK_UN)
         return False
@@ -170,6 +184,10 @@ def _reason_file(path: Path) -> tuple[BinaryIO, str]:
         guardstate.write(path, NO_REASON + "\n")  # replaces a planted link, never follows it
         return os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC), "ab"), ""
     except OSError as err:
+        try:
+            os.unlink(path)  # an earlier recorder's reason, which the next refusal would give as this one's
+        except OSError:
+            pass  # none there, or as unwritable as the file: `detail` already says no reason is kept
         return open(os.devnull, "wb"), f"its reason cannot be kept: {type(err).__name__}"
 
 
@@ -177,14 +195,14 @@ def start_recorder(root: Path, repository: str, environ: Mapping[str, str] = os.
     """Start one recorder in the background for the checkout at `root`, or nothing where one is already
     running (ADR 0063 §3)."""
     if environ.get(SWITCH) == "0":
-        return Start(Outcome.FAILED, f"{SWITCH}=0 turns it off")
+        return Start(Outcome.FAILED, f"{SWITCH}=0 turns it off", retry=False)
     try:
         config = guardstate.config_dir()
         directory = guardstate.directory(config, *gate.CACHE_PARTS, create=True)
         handle = os.open(directory / START_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
                          0o600)
     except (guardstate.GuardStateError, OSError) as err:
-        return Start(Outcome.FAILED, f"{type(err).__name__}: {err}")
+        return Start(Outcome.FAILED, f"{type(err).__name__}: {err}", gate.temporary(err))
     started = False
     try:
         try:
@@ -195,7 +213,7 @@ def start_recorder(root: Path, repository: str, environ: Mapping[str, str] = os.
             return Start(Outcome.RUNNING)  # it holds the cache lock for its whole run
         runner = roots.code_root() / "hooks" / RUNNER
         if not runner.is_file():
-            return Start(Outcome.FAILED, f"this base has no hooks/{RUNNER}")
+            return Start(Outcome.FAILED, f"this base has no hooks/{RUNNER}", retry=False)
         argv = [tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
                 str(runner), str(roots.code_root()), MODULE, "record", str(root)]
         said, wrong = _reason_file(directory / started_status(repository))
@@ -213,7 +231,7 @@ def start_recorder(root: Path, repository: str, environ: Mapping[str, str] = os.
         started = True
         return Start(Outcome.STARTED, wrong)
     except (OSError, guardstate.GuardStateError, tools.ToolError, roots.InstanceError, ValueError) as err:
-        return Start(Outcome.FAILED, f"{type(err).__name__}: {err}")
+        return Start(Outcome.FAILED, f"{type(err).__name__}: {err}", gate.temporary(err))
     finally:
         try:
             if not started:

@@ -1136,7 +1136,12 @@ def cmd_check_enforcement(args) -> int:
     config = enforcement_gate.guardstate.config_dir()
     try:
         # --server runs in a project's CI, which has no instance checkout (ADR 0015): the rows come from the lock.
-        facts = enforcement_gate.gather(args.repository, Path(args.repo), None if args.server else _instance(args),
+        repo = Path(args.repo)
+        if not args.server:
+            # The checkout the guards and the recorder judge, not the directory inside it the command ran in.
+            git = enforcement_gate.tools.Git()
+            repo = enforcement_gate.checkout_root(git, repo, enforcement_gate.tools.GIT_TIMEOUT_SECONDS)
+        facts = enforcement_gate.gather(args.repository, repo, None if args.server else _instance(args),
                                         roots.code_root(),
                                         config, server=args.server)
         results = enforcement_gate.decide(facts)
@@ -1150,7 +1155,8 @@ def cmd_check_enforcement(args) -> int:
         return 2
     for r in results:
         print(f"{r.id} shown" if r.problem is None else f"{r.id} not shown: {r.problem}")
-    # Report only: the pass the guards read is written by the session-mode hook's recorder alone (ADR 0063 §2).
+    # Report only: the pass the guards read is written by the recorder alone, which the session-mode hook or a
+    # guard starts (ADR 0063 §2, Amendment 3).
     return 1 if any(r.problem for r in results) else 0
 
 

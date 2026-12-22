@@ -3,10 +3,11 @@
 Unless the enforcement cache holds a pass for the current key, guard-paths refuses every Edit, Write,
 MultiEdit and NotebookEdit, and every Bash command except `trimtab check-enforcement` as the whole
 command — a shell can write any file, so the only command left while the gate fails is the one that
-reports on it. A guard that finds no pass starts the recorder (at most one), so a merge to the default
-branch mid-run costs a short wait rather than a stop.
+reports on it. A guard that finds no pass starts the recorder where one could help (at most one), so a
+merge to the default branch mid-run costs a short wait rather than a stop.
 
-guard-github has the other half (every GitHub write and every `git push`), in its own adapter.
+guard-github has the other half (every GitHub write and every `git push`), in its own adapter, which
+asks `reports_only` here which command is the report.
 
 Standard library only: the hook runs Python with `-I -S` (ENG-3). Fails closed (ADR 0001): a payload
 it cannot read in a run session blocks.
@@ -42,10 +43,9 @@ GATED_TOOLS = (*WRITE_TOOLS, "Bash", "Skill")
 REPORT_SUB = "check-enforcement"
 REPORT_VALUED = {"--repository", "--repo", "--instance"}  # the subcommand's options that take a value
 REPORT_OPTIONS = REPORT_VALUED | {"--server"}
-PLAIN_PATH = re.compile(r"[A-Za-z0-9_.+@/-]*/[A-Za-z0-9_.+@/-]+")  # at least one slash, nothing bash expands
 MESSAGE = ("E21: no enforcement pass holds for this checkout's settings, install, default-branch head and "
            "session, so a plan run writes nothing (ADR 0063 §3, AGW-4). ")
-OVERRIDE = "HOOK_ALLOW_PATHS"
+OVERRIDE = "HOOK_ALLOW_HARNESS"  # HOOK_ALLOW_PATHS lifts it too, with every other layer of guard-paths
 
 
 def reports_only(command: str, where: Path | None = None) -> bool:
@@ -58,7 +58,7 @@ def reports_only(command: str, where: Path | None = None) -> bool:
         return False
     # The file judged below must be the one bash runs, so the first word as typed is a plain path: a bare name
     # is looked up on PATH, and `~`, a glob, a brace, a quote or an assignment is not read literally.
-    if not PLAIN_PATH.fullmatch(words[0]) or re.split(r"[ \t]", command, maxsplit=1)[0] != words[0]:
+    if not guardgate.PLAIN_PATH.fullmatch(words[0]) or re.split(r"[ \t]", command, maxsplit=1)[0] != words[0]:
         return False
     installed = guardgate.installed_report()
     if installed is None:

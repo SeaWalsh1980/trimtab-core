@@ -42,7 +42,8 @@ plan-run/SKILL.md's.
    no pipe, `/absolute/path/to/bin/trimtab check-enforcement --repository <owner>/<name>` (the E20
    command, trimtab-core ADR 0063 §2), with the installed base's own path typed plainly: while the
    gate fails, a guard refuses a bare name, a `~`, a variable or quotes, and its refusal gives the
-   path to use. A guard's refusal is not the command's own exit code. It reads each enforcement row E1–E23 from the doctrine record (the instance's
+   path to use. If a guard refuses with E21, do what that refusal says; a refusal is not a result, and
+   only the command's own exit 0 passes this check. The command reads each enforcement row E1–E23 from the doctrine record (the instance's
    decision record that trimtab-core ADR 0063 designs against) as merged and shows it from facts no
    agent can write: a row this base owns from the pinned base's enforcement manifest, its hook live
    and its test passed; a row the consuming project owns from the job records of the job its

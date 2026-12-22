@@ -1003,7 +1003,7 @@ and its lock field, so the gate cannot pass yet.
 - **The guard-github half of E21 refuses every command the prefilter sent it**, not only the ones it
   would otherwise judge as writes. guard-paths already refuses the whole shell in a run without a
   pass, so this is the half that holds where only guard-github is registered, and it needs no
-  read-versus-write reading of its own.
+  read-versus-write reading of its own. Forward link: Amendment 5 excepts the report command.
   Forward link: ADR 0083 keeps this and narrows which sessions are runs for it, so a shallow, detached
   checkout is no run.
 
@@ -1405,7 +1405,10 @@ ControlTower); registering E11's recorder in `settings.base.json`; Amendment 3's
 
 ## Amendment 5: a guard-started recorder runs, and the report command passes the path scan (2026-12-22)
 
-Status: proposed; accepted when the PR that adds it merges. Amendments 1 to 4 are unchanged, and so is every row.
+Status: proposed; accepted when the PR that adds it merges. No row changes. It narrows two earlier statements: §3 and
+Amendment 3 say that a guard finding no pass starts the recorder, which now holds only where a recorder could help; and
+the note that the guard-github half refuses every command the prefilter sends it now has one exception, the report
+command. The rest of Amendments 1 to 4 stands.
 
 **Context.** Two faults in E21's wiring (§3, Amendment 3) stopped a consuming project's plan run on 2026-12-21. The
 run started in the main checkout and moved into a new worktree. The worktree has no `settings.local.json`, which git
@@ -1418,7 +1421,8 @@ ignores, so its install digest differs from the one the session's pass was writt
   hook's start (`-S`, the working directory, no epoch) are not causes: given `record`, the real child runs with all three.
 - **The one permitted command was refused.** `plan_gate` allowed `bin/trimtab check-enforcement`, then guard-paths'
   strict scan (ADR 0097) refused its path, because the installed `bin/` is live control plane. The hook test ran with
-  a config directory that linked no `bin`, so the scan had nothing to match.
+  a config directory that linked no `bin`, so the scan had nothing to match. guard-github refused it as well: its
+  prefilter sends on most calls that carry a `description`, as Claude Code's do, and the adapter then refused them all.
 
 **Decision.**
 
@@ -1427,19 +1431,35 @@ ignores, so its install digest differs from the one the session's pass was writt
 - **A dead recorder leaves a reason.** The guard writes a file for the project, named as the cache's is with
   `.started.status` ("died before it could say why"), beside the cache and points the child's stderr at it. The
   recorder says its outcome there, and the next refusal that starts a recorder, or fails to, prints the last line,
-  with the project's status line, control characters removed and cut at 1000 characters. The recorder also replaces
-  the status line before its first read, so a killed one no longer leaves `passed`. These files are read for the
-  message only, never for the decision, and one that cannot be written costs the reason, not the recorder. The
+  with the project's status line, control characters replaced by spaces and cut at 1000 characters. The recorder also
+  replaces the status line once it knows its project and before it reads anything else, so a killed one no longer
+  leaves `passed`. These files are read for the message only, never for the decision, and one that cannot be written
+  costs the reason, not the recorder: the old one is removed, so it is not relayed as the new recorder's. The
   `.status` suffix means both of the session start's clears already remove them.
 - **The checkout is judged, not the directory.** Now that a guard's recorder writes passes, the call's directory
   matters: from a subdirectory the project's settings read as absent, so a pass could be sealed without them
   (`disableAllHooks` included) and evicted the checkout's own. The guard and the recorder, whoever started it, both
-  resolve the checkout's top directory first. git and the nearest `.git` must agree on it, or nothing is allowed.
-- **An unread head keeps the pass.** When only the `ls-remote` of the default-branch head fails, the call is refused
-  and no recorder is started: a recorder removes the pass before it asks the same server.
-- **The refusal says what to do.** It tells apart a recorder started, one running, and one that cannot be started, and
-  says whether waiting can help. Both guards then name the report command by the installed path, with `--repository`,
-  before the operator's override.
+  resolve the checkout's top directory first. git and the nearest `.git` must agree on it, or nothing is allowed but
+  the report command. That command resolves it the same way, so it judges the settings the guards do, and exits 2
+  where it cannot. `--server` runs in CI on a directory it is given, and is unchanged.
+- **A read that failed for now keeps the pass.** When the `ls-remote` of the default-branch head fails, or checking the
+  pass runs into a timeout or an operating-system error, the call is refused and no recorder is started: a recorder
+  removes the pass first, and says nothing the failed read did not.
+- **No epoch starts no recorder.** Only a session that is already a run when it starts writes one, so a recorder could
+  write no pass.
+- **Every refusal ends in one verdict.** The last `trimtab:` line opens with `Retry once` or `Do not retry`, then the
+  cause. A timeout or an operating-system error, anywhere in the chain of causes, is worth one retry; so is a
+  recorder started or running. An answer is not: no checkout, roots that disagree, an origin that is not a github.com
+  repository, an unreadable instance, no epoch, gh without a token, a recorder switched off or missing. git's
+  own words are kept, and so is what was wrong with gh's token.
+- **The next step ends in stopping.** Both guards say: retry once; if refused again, run the report command once, given by
+  its installed path with `--repository`; then stop and report, even where the report shows every row or is itself
+  refused. A merge can leave the checkout's origin ref behind, and the report then asks for a `git fetch`. E21
+  refuses that too, so it is a reason to stop and not a step.
+- **Each guard names the narrowest override of its own half.** guard-paths names `HOOK_ALLOW_HARNESS`, not
+  `HOOK_ALLOW_PATHS`, which also lifts its deny lists. guard-github has only `HOOK_ALLOW_GITHUB`.
+- **guard-github lets the report command past E21.** It asks the same `reports_only`, and then judges the command as
+  it judges any other. This loosens that guard for exactly the command guard-paths already allowed.
 - **`TRIMTAB_ENFORCEMENT_RECORDER=0` stops a guard's start too**, as it does the session-mode hook's.
 - **The report command is named by exit code.** `plan_gate` exits 3 for exactly the command `reports_only` accepts.
   guard-paths then leaves out the first word, which the adapter resolved to the installed file, and scans the rest as
@@ -1457,7 +1477,12 @@ ignores, so its install digest differs from the one the session's pass was writt
 - *Take the nearest `.git` alone.* git passes over an empty one, so a subdirectory holding one would look like a root
   while `origin` came from the repository above.
 - *Start no recorder on any failed check of the pass.* A pass for a base no longer installed fails that check for good,
-  so only a new session would recover. Only the server's unread head is waited out.
+  so only a new session would recover. Only a failure that may pass by itself is waited out.
+- *Judge a failure by its message.* REL-5 prefers a type to matching text, and the causes are already chained.
+- *Let guard-github's prefilter drop the report command.* That is a second copy of the rule, in bash.
+- *Allow `git fetch origin` while the gate fails.* It writes to the checkout and runs what its configuration names.
+- *Print the reason after the verdict's line.* The verdict would no longer be the last line, which is what the text
+  tells a run to read.
 - *Key the cache by checkout as well as repository.* See the first residual: a change to the cache's contract, which the
   fault did not need.
 
@@ -1471,12 +1496,28 @@ ignores, so its install digest differs from the one the session's pass was writt
 - **A guard-started recorder has no overall time limit**, where the session-mode hook's has 300 s. Its git and gh calls
   each have their own.
 - **With `HOOK_ALLOW_HARNESS=1` the adapter does not run**, so the strict scan still refuses the report command there.
+- **A session started below the checkout's root reads settings nobody judges.** Claude Code takes the launch
+  directory's `.claude/settings.json`, hooks included, as project settings (ADR 0061). E21 judges the checkout's root.
+  Before this amendment it judged the call's directory, which saw such a file and missed the root's. Judging both
+  needs the launch directory, which a guard is not given.
+- **A nested repository counts as its own checkout.** A call from inside one is judged by its own origin and settings,
+  as it was before.
+- **A session that becomes a run midway may have no epoch.** It is refused until the operator starts a new one.
+- **A recorder that cannot name its project removes every project's pass**, as it did before (§3). Naming it now takes
+  one more git read, bounded at 30 s there rather than the guard's 2 s, so that a busy disk does not cause it.
+- **Some lasting faults get one retry.** An operating-system error may be permanent, and a server that refuses a valid
+  token looks like one that is down. A slow object read raises no typed cause, so it starts a recorder instead of keeping
+  the pass. Each costs one refused call more.
+- **The reason file has no size limit.** Only its last line is relayed, cut at 1000 characters, and each start empties it.
+- **A refusal relays error text**: git's and gh's messages and paths, which the session could read for itself. gh's
+  token is never in them.
 - **No test has a spawned recorder write a pass.** The test that writes one hands the guard's own arguments to the
   recorder in the test process, with GitHub faked; the test that spawns the real child stops at the origin check,
   before any network read. A spawned pass needs GitHub, so only a live run shows the two together.
 
 **Tests.** `test_enforcement_recorder.GuardStarted` (a pass that holds for a worktree without the local settings and
 from a subdirectory, an unread head), `test_enforcement_gate.FindsTheCheckoutsRoot`,
-`test_plan_gate.TheRecorderProcess` (the real child, a raise, a kill, a planted link, the reasons relayed),
-`test_plan_gate.TheRefusalsNextStep` (the command given is one the gate allows) and
-`test_plan_gate.TheReportOnAnInstalledBase` (the whole hook, with chaining and arguments still refused).
+`test_plan_gate.TheRecorderProcess` (the real child, a raise, a kill, a planted link, the reasons relayed, and the
+one verdict each cause gives), `test_plan_gate.TheRefusalsNextStep` (the command given is one the gate allows, and every
+path ends in stopping), `test_enforcement_gate.TheCommand` (the report judges the checkout's root) and
+`test_plan_gate.TheReportOnAnInstalledBase` (both whole hooks, with chaining and arguments still refused).

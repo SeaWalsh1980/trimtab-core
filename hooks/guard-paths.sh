@@ -968,8 +968,9 @@ hl_here="${BASH_SOURCE[0]%/*}"
 # every Bash command except the installed `trimtab check-enforcement` as the
 # whole command: a shell can write any file, so the only command left while the
 # gate fails is the one that reports on it. A guard that finds no pass starts
-# the recorder (at most one at a time), so a merge to the default branch
-# mid-run costs a short wait, not a stop. guard-github has the other half.
+# the recorder where one could help (at most one at a time), so a merge to the
+# default branch mid-run costs a short wait, not a stop. guard-github has the
+# other half.
 #
 # A Skill call is judged here too, ahead of the review recorder below: a run
 # whose gate has not passed mints no review round either. That is tighter than
