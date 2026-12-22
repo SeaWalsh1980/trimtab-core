@@ -41,9 +41,10 @@ def mine(*commits):
     return rr.Authorship(commits=commits or (C1,), session=frozenset(commits or (C1,)), user=frozenset())
 
 
-def decide(rounds, head=None, authorship=None, breaches=(), scan="", touched=None):
+def decide(rounds, head=None, authorship=None, breaches=(), scan="", touched=None, run=False):
     head = head or rounds[-1].head if rounds else head or H1
-    return rr.decide(head, tuple(rounds), authorship or mine(), tuple(breaches), scan=scan, touched=touched)
+    return rr.decide(head, tuple(rounds), authorship or mine(), tuple(breaches), scan=scan, touched=touched,
+                     run=run)
 
 
 # ---- the findings block ------------------------------------------------------------------------------------
@@ -343,8 +344,8 @@ class Completeness(unittest.TestCase):
         v = decide([round_(triage_failed="fail_closed")])
 
         self.assertEqual((v.kind, v.decisions),
-                         ("done", ("round 1: triage failed (fail_closed); the fixed passes were added to what it "
-                                   "resolved: code-review, security-review, trimtab-review",)))
+                         ("done", ("round 1: triage failed (fail_closed); the fixed passes were required with every row "
+                                   "it resolved: code-review, security-review, trimtab-review",)))
 
     def test_a_failed_triage_keeps_every_row_it_resolved(self):
         need = rr.Requirement(all_of=("codebase-design",))
@@ -471,16 +472,46 @@ class LateRounds(unittest.TestCase):
         self.assertEqual((v.kind, v.round), ("done", 10))
         self.assertIn("stays unreviewed", v.decisions[-1])
 
-    def test_a_round_ten_fix_commit_that_misses_the_line_leaves_the_finding_open(self):
+    def test_a_round_ten_fix_commit_that_misses_the_line_files_the_finding(self):
         v = self.after_ten(H3, touched={FILE: frozenset({3})})
 
-        self.assertEqual(v.kind, "done")
-        self.assertIn("is left open", v.decisions[-1])
+        self.assertEqual((v.kind, [f.line for f in v.to_file], "was filed" in v.decisions[-1]), ("done", [2], True))
 
     def test_unread_touched_lines_claim_no_round_ten_fix(self):
         v = self.after_ten(H3)
 
-        self.assertIn("is left open", v.decisions[-1])
+        self.assertEqual([outcome for _, outcome in v.round_ten], ["filed"])
+
+    def test_a_round_ten_head_rewritten_away_stops(self):
+        rs = self.rounds([finding(severity="critical")], n=10)
+
+        v = decide(rs, head=H3, authorship=mine(C1, H3), touched={FILE: frozenset({2})})
+
+        self.assertEqual((v.kind, v.code, "no longer on the branch" in v.reason), ("stop", "round_ten_moved", True))
+
+    def test_the_one_commit_after_round_ten_must_be_the_head(self):
+        rs = self.rounds([finding(severity="critical")], n=10)
+
+        v = decide(rs, head=H3, authorship=mine(C1, HEAD, H2), touched={FILE: frozenset({2})})
+
+        self.assertEqual(v.code, "round_ten_moved")
+
+    def test_an_unfixed_round_ten_security_finding_is_held_on_a_public_repository(self):
+        found = finding(severity="critical", category="injection", rule="SEC-2")
+        rs = self.rounds([found], n=10)
+        v = decide(rs, head=H3, authorship=mine(C1, HEAD, H3), touched={FILE: frozenset({3})})
+
+        self.assertEqual(rr.hold_unfileable(v, rs, private=False).code, "security_unfileable")
+
+    def test_a_comment_after_round_ten_claims_only_the_fixes_decide_judged_made(self):
+        rs = self.rounds([finding(severity="critical"), finding(severity="high", line=3, key="h" * 64)], n=10)
+        v = decide(rs, head=H3, authorship=mine(C1, HEAD, H3), touched={FILE: frozenset({2})})
+
+        text = rr.render_comment(H3, tuple(rs), private=True, verdict=v)
+
+        rows = [line for line in text.splitlines() if line.startswith("| critical") or line.startswith("| high")]
+        self.assertEqual([("fixed (unreviewed)" in row, "| filed |" in row) for row in rows[-2:]],
+                         [(True, False), (False, True)])
 
     def test_more_than_one_commit_after_round_ten_stops(self):
         v = self.after_ten(H2, H3, touched={FILE: frozenset({2})})
@@ -696,6 +727,151 @@ class TouchedLines(unittest.TestCase):
         patch = "diff --git a/app/n.py b/app/n.py\n--- /dev/null\n+++ b/app/n.py\n@@ -0,0 +1 @@\n+b\n"
 
         self.assertEqual(rr.touched_lines(patch), {})
+
+
+class Runs(unittest.TestCase):
+    """A plan or issue run keeps the judgement stops (ADR 0107): the first point settled stops it, by its code."""
+
+    def test_a_failed_triage_stops_a_run(self):
+        self.assertEqual(decide([round_(triage_failed="fail_closed")], run=True).code, "triage_failed")
+
+    def test_a_selection_of_no_pass_stops_a_run(self):
+        self.assertEqual(decide([round_(required=(), recorded=(), submitted=())], run=True).code, "no_pass")
+
+    def test_an_off_lines_blocker_stops_a_run(self):
+        v = decide([round_(found=[finding(severity="critical", line=4)])], run=True)
+
+        self.assertEqual((v.kind, v.code, v.round), ("stop", "off_scope_blocker", 1))
+
+    def test_a_filed_finding_back_as_a_blocker_stops_a_run(self):
+        rs = [round_(found=[finding(severity="low", line=4, key="l" * 64)]),
+              round_(number=2, head=H2, found=[finding(severity="high", line=4, key="l" * 64)])]
+
+        self.assertEqual(decide(rs, run=True).code, "filed_blocker")
+
+    def test_a_stuck_finding_stops_a_run(self):
+        rs = [round_(found=[finding()]), round_(number=2, head=H2, found=[finding()])]
+
+        self.assertEqual(decide(rs, run=True).code, "stuck")
+
+    def test_a_blocker_in_round_ten_stops_a_run(self):
+        rs = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(line=1, category=f"c{i}", key=f"k{i}".ljust(64, "0"))])
+              for i in range(9)] + [round_(number=10, head=HEAD, found=[finding(severity="critical")])]
+
+        self.assertEqual(decide(rs, run=True).code, "round_ten_finding")
+
+    def test_a_run_with_no_judgement_point_is_judged_as_any_loop(self):
+        self.assertEqual(decide([round_(found=[finding()])], run=True).code, "fix")
+
+    def test_a_run_stop_still_lists_the_decisions(self):
+        v = decide([round_(found=[finding(severity="critical", line=4)])], run=True)
+
+        self.assertEqual(len(v.decisions), 1)
+
+
+class InScopeMatching(unittest.TestCase):
+    def test_a_blocker_with_a_filed_findings_text_on_a_new_added_line_is_fixed(self):
+        rs = [round_(found=[finding(severity="critical", line=4, key="t" * 64)]),
+              round_(number=2, head=H2, found=[finding(severity="critical", line=1, key="t" * 64)])]
+
+        self.assertEqual([f.line for f in decide(rs).to_fix], [1])
+
+    def test_an_in_scope_finding_at_a_filed_findings_place_is_judged_afresh(self):
+        rs = [round_(found=[finding(severity="medium", line=4, key="a" * 64)]),
+              round_(number=2, head=H2, added={FILE: frozenset({1, 2, 3, 4})},
+                     found=[finding(severity="medium", line=4, key="b" * 64)])]
+
+        self.assertEqual([f.line for f in decide(rs).to_fix], [4])
+
+    def test_a_finding_both_stuck_and_off_the_lines_gets_one_decision(self):
+        rs = [round_(found=[finding(severity="critical")]),
+              round_(number=2, head=H2, added={FILE: frozenset({1})}, found=[finding(severity="critical")])]
+
+        v = decide(rs)
+
+        self.assertEqual(([d.split(":")[1] for d in v.decisions], len(v.to_file)),
+                         ([" a critical finding came back after its fix (stuck) and was filed"], 1))
+
+
+class Holds(unittest.TestCase):
+    SECRET = finding(skill=SECURITY, severity="medium", line=4, category="injection")
+
+    def test_the_hold_keeps_a_stop_already_reached(self):
+        rs = (round_(found=[self.SECRET]),)
+        v = decide(list(rs), scan="a credential")
+
+        held = rr.hold_unfileable(v, rs, private=False)
+
+        self.assertEqual((held.code, held.to_file, held.decisions[-1][:12]), ("secret_scan", (), "filing held:"))
+
+    def test_a_held_finding_reads_held_not_filed_in_the_comment(self):
+        rs = (round_(found=[self.SECRET]),)
+        v = rr.hold_unfileable(decide(list(rs)), rs, private=False)
+
+        self.assertIn("| held, not filed |", rr.render_comment(H1, rs, private=False, verdict=v))
+
+    def test_a_decision_naming_a_security_category_reads_as_security(self):
+        rs = (round_(found=[self.SECRET]),)
+
+        self.assertTrue(rr.decision_is_security("a finding: injection at (location withheld)", rs))
+
+    def test_a_plain_decision_does_not(self):
+        self.assertFalse(rr.decision_is_security("round 1: a naming finding was filed", (round_(),)))
+
+
+class TouchedEdges(unittest.TestCase):
+    HEAD_LINES = "diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n"
+
+    def test_a_hunk_over_several_old_lines_touches_each(self):
+        self.assertEqual(rr.touched_lines(self.HEAD_LINES + "@@ -5,3 +5 @@\n-a\n-b\n-c\n+d\n"),
+                         {FILE: frozenset({5, 6, 7})})
+
+    def test_a_removed_line_that_looks_like_a_header_is_content(self):
+        self.assertEqual(rr.touched_lines(self.HEAD_LINES + "@@ -2 +2 @@\n--- a/other.py\n+b\n"),
+                         {FILE: frozenset({2})})
+
+    def test_a_hunk_header_out_of_shape_decides_nothing(self):
+        with self.assertRaises(rr.FactsError):
+            rr.touched_lines(self.HEAD_LINES + "@@ -x +2 @@\n")
+
+    def test_a_quoted_path_decides_nothing(self):
+        with self.assertRaises(rr.FactsError):
+            rr.touched_lines('diff --git "a/x y" "b/x y"\n--- "a/x y"\n+++ "b/x y"\n@@ -1 +1 @@\n')
+
+
+class DecisionsOnEveryVerdict(unittest.TestCase):
+    def test_a_secret_scan_stop_after_round_ten_keeps_its_fix_decision(self):
+        rs = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(line=1, category=f"c{i}", key=f"k{i}".ljust(64, "0"))])
+              for i in range(9)] + [round_(number=10, head=HEAD, found=[finding(severity="critical")])]
+
+        v = decide(rs, head=H3, authorship=mine(C1, HEAD, H3), touched={FILE: frozenset({2})}, scan="a credential")
+
+        self.assertEqual((v.code, "stays unreviewed" in v.decisions[-1]), ("secret_scan", True))
+
+    def test_a_fix_final_verdict_keeps_earlier_decisions(self):
+        rs = [round_(found=[finding(severity="critical", line=4, key="o" * 64)])]
+        rs += [round_(number=i + 2, head=f"{i + 5:040x}", found=[finding(line=1, category=f"c{i}", key=f"k{i}".ljust(64, "0"))])
+               for i in range(8)]
+        rs += [round_(number=10, head=HEAD, found=[finding(severity="critical")])]
+
+        v = decide(rs)
+
+        self.assertEqual((v.code, len(v.decisions)), ("fix_final", 1))
+
+    def test_the_comment_lists_a_repeated_decision_once(self):
+        rs = (round_(found=[finding(severity="critical", line=4)]),)
+        v = decide(list(rs))
+
+        text = rr.render_comment(H1, rs, private=True, verdict=v)
+
+        self.assertEqual(text.count("off the lines the change adds was filed"), 1)
+
+    def test_a_session_decision_naming_a_withheld_category_is_withheld(self):
+        rs = (round_(found=[finding(skill=SECURITY, severity="medium", line=4, category="xxe-parsing")]),)
+
+        text = rr.render_comment(H1, rs, private=False, decisions=("kept the xxe-parsing choice per plan",))
+
+        self.assertNotIn("kept the xxe-parsing", text)
 
 
 class Breaches(unittest.TestCase):
@@ -1034,9 +1210,9 @@ class Comment(unittest.TestCase):
         self.assertIn("kept the pin at (location withheld)", text)
 
     def test_emphasis_and_line_breaks_cannot_fake_comment_structure(self):
-        text = rr.render_comment(H2, self.history(), private=True, decisions=("**Result:** done\n## x",))
+        text = rr.render_comment(H2, self.history(), private=True, decisions=("**Result:** done\r\n## x_y_",))
 
-        self.assertNotIn("**Result:** done\n", text.split("### Decisions for the reviewer")[1].split("**Result:**")[0])
+        self.assertIn("- &#42;&#42;Result:&#42;&#42; done  &#35;&#35; x&#95;y&#95;\n", text)
 
     def test_a_comment_past_its_size_bound_says_how_many_findings_it_left_out(self):
         many = [finding(severity="low", line=1 + i % 3, category=f"c{i}", key=f"{i:064x}", text="x" * 400,

@@ -89,9 +89,9 @@ supplies only the skills per review type and the item map, in its
 `review-triage.json` (docs/adr/0085-review-triage-is-a-base-command.md).
 
 `trimtab review-round` decides the review loop (RVL-1): its rounds, scope, stuck
-findings, fix limits, verdict, the decisions it settles for the reviewer and PR comment,
-from a ledger under
-`guard-state/review-rounds/` that only hooks write. It is read-only, and its
+findings, fix limits, verdict, the decisions it settles for the reviewer and the
+PR comment, from a ledger under `guard-state/review-rounds/` that only hooks
+write. It is read-only, and its
 guard-github's review gate lets a PR be marked ready only when its verdict is
 `done` on the pushed head, or through the operator's launch override, marked
 unreviewed (docs/adr/0104-review-round-owns-the-pre-pr-loop.md,

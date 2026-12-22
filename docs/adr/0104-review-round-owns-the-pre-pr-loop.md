@@ -220,12 +220,14 @@ decides something this record left open, 0105 governs.
 
 ## Amendment 2: the judgement stops are settled, not stopped (ADR 0107)
 
-On 2026-12-22 the operator decided that a review loop never pauses for a judgement point. ADR 0107 amends
-decision 7: a failed or empty triage, a CRITICAL or HIGH off the added lines, a filed finding back as one, a stuck
-finding and one in round 10 are settled and listed as decisions for the reviewer, and the loop goes on. A security
-finding due to be filed on a repository not known to be private becomes a stop (`security_unfileable`). It also
-amends decision 10: six codes are no longer emitted (`triage_failed`, `no_pass`, `off_scope_blocker`,
-`filed_blocker`, `stuck`, `round_ten_finding`), a round-10 blocker is a `fix` (`fix_final`) and no longer a `stop`,
-and `decisions` and `comment --decision` are added, within `OUTPUT_VERSION` 1 for the reasons 0107 gives. Nothing
+On 2026-12-22 the operator decided that a review loop never pauses for a judgement point, and that an
+autonomous plan or issue run keeps the judgement stops. ADR 0107 amends decision 7: outside a run, a failed or
+empty triage, a CRITICAL or HIGH off the added lines, a filed finding back as one, a stuck finding and one in round
+10 are settled and listed as decisions for the reviewer, and the loop goes on; a run still stops on each. A
+security finding due to be filed on a repository not known to be private becomes a stop (`security_unfileable`).
+It also amends decision 10: outside a run, six codes are no longer emitted (`triage_failed`, `no_pass`,
+`off_scope_blocker`, `filed_blocker`, `stuck`, `round_ten_finding`) and a round-10 blocker is a `fix`
+(`fix_final`), no longer a `stop`; `decisions`, `round_ten`, `--run` and `comment --decision` are added, within
+`OUTPUT_VERSION` 1 for the reasons 0107 gives. Nothing
 above is rewritten but the Status line, which points here; where 0107 decides something this record decided, 0107
 governs.

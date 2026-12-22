@@ -34,13 +34,14 @@ from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
 from trimtab import review_triage_config as triage_config
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
-from trimtab.planrows import Change, FactsError
+from trimtab.planrows import Change, FactsError, plan_branch
 from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
 MAX_RULE_FILES = 500  # under the project's rules directory at one commit
 GH_TIMEOUT = 20
+PLAN_RUN = "TRIMTAB_PLAN_RUN"  # the plan-run signal claude is launched with (planguard.RUN_FLAG)
 # Whether the recorders and the ready gate this command relies on are in this base (ADR 0105 B1-B5).
 RECORDERS_BUILT = True
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
@@ -305,15 +306,16 @@ class Facts:
         args = review_triage.parse_args(["--base", base, "--head", head, "--items", self.items(base, head)])
         config, failed = self.triage_config()
         if failed:
-            return frozenset(), failed
+            return frozenset(), review_triage._redact_paths(failed)
         edges = review_triage.Edges(diff_source=self.diff, load_config=lambda: config)
         try:
             report = review_triage.triage(args, edges)
         except (review_triage.TriageError, OSError, ValueError) as err:
-            return frozenset(), str(err)
+            return frozenset(), review_triage._redact_paths(str(err))  # repeated in a public comment
         # A failed triage still requires every row it did resolve (ADR 0107): `decide` adds the fixed passes to
         # them, so a failure never asks for less review than a clean run would.
-        failed = f"fail_closed: {report.get('error') or 'no reason given'}" if report.get("fail_closed") else ""
+        failed = (review_triage._redact_paths(f"fail_closed: {report.get('error') or 'no reason given'}")
+                  if report.get("fail_closed") else "")
         out: set[reviewround.Requirement] = set()
         for entry in report.get("selected", []):
             if not entry.get("skills"):
@@ -552,18 +554,22 @@ def _gh(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run([gh, *args], capture_output=True, text=True, timeout=GH_TIMEOUT, check=False)
 
 
-def _private(repo: str) -> bool:
+def _private(repo: str, *, strict: bool = False) -> bool:
     """Whether GitHub says the repository is private. Any failed read counts as not known to be private, and
-    says why on stderr."""
+    says why on stderr; with `strict` it raises instead, so a verdict is never decided on a failed read."""
     try:
         done = _gh(["api", f"repos/{repo}", "--jq", ".visibility"])  # `internal` is not private
     except (OSError, subprocess.TimeoutExpired) as err:
-        print(f"review-round: the repository's visibility could not be read ({type(err).__name__}); it is "
-              "treated as not known to be private", file=sys.stderr)
+        why = f"the repository's visibility could not be read ({type(err).__name__})"
+        if strict:
+            raise ReadError(why) from err
+        print(f"review-round: {why}; it is treated as not known to be private", file=sys.stderr)
         return False
     if done.returncode != 0:
-        print(f"review-round: gh exited {done.returncode} reading the repository's visibility; it is treated as "
-              "not known to be private", file=sys.stderr)
+        why = f"gh exited {done.returncode} reading the repository's visibility"
+        if strict:
+            raise ReadError(why)
+        print(f"review-round: {why}; it is treated as not known to be private", file=sys.stderr)
         return False
     return done.stdout.strip() == "private"
 
@@ -719,6 +725,9 @@ def main(argv: list[str], environ=os.environ) -> int:
     parser.add_argument("--decision", action="append", default=[],
                         help="comment: a point the session settled without the user (a spec or plan deviation, a "
                              "choice it thinks needs sign-off), listed for the reviewer; repeatable (ADR 0107)")
+    parser.add_argument("--run", action="store_true",
+                        help="the loop is part of an autonomous plan or issue run, which keeps the judgement stops "
+                             "(ADR 0107); also on with TRIMTAB_PLAN_RUN=1 or a plan/* branch. It only adds stops")
     args = parser.parse_args(argv)
     if args.repo is not None and (not REPO.fullmatch(args.repo) or args.repo.split("/")[1] in (".", "..")):
         print("review-round: --repo must be owner/name; nothing is decided", file=sys.stderr)
@@ -750,12 +759,18 @@ def main(argv: list[str], environ=os.environ) -> int:
         # read only after round ten, the one place a fix commit is judged without a round (ADR 0107)
         touched = (facts.touched(rounds[-1].head, head)
                    if len(rounds) == reviewround.MAX_ROUNDS and rounds[-1].head != head else None)
-        v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched)
+        # A run keeps the judgement stops (ADR 0107). Any signal turns it on and none turns it off: each only adds
+        # stops, so an agent-written one cannot loosen anything.
+        run = args.run or environ.get(PLAN_RUN) == "1" or plan_branch(branch)
+        v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched, run=run)
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
-            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found), touched=touched)
+            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found),
+                                   touched=touched, run=run)
         private = None
         if reviewround.unfileable(v, rounds):  # asked only when a security finding is, or was, due to be filed
-            private = _private(args.repo)
+            # A verdict is a decision: a failed read decides nothing (exit 2), never a false stop. The comment
+            # only withholds, so there a failed read counts as not private.
+            private = _private(args.repo, strict=args.action == "verdict")
             v = reviewround.hold_unfileable(v, rounds, private=private)
         secret = reviewround.secret_keys(rounds)
         if args.action == "comment":
@@ -770,7 +785,8 @@ def main(argv: list[str], environ=os.environ) -> int:
         return 2
     _emit("verdict", {"verdict": v.kind, "code": v.code, "round": v.round, "head": v.head, "reason": v.reason,
                       "missing": list(v.missing), "fix": [_finding(f, secret) for f in v.to_fix],
-                      "file": [_finding(f, secret) for f in v.to_file], "decisions": list(v.decisions)})
+                      "file": [_finding(f, secret) for f in v.to_file], "decisions": [{"text": d, "security": reviewround.decision_is_security(d, rounds)}
+                                    for d in v.decisions]})
     return 0
 
 
