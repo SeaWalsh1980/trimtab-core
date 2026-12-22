@@ -96,9 +96,9 @@ def _locked(config: Path, wait: float | None = None):
 _epoch = gate.current_epoch
 
 
-def _status(config: Path, repository: str | None, line: str) -> None:
+def _status(config: Path, repository: str | None, checkout: Path, line: str) -> None:
     directory = guardstate.directory(config, *gate.CACHE_PARTS, create=True)
-    name = gate.cache_name(repository) if repository else UNKNOWN
+    name = gate.cache_name(repository, checkout) if repository else UNKNOWN
     guardstate.write(directory / (name + STATUS_SUFFIX), line[:4000] + "\n")
 
 
@@ -128,7 +128,7 @@ def record(project: Path, epoch: str | None = None) -> str:
     if not expected:
         # No epoch to write under: nothing it read could become a pass, so it reads nothing.
         line = "not passed: there is no epoch to write a pass under; only the start of a run session writes one"
-        _try_status(config, None, line)
+        _try_status(config, None, project, line)
         return line
     written = False
     try:
@@ -140,9 +140,10 @@ def record(project: Path, epoch: str | None = None) -> str:
                 # that cannot be named costs every project its pass (below), so a slow git gets longer here.
                 project = gate.checkout_root(git, project, ROOT_SECONDS)
                 repository = repository_of(project, git)
-                gate.clear_pass(config, repository)  # before any read: an interrupted run leaves no pass
+                # Before any read: an interrupted run leaves no pass. Only this checkout's (Amendment 6).
+                gate.clear_pass(config, repository, project)
                 # And no "passed": a kill runs none of the cleanup below, so this is what it leaves.
-                _try_status(config, repository, "not passed: the recorder has not finished, or was stopped before "
+                _try_status(config, repository, project, "not passed: the recorder has not finished, or was stopped before "
                                                 "it could")
                 scratch = tools.private_tempdir()
                 facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config,
@@ -154,7 +155,7 @@ def record(project: Path, epoch: str | None = None) -> str:
                     line = "not passed: a later session started a new epoch while this ran"
                 else:
                     # The pass carries its epoch, so a guard refuses it the moment the epoch moves.
-                    gate.record_pass(config, repository, facts.pinned, expected)
+                    gate.record_pass(config, repository, project, facts.pinned, expected)
                     # Checked again after the write: an epoch that moved during it voids the pass.
                     line = PASSED if _epoch(config) == expected else "not passed: the epoch moved as the pass was written"
             except (gate.GateError, tools.ToolError, roots.InstanceError, instance.InstanceFileError) as err:
@@ -163,18 +164,19 @@ def record(project: Path, epoch: str | None = None) -> str:
                 if scratch is not None:
                     tools.remove_tree(scratch)
                 if line != PASSED:
-                    gate.clear_pass(config, repository)  # every pass when the repository is unknown
+                    # This checkout's pass; every pass when the repository is unknown.
+                    gate.clear_pass(config, repository, project if repository else None)
                 # Under the lock, so a later session's clear (which takes it) cannot be followed by this status.
-                written = _try_status(config, repository, line)
+                written = _try_status(config, repository, project, line)
     finally:
         if not written:
-            _try_status(config, repository, line)  # the lock itself failed: still say why
+            _try_status(config, repository, project, line)  # the lock itself failed: still say why
     return line
 
 
-def _try_status(config: Path, repository: str | None, line: str) -> bool:
+def _try_status(config: Path, repository: str | None, checkout: Path, line: str) -> bool:
     try:
-        _status(config, repository, line)
+        _status(config, repository, checkout, line)
         return True
     except (guardstate.GuardStateError, OSError):
         return False  # the status is the operator's note; the pass, the fact guards read, is already settled
