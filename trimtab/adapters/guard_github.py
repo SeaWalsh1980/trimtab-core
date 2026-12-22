@@ -1748,11 +1748,9 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     # remote ref, so each is refused while the gate fails — guard-paths refuses the whole shell anyway,
     # and this is the half that holds if only this hook is registered (ADR 0063 §3).
     if support.in_run(where) and not guardgate.holds(where):
-        return BLOCK, ("guard-github: blocked: E21: the enforcement gate has not passed for this "
-                       "session's lock, base and default-branch head, so a plan run reaches GitHub with "
-                       "nothing (ADR 0063 §3, AGW-4). A recorder may have been started; the installed "
-                       "bin/trimtab with `check-enforcement` says which row is not shown. Only the "
-                       "operator lifts this, by exporting HOOK_ALLOW_GITHUB=1 before launching claude.")
+        return BLOCK, ("guard-github: blocked: E21: no enforcement pass holds for this checkout's settings, "
+                       "install, default-branch head and session, so a plan run reaches GitHub with nothing "
+                       f"(ADR 0063 §3, AGW-4). {guardgate.next_steps('HOOK_ALLOW_GITHUB')}")
     calls: list = []
     readies: list = []
     try:

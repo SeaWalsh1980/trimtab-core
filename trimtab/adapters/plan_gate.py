@@ -22,7 +22,7 @@ import signal
 import sys
 from pathlib import Path
 
-from trimtab import planacts, planguard, planledger, planrows, roots
+from trimtab import planacts, planguard, planledger, planrows
 from trimtab.enforcement import guardgate
 
 ALLOW, BLOCK = 0, 2
@@ -37,26 +37,15 @@ WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 GATED_TOOLS = (*WRITE_TOOLS, "Bash", "Skill")
 # The one command a run may make while the gate fails: `trimtab check-enforcement`, as the whole
 # command. Its own options are allowed; anything else in the command text is not. The first word must
-# name the installed `bin/trimtab` by a path that resolves to it — a bare name would take whatever the
-# session's PATH finds, and a basename match would run any file a run called `trimtab`.
+# name the installed `bin/trimtab` by a plain, unquoted path that resolves to it — a bare name would take
+# whatever the session's PATH finds, and a basename match would run any file a run called `trimtab`.
 REPORT_SUB = "check-enforcement"
 REPORT_VALUED = {"--repository", "--repo", "--instance"}  # the subcommand's options that take a value
 REPORT_OPTIONS = REPORT_VALUED | {"--server"}
 PLAIN_PATH = re.compile(r"[A-Za-z0-9_.+@/-]*/[A-Za-z0-9_.+@/-]+")  # at least one slash, nothing bash expands
-MESSAGE = ("E21: the enforcement gate has not passed for this session's lock, base and default-branch "
-           "head, so a plan run writes nothing (ADR 0063 §3, AGW-4). The only command left is the "
-           "installed bin/trimtab named by its path, with `check-enforcement`, which says which row is "
-           "not shown. Do not look for another route — only the operator lifts this, by exporting "
-           "HOOK_ALLOW_PATHS=1 before launching claude.")
-
-
-def installed_report(where: Path) -> Path | None:
-    """The `bin/trimtab` of the pinned base this checkout's guards run from, resolved, or None."""
-    try:
-        found = (roots.code_root() / "bin" / "trimtab").resolve()
-    except (roots.InstanceError, OSError):
-        return None
-    return found if found.is_file() else None
+MESSAGE = ("E21: no enforcement pass holds for this checkout's settings, install, default-branch head and "
+           "session, so a plan run writes nothing (ADR 0063 §3, AGW-4). ")
+OVERRIDE = "HOOK_ALLOW_PATHS"
 
 
 def reports_only(command: str, where: Path | None = None) -> bool:
@@ -71,7 +60,7 @@ def reports_only(command: str, where: Path | None = None) -> bool:
     # is looked up on PATH, and `~`, a glob, a brace, a quote or an assignment is not read literally.
     if not PLAIN_PATH.fullmatch(words[0]) or re.split(r"[ \t]", command, maxsplit=1)[0] != words[0]:
         return False
-    installed = installed_report(where or Path.cwd())
+    installed = guardgate.installed_report()
     if installed is None:
         return False  # nothing to compare the command against: no command is the report (fail closed)
     try:
@@ -121,7 +110,7 @@ def decide(payload: dict, holds=None, resume=planacts.resume_ok) -> tuple[int, s
         if reports_only(command, where):
             return REPORT, ""
     if not holds(where):
-        return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}"
+        return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}{guardgate.next_steps(OVERRIDE)}"
     if tool == "Skill":
         return ALLOW, ""  # it writes no file, so E13's resume check has nothing to judge for it
     return _resume(_checkout_of(payload, where), resume)

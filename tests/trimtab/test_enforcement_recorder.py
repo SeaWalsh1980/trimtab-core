@@ -24,6 +24,7 @@ from trimtab import guardstate
 from trimtab.adapters import enforcement_record
 from trimtab.enforcement import gate, guardgate, tools
 
+REMOTE_HEAD = gate.remote_head  # the real one, for a case that fakes only the git under it
 
 class RecorderWorld(World):
     """World, plus an origin the faked clean fetch reads, and the recorder run against both."""
@@ -239,6 +240,17 @@ class Records(RecorderWorld):
 
         self.assertIn("no epoch", self.record(self.gh(), epoch=None))
 
+    def test_a_session_started_in_a_subdirectory_records_the_checkouts_pass(self):
+        (self.proj / ".claude" / "settings.local.json").write_text('{"permissions": {}}')  # what the digests differ by
+        inside = self.proj / "src"
+        inside.mkdir()
+        epoch = self.new_epoch()
+
+        with self.installed(self.gh()):
+            enforcement_record.record(inside, epoch)
+
+        self.assertTrue(gate.cached_pass(self.config, PROJECT, self.key()), self.status())
+
     def test_has_no_pass_when_it_starts_reading(self):
         plant_pass(self.config, PROJECT, PINNED)
         seen = []
@@ -313,7 +325,8 @@ class GuardStarted(RecorderWorld):
     @contextmanager
     def guard(self, failing=None):
         """The guard's world. The child's arguments are handed to the recorder's own `main`, in this process,
-        so what is tested is the command line the guard really builds; GitHub alone is faked."""
+        so what is tested is the command line the guard really builds, not its spawn: the interpreter, runner
+        and lock are test_plan_gate.TheRecorderProcess's. GitHub, the roots and the head read are faked."""
         real = subprocess.Popen
 
         def child(argv, *args, **kw):
@@ -343,7 +356,56 @@ class GuardStarted(RecorderWorld):
         with self.guard():
             guardgate.holds(self.worktree)
 
-            self.assertFalse(guardgate.holds(self.worktree, start=False))
+            self.assertFalse(guardgate.holds(self.worktree))
+
+        self.assertIn("no epoch", self.said.getvalue())  # the recorder ran, and said why it wrote nothing
+
+    def subdirectory(self):
+        found = self.proj / "src" / "deep"
+        found.mkdir(parents=True)
+        return found
+
+    def test_the_checkouts_pass_holds_from_a_directory_inside_it(self):
+        self.record(self.gh())
+
+        with self.guard():
+            self.assertTrue(guardgate.holds(self.subdirectory(), start=False), self.said.getvalue())
+
+    def test_a_recorder_started_from_a_subdirectory_judges_the_checkouts_own_settings(self):
+        (self.proj / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+        self.new_epoch()
+        inside = self.subdirectory()
+
+        with self.guard():
+            guardgate.holds(inside)
+            held = guardgate.holds(inside)
+
+        self.assertFalse(held)
+        self.assertIn("disableAllHooks", self.said.getvalue())
+
+    def test_a_head_that_cannot_be_read_refuses_and_keeps_the_pass(self):
+        self.record(self.gh())
+
+        def unanswered(*args, **kw):
+            raise tools.ToolError("git ls-remote failed (TimeoutExpired)")
+
+        self.git.ls_remote = unanswered
+        with self.guard():
+            with mock.patch.object(gate, "remote_head", REMOTE_HEAD):
+                during = guardgate.holds(self.proj)
+            after = guardgate.holds(self.proj, start=False)
+
+        self.assertEqual((during, after), (False, True))
+        self.assertIn("TimeoutExpired", self.said.getvalue())
+        self.assertNotIn("a recorder was started", self.said.getvalue())
+
+    def test_a_pass_for_other_settings_is_said_to_be_that(self):
+        self.record(self.gh())
+
+        with self.guard():
+            guardgate.holds(self.worktree)
+
+        self.assertIn("the cached pass is for other settings", self.said.getvalue())
 
     def test_a_row_not_shown_leaves_no_pass_and_the_next_refusal_names_it(self):
         self.record(self.gh())
@@ -376,10 +438,13 @@ class Clears(World):
     def test_clears_the_status_lines_with_the_passes(self):
         plant_pass(self.config, PROJECT, PINNED)
         enforcement_record._status(self.config, PROJECT, "passed")
+        directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=False)
+        guardstate.write(directory / guardgate.started_status(PROJECT), "a guard's recorder said this\n")
 
         self.clear()
 
-        self.assertEqual(list((self.config / guardstate.ROOT / gate.CACHE_PARTS[0]).glob("*.status")), [])
+        self.assertEqual(list(directory.glob("*.status")), [])
+        self.assertFalse((directory / guardgate.started_status(PROJECT)).exists())
 
     def test_refuses_to_leave_passes_in_a_directory_others_can_write(self):
         plant_pass(self.config, PROJECT, PINNED)
@@ -602,6 +667,22 @@ class Main(unittest.TestCase):
     def test_a_failed_record_exits_0(self):
         with mock.patch.object(enforcement_record, "record", side_effect=RuntimeError("boom")):
             self.assertEqual(enforcement_record.main(["record", "/nonexistent"]), 0)
+
+    def said(self, argv, **record):
+        """What `main` leaves on stderr, which is what a guard keeps for its next refusal."""
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        with mock.patch.object(enforcement_record, "record", **record), redirect_stderr(StringIO()) as said:
+            enforcement_record.main(argv)
+        return said.getvalue()
+
+    def test_a_record_says_its_outcome(self):
+        self.assertEqual(self.said(["record", "/x"], return_value="not passed: E2: why"), "not passed: E2: why\n")
+
+    def test_a_record_that_raises_says_what_was_raised(self):
+        self.assertIn("RuntimeError: boom", self.said(["record", "/x"], side_effect=RuntimeError("boom")))
+
+    def test_arguments_it_does_not_take_are_said(self):
+        self.assertIn("arguments it does not take", self.said(["/x"], side_effect=AssertionError("ran")))
 
     def test_a_clear_of_the_wrong_shape_exits_1(self):
         self.assertEqual(enforcement_record.main(["clear"]), 1)

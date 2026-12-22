@@ -1,11 +1,13 @@
-"""The only writer of E20's pass cache: run by hooks/session-mode.sh in a run session (ADR 0063 §2-§3).
+"""The only writer of E20's pass cache: started by hooks/session-mode.sh in a run session, and by a guard that
+finds no pass (ADR 0063 §2-§3).
 
     python3 -I -B -X pycache_prefix=<none> hooks/run_module.py <root> trimtab.adapters.enforcement_record clear <dir>
     python3 -I -B -X pycache_prefix=<none> hooks/run_module.py <root> trimtab.adapters.enforcement_record record <dir> [<epoch>]
 
 The hook starts a new epoch, runs `clear` synchronously (bounded at 4 s; it removes every pass and
 reads no git), then starts `record` in the background with that epoch, both with the operator's
-launch environment, never the session's shell. With no epoch, or a malformed one, `record` reads
+launch environment, never the session's shell. With no epoch argument, `record` takes the one current
+when it starts (a guard's start). With a malformed one, or when there is no current epoch, it reads
 nothing and writes no pass (it removes nothing either: a pass is only accepted under the current
 epoch, which such a recorder does not hold). Otherwise it holds one lock for its whole run, removes
 the project's cached pass before it reads anything, fetches the default branch into a fresh
@@ -16,11 +18,12 @@ writes its status line under the lock too. Every other way out leaves no pass: a
 SIGTERM from the hook's timeout (raised as an exit, so the cleanup runs), or a kill (the pass was
 already removed). A one-line status beside the cache names why.
 
-A guard that finds no pass starts `record` too, with no epoch (E21, `guardgate.start_recorder`).
+A guard starts `record` with no epoch (E21, `guardgate.start_recorder`). `<dir>` may be any directory of
+the checkout: `record` judges the checkout's top directory.
 
 `clear` exits 1 when it fails, so the hook removes every pass itself; `record` exits 0 whatever
-happens, since no pass is what guards refuse on. Both say the outcome on stderr: the session-mode
-hook drops it, and a guard keeps it for its next refusal (Amendment 5).
+happens, since no pass is what guards refuse on. `record` says its outcome on stderr, and `clear` only
+a failure: the session-mode hook drops it, and a guard keeps it for its next refusal (Amendment 5).
 
 Residuals (ADR 0063 Consequences): a session can run this module, or any code, itself, and write
 the cache through a path guard-paths cannot read from the command text; and the project's
@@ -123,7 +126,8 @@ def record(project: Path, epoch: str | None = None) -> str:
         expected = _epoch(config) or ""
     if not expected:
         # No epoch to write under: nothing it read could become a pass, so it reads nothing.
-        line = "not passed: there is no epoch to write a pass under"
+        line = ("not passed: there is no epoch to write a pass under; only a session start writes one, so retrying "
+                "will not help: start a new session")
         _try_status(config, None, line)
         return line
     written = False
@@ -132,10 +136,13 @@ def record(project: Path, epoch: str | None = None) -> str:
             scratch = None
             try:
                 git = tools.Git()
+                # Whoever started it named the session's directory, which may be inside the checkout.
+                project = gate.checkout_root(git, project)
                 repository = repository_of(project, git)
                 gate.clear_pass(config, repository)  # before any read: an interrupted run leaves no pass
                 # And no "passed": a kill runs none of the cleanup below, so this is what it leaves.
-                _try_status(config, repository, "not passed: a recorder is running, or was killed before it finished")
+                _try_status(config, repository, "not passed: this recorder started and has not finished (killed, if "
+                                                "none is running)")
                 scratch = tools.private_tempdir()
                 facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config,
                                     git=git, fetch_into=scratch / "head.git")

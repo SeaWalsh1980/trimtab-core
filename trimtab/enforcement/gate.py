@@ -15,8 +15,8 @@ a SHA that only an admin's merge sets, re-hashed as it is read; a GitHub job rec
   files and where each hook link points.
 
 Every read that fails, or returns the wrong shape, raises GateError: nothing is vouched for. Only
-the session-mode hook's recorder writes the pass cache (`trimtab.adapters.enforcement_record`); a
-command run in a session only reports.
+the recorder (`trimtab.adapters.enforcement_record`), started by the session-mode hook or by a guard,
+writes the pass cache; a command run in a session only reports.
 """
 
 from __future__ import annotations
@@ -26,9 +26,11 @@ import json
 import os
 import re
 import stat
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 
 from trimtab import actions, guardstate, instance
@@ -57,8 +59,20 @@ MAX_SETTINGS_BYTES = 1 << 20
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
+class HeldPass(NamedTuple):
+    """Whether a pass holds, and if not, why. `transient` says only the server's head could not be read: the
+    cached pass may still be right, so it is refused on now but not to be thrown away."""
+    holds: bool
+    problem: str = ""
+    transient: bool = False
+
+
 class GateError(Exception):
     """A fact cannot be read, so no row is vouched for."""
+
+
+class HeadUnreadable(GateError):
+    """The server did not say where the default branch is: the network or its credentials, not this install."""
 
 
 @dataclass(frozen=True)
@@ -726,7 +740,7 @@ def _body(repository: str, key: tuple[str, str, str, str], epoch: str) -> dict:
 
 
 def record_pass(config: Path, repository: str, key: tuple[str, str, str, str], epoch: str) -> None:
-    """Cache a pass under `epoch`. Called only by the session-mode hook's recorder, and only on a pass."""
+    """Cache a pass under `epoch`. Called only by the recorder, and only on a pass."""
     if not EPOCH_SHAPE.fullmatch(epoch):
         raise GateError("a pass is written only under an epoch")
     directory = guardstate.directory(config, *CACHE_PARTS, create=True)
@@ -752,6 +766,29 @@ def clear_pass(config: Path, repository: str | None = None) -> None:
 
 
 LS_REMOTE_SECONDS = 3  # the default-branch head's bound on every guarded call (ADR 0063 §3)
+ROOT_SECONDS = 2  # the checkout root's, a local read, on the same call
+
+
+def checkout_root(git: tools.Git, where: Path) -> Path:
+    """The top directory of the checkout `where` is in. The project's settings are read there, so a pass is
+    judged and sealed on the same files whichever directory of the checkout a call names.
+
+    git and the nearest `.git` at or above `where` must name one directory: `core.worktree` can point git at
+    a directory with none of the project's settings, and an empty `.git` can make a subdirectory look like a
+    root (Amendment 5)."""
+    argv = git.argv(where, "rev-parse", "--show-toplevel")
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=ROOT_SECONDS, env=git.env)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GateError(f"the checkout's top directory could not be read ({type(err).__name__})") from err
+    named = os.fsdecode(done.stdout).removesuffix("\n")
+    if done.returncode != 0 or not named:
+        raise GateError("the directory is in no git checkout")
+    here = Path(os.path.realpath(where))
+    nearest = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+    if nearest is None or Path(os.path.realpath(named)) != nearest:
+        raise GateError("git and the directory disagree on the checkout's top directory")
+    return nearest
 
 
 def _auth():
@@ -775,7 +812,7 @@ def remote_head(git: tools.Git, repository: str, auth=None) -> str:
         return git.ls_remote(scratch, f"https://github.com/{repository}.git", "HEAD", LS_REMOTE_SECONDS,
                              auth)
     except tools.ToolError as err:
-        raise GateError(f"the default-branch head could not be read ({err})") from err
+        raise HeadUnreadable(f"the default-branch head could not be read ({err})") from err
     finally:
         tools.remove_tree(scratch)
 
@@ -820,21 +857,32 @@ def cached_body(config: Path, repository: str) -> dict | None:
     return body if isinstance(body, dict) else None
 
 
-def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
-               git: tools.Git | None = None) -> bool:
-    """Whether the cache holds a pass for the current key. Anything unreadable is no pass (E21 refuses).
+def held_pass(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
+              git: tools.Git | None = None) -> HeldPass:
+    """Whether the cache holds a pass for the current key, and why not. Anything unreadable is no pass (E21
+    refuses).
 
     The lock and base come from the pass, and the key is then rebuilt and compared whole, so a pass is
     accepted only for the default-branch head `ls-remote` reports now and for this install's digest."""
     body = cached_body(config, repository)
     if body is None or not all(isinstance(body.get(k), str) for k in ("trimtab_sha", "base_sha")):
-        return False
+        return HeldPass(False, "no pass is cached")
     try:
         key = pinned_key(repository, project, instance_root, code, config, git,
                          pinned=(body["trimtab_sha"], body["base_sha"]))
-        return cached_pass(config, repository, key)
-    except (GateError, tools.ToolError, OSError, ValueError):
-        return False
+        if cached_pass(config, repository, key):
+            return HeldPass(True)
+        return HeldPass(False, "the cached pass is for other settings, another install, default-branch head or session")
+    except HeadUnreadable as err:
+        return HeldPass(False, str(err), transient=True)
+    except (GateError, tools.ToolError, OSError, ValueError) as err:
+        return HeldPass(False, f"the cached pass could not be checked ({type(err).__name__}: {err})")
+
+
+def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
+               git: tools.Git | None = None) -> bool:
+    """Whether the cache holds a pass for the current key (`held_pass`, without the reason)."""
+    return held_pass(repository, project, instance_root, code, config, git).holds
 
 
 def cached_pass(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:

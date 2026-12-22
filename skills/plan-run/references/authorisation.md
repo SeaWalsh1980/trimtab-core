@@ -39,8 +39,10 @@ plan-run/SKILL.md's.
    branch means one was edited after approval. (Commits inside the plan PR before its merge are
    fine; only changes after the merge count.)
 4. **The enforcement is live, shown by the enforcement command.** Run, as a command of its own with
-   no pipe, `trimtab check-enforcement --repository <owner>/<name>` (the E20 command, trimtab-core
-   ADR 0063 §2). It reads each enforcement row E1–E23 from the doctrine record (the instance's
+   no pipe, `/absolute/path/to/bin/trimtab check-enforcement --repository <owner>/<name>` (the E20
+   command, trimtab-core ADR 0063 §2), with the installed base's own path typed plainly: while the
+   gate fails, a guard refuses a bare name, a `~`, a variable or quotes, and its refusal gives the
+   path to use. A guard's refusal is not the command's own exit code. It reads each enforcement row E1–E23 from the doctrine record (the instance's
    decision record that trimtab-core ADR 0063 designs against) as merged and shows it from facts no
    agent can write: a row this base owns from the pinned base's enforcement manifest, its hook live
    and its test passed; a row the consuming project owns from the job records of the job its

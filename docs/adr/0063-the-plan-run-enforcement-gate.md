@@ -1424,12 +1424,23 @@ ignores, so its install digest differs from the one the session's pass was writt
 
 - `start_recorder` passes `record`. No epoch is passed: the recorder takes the one current when it starts, as
   its code already said.
-- **A dead recorder leaves a reason.** The guard writes `guard-started.status` ("died before it could say why") beside
-  the cache and points the child's stderr at it. The recorder says its outcome there, and the next refusal that starts
-  a recorder prints the last line, with the project's status line, control characters removed and cut at 1000
-  characters. The recorder also replaces the status line before its first read, so a killed one no longer leaves
-  `passed`. These files are read for the message only, never for the decision. The `.status` suffix means both of the
-  session start's clears already remove them.
+- **A dead recorder leaves a reason.** The guard writes a file for the project, named as the cache's is with
+  `.started.status` ("died before it could say why"), beside the cache and points the child's stderr at it. The
+  recorder says its outcome there, and the next refusal that starts a recorder, or fails to, prints the last line,
+  with the project's status line, control characters removed and cut at 1000 characters. The recorder also replaces
+  the status line before its first read, so a killed one no longer leaves `passed`. These files are read for the
+  message only, never for the decision, and one that cannot be written costs the reason, not the recorder. The
+  `.status` suffix means both of the session start's clears already remove them.
+- **The checkout is judged, not the directory.** Now that a guard's recorder writes passes, the call's directory
+  matters: from a subdirectory the project's settings read as absent, so a pass could be sealed without them
+  (`disableAllHooks` included) and evicted the checkout's own. The guard and the recorder, whoever started it, both
+  resolve the checkout's top directory first. git and the nearest `.git` must agree on it, or nothing is allowed.
+- **An unread head keeps the pass.** When only the `ls-remote` of the default-branch head fails, the call is refused
+  and no recorder is started: a recorder removes the pass before it asks the same server.
+- **The refusal says what to do.** It tells apart a recorder started, one running, and one that cannot be started, and
+  says whether waiting can help. Both guards then name the report command by the installed path, with `--repository`,
+  before the operator's override.
+- **`TRIMTAB_ENFORCEMENT_RECORDER=0` stops a guard's start too**, as it does the session-mode hook's.
 - **The report command is named by exit code.** `plan_gate` exits 3 for exactly the command `reports_only` accepts.
   guard-paths then leaves out the first word, which the adapter resolved to the installed file, and scans the rest as
   before. `reports_only` also refuses a carriage return, which splits words for `shlex` and not for bash, and a first
@@ -1442,6 +1453,11 @@ ignores, so its install digest differs from the one the session's pass was writt
 - *Match the command again in bash.* Amendment 3 rejected a second copy of the rule, which could drift.
 - *Take `bin/trimtab` out of the control-plane roots.* Every command naming it would pass, writes included.
 - *Make the recorder treat a bare project as `record`.* It hides the next wrong call as this one was hidden.
+- *Take git's top directory alone.* The project's own `core.worktree` can point it at a directory without the settings.
+- *Take the nearest `.git` alone.* git passes over an empty one, so a subdirectory holding one would look like a root
+  while `origin` came from the repository above.
+- *Start no recorder on any failed check of the pass.* A pass for a base no longer installed fails that check for good,
+  so only a new session would recover. Only the server's unread head is waited out.
 - *Key the cache by checkout as well as repository.* See the first residual: a change to the cache's contract, which the
   fault did not need.
 
@@ -1455,7 +1471,12 @@ ignores, so its install digest differs from the one the session's pass was writt
 - **A guard-started recorder has no overall time limit**, where the session-mode hook's has 300 s. Its git and gh calls
   each have their own.
 - **With `HOOK_ALLOW_HARNESS=1` the adapter does not run**, so the strict scan still refuses the report command there.
+- **No test has a spawned recorder write a pass.** The test that writes one hands the guard's own arguments to the
+  recorder in the test process, with GitHub faked; the test that spawns the real child stops at the origin check,
+  before any network read. A spawned pass needs GitHub, so only a live run shows the two together.
 
-**Tests.** `test_enforcement_recorder.GuardStarted` (a pass that holds for a worktree without the local settings),
-`test_plan_gate.TheRecorderProcess` (the real child, a raise, a kill, a planted link) and
+**Tests.** `test_enforcement_recorder.GuardStarted` (a pass that holds for a worktree without the local settings and
+from a subdirectory, an unread head), `test_enforcement_gate.FindsTheCheckoutsRoot`,
+`test_plan_gate.TheRecorderProcess` (the real child, a raise, a kill, a planted link, the reasons relayed),
+`test_plan_gate.TheRefusalsNextStep` (the command given is one the gate allows) and
 `test_plan_gate.TheReportOnAnInstalledBase` (the whole hook, with chaining and arguments still refused).

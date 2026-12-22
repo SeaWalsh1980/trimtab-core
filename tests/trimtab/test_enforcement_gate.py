@@ -547,6 +547,42 @@ class JudgesLiveness(World):
         self.assertEqual(by_number(self.found()), HOOKED_ROWS)
 
 
+class FindsTheCheckoutsRoot(World):
+    """The settings judged and sealed are the checkout's, whichever directory of it a call names."""
+
+    def test_names_the_root_from_the_root_and_from_inside(self):
+        inside = self.proj / "a" / "b"
+        inside.mkdir(parents=True)
+
+        self.assertEqual({gate.checkout_root(self.git, self.proj), gate.checkout_root(self.git, inside)},
+                         {self.proj.resolve()})
+
+    def test_names_a_linked_worktree_not_its_main_checkout(self):
+        worktree = self.tmp / "worktree"
+        git(self.proj, "worktree", "add", "-q", "-b", "other", str(worktree))
+
+        self.assertEqual(gate.checkout_root(self.git, worktree), worktree.resolve())
+
+    def test_refuses_a_directory_in_no_repository(self):
+        with self.assertRaises(GateError):
+            gate.checkout_root(self.git, self.tmp)
+
+    def test_refuses_a_worktree_the_repositorys_config_points_elsewhere(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        git(self.proj, "config", "core.worktree", str(elsewhere))
+
+        with self.assertRaises(GateError):
+            gate.checkout_root(self.git, self.proj)
+
+    def test_refuses_a_subdirectory_that_only_looks_like_a_repository(self):
+        inside = self.proj / "a"
+        (inside / ".git").mkdir(parents=True)  # git passes over it and answers for the repository above
+
+        with self.assertRaises(GateError):
+            gate.checkout_root(self.git, inside)
+
+
 class DigestsTheInstall(World):
     def test_a_registration_change_changes_the_digest(self):
         before = self.gather().pinned[3]

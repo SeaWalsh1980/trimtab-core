@@ -86,6 +86,18 @@ class ReportsOnly(unittest.TestCase):
                     with self.subTest(spelt):
                         self.assertFalse(plan_gate.reports_only(f"{spelt} check-enforcement", Path(tmp)))
 
+    def test_the_installed_path_quoted_or_indented_is_not(self):
+        # guard-paths drops the first word as typed, so the word judged must be exactly that text.
+        for command in (f"'{self.installed}' check-enforcement", f'"{self.installed}" check-enforcement',
+                        f" {self.installed} check-enforcement"):
+            with self.subTest(command):
+                self.assertFalse(plan_gate.reports_only(command, self.code))
+
+    def test_a_carriage_return_after_the_subcommand_is_not(self):
+        for tail in ("\r", "\r--server"):
+            with self.subTest(tail):
+                self.assertFalse(plan_gate.reports_only(f"{self.installed} check-enforcement{tail}", self.code))
+
     def test_anything_more_than_the_report_is_not(self):
         destructive = f"{self.installed} check-enforcement && " + "rm -" + "rf /"
         for command in (destructive, f"{self.installed} check-enforcement; echo hi",
@@ -398,6 +410,47 @@ class GuardGithubHalf(unittest.TestCase):
         self.assertEqual(self.decide("gh pr view 7", holds=True)[0], guard_github.ALLOW)
 
 
+class TheRefusalsNextStep(unittest.TestCase):
+    """A blocked run acts on the refusal's text alone, so what it says to do must be possible and right."""
+
+    def messages(self):
+        load = payload()
+        _, paths = GuardPathsHalf.decide(self, load)
+        _, github = GuardGithubHalf.decide(self, "gh pr view 7")
+        return {"guard-paths": paths, "guard-github": github}
+
+    def test_each_says_to_wait_and_retry_before_the_operator_is_needed(self):
+        for guard, message in self.messages().items():
+            with self.subTest(guard):
+                self.assertIn("retry", message)
+                self.assertLess(message.index("retry"), message.index("operator"))
+
+    def test_the_command_each_gives_is_the_one_the_gate_allows(self):
+        for guard, message in self.messages().items():
+            with self.subTest(guard):
+                command = message.split("`")[1]
+
+                self.assertTrue(plan_gate.reports_only(command, Path("/")), command)
+                self.assertIn("--repository ", command)
+
+    def test_each_ties_waiting_and_stopping_to_what_the_line_above_says(self):
+        # That line is `holds`'s own, which ends in one of these two for every cause, an unread head included.
+        for guard, message in self.messages().items():
+            with self.subTest(guard):
+                self.assertIn(f"If the line above says to {guardgate.RETRY}", message)
+                self.assertIn(f"If the line above says {guardgate.NO_RETRY}", message)
+
+    def test_each_names_its_own_override(self):
+        found = self.messages()
+
+        self.assertIn("HOOK_ALLOW_PATHS=1", found["guard-paths"])
+        self.assertIn("HOOK_ALLOW_GITHUB=1", found["guard-github"])
+
+
+REPOSITORY = "owner/proj"
+STARTED, RUNNING, FAILED = guardgate.Outcome.STARTED, guardgate.Outcome.RUNNING, guardgate.Outcome.FAILED
+
+
 class TheRecorderStart(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -414,9 +467,9 @@ class TheRecorderStart(unittest.TestCase):
                 started.append(argv)
 
         with mock.patch.object(guardgate.subprocess, "Popen", Fake):
-            first = guardgate.start_recorder(self.tmp)
+            first = guardgate.start_recorder(self.tmp, REPOSITORY)
 
-        self.assertTrue(first)
+        self.assertEqual(first.outcome, STARTED)
         self.assertEqual(len(started), 1)
         self.assertIn(guardgate.MODULE, started[0])
 
@@ -432,10 +485,10 @@ class TheRecorderStart(unittest.TestCase):
                 children.append([os.dup(fd) for fd in kw["pass_fds"]])
 
         with mock.patch.object(guardgate.subprocess, "Popen", Child):
-            first = guardgate.start_recorder(self.tmp)
-            second = guardgate.start_recorder(self.tmp)
+            first = guardgate.start_recorder(self.tmp, REPOSITORY)
+            second = guardgate.start_recorder(self.tmp, REPOSITORY)
 
-        self.assertEqual((first, second, len(children)), (True, False, 1))
+        self.assertEqual((first.outcome, second.outcome, len(children)), (STARTED, RUNNING, 1))
         directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=False)
         probe = os.open(directory / guardgate.START_LOCK, os.O_RDWR)
         self.addCleanup(os.close, probe)
@@ -452,9 +505,13 @@ class TheRecorderStart(unittest.TestCase):
             raise OSError("no such interpreter")
 
         with mock.patch.object(guardgate.subprocess, "Popen", broken):
-            self.assertFalse(guardgate.start_recorder(self.tmp))
+            found = guardgate.start_recorder(self.tmp, REPOSITORY)
 
+        self.assertEqual(found.outcome, FAILED)
+        self.assertIn("no such interpreter", found.detail)
         directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=False)
+        left = guardgate.last_reasons(self.tmp, REPOSITORY)  # what the next refusal relays: no recorder died
+        self.assertEqual(left, ["the recorder could not be started (OSError)"])
         probe = os.open(directory / guardgate.START_LOCK, os.O_RDWR)
         self.addCleanup(os.close, probe)
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -469,12 +526,40 @@ class TheRecorderStart(unittest.TestCase):
         started = []
 
         with mock.patch.object(guardgate.subprocess, "Popen", lambda *a, **kw: started.append(a)):
-            self.assertFalse(guardgate.start_recorder(self.tmp))
+            self.assertEqual(guardgate.start_recorder(self.tmp, REPOSITORY).outcome, RUNNING)
 
         self.assertEqual(started, [])
 
+    def test_a_cache_that_is_not_private_is_a_failed_start_not_a_running_recorder(self):
+        directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=True)
+        os.chmod(directory, 0o777)
+
+        self.assertEqual(guardgate.start_recorder(self.tmp, REPOSITORY).outcome, FAILED)
+
+    def test_a_recorder_lock_that_cannot_be_probed_is_a_failed_start(self):
+        directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=True)
+        (directory / guardgate.RECORDER_LOCK).symlink_to(self.tmp / "elsewhere")
+
+        self.assertEqual(guardgate.start_recorder(self.tmp, REPOSITORY).outcome, FAILED)
+
+    def test_the_operators_switch_stops_a_guards_start_too(self):
+        started = []
+        with mock.patch.object(guardgate.subprocess, "Popen", lambda *a, **kw: started.append(a)):
+            found = guardgate.start_recorder(self.tmp, REPOSITORY, {"TRIMTAB_ENFORCEMENT_RECORDER": "0"})
+
+        self.assertEqual((found.outcome, started), (FAILED, []))
+        self.assertIn("TRIMTAB_ENFORCEMENT_RECORDER", found.detail)
+
     def test_a_project_with_no_origin_is_no_pass(self):
         self.assertFalse(guardgate.holds(self.tmp, start=False))
+
+    def test_a_directory_with_no_github_project_says_retrying_will_not_help(self):
+        subprocess.run(["git", "init", "-q", str(self.tmp / "no-origin")], check=True)
+        for project in (self.tmp, self.tmp / "no-origin"):
+            with self.subTest(project.name), redirect_stderr(StringIO()) as said:
+                guardgate.holds(project)
+
+                self.assertIn("retrying will not help", said.getvalue())
 
 
 class TheRecorderProcess(unittest.TestCase):
@@ -531,7 +616,7 @@ class TheRecorderProcess(unittest.TestCase):
     def test_the_child_runs_the_recorder(self):
         self.origin("https://example.invalid/owner/proj.git")  # it stops here, before any network read
 
-        self.assertTrue(guardgate.start_recorder(self.project))
+        self.assertEqual(guardgate.start_recorder(self.project, REPOSITORY).outcome, STARTED)
         self.finished()
 
         status = guardstate.read(self.cache / "unknown-repository.status")
@@ -567,12 +652,77 @@ class TheRecorderProcess(unittest.TestCase):
     def test_a_planted_link_at_the_reason_file_is_not_followed(self):
         target = self.tmp / "target"
         target.write_text("untouched")
-        (self.cache / guardgate.STARTED_STATUS).symlink_to(target)
+        reason = self.cache / guardgate.started_status(REPOSITORY)
+        reason.symlink_to(target)
         with self.base("raise RuntimeError('boom')\n"):
-            guardgate.start_recorder(self.project)
+            started = guardgate.start_recorder(self.project, REPOSITORY)
             self.finished()
 
-        self.assertEqual(target.read_text(), "untouched")
+        self.assertEqual((started.outcome, target.read_text(), reason.is_symlink()), (STARTED, "untouched", False))
+
+    def test_a_reason_file_that_cannot_be_written_does_not_stop_the_recorder(self):
+        (self.cache / guardgate.started_status(REPOSITORY)).mkdir()
+        ran = self.tmp / "ran"
+        with self.base(f"open({str(ran)!r}, 'w').close()\n"):
+            started = guardgate.start_recorder(self.project, REPOSITORY)
+            self.finished()
+
+        self.assertEqual((started.outcome, ran.exists()), (STARTED, True))
+        self.assertIn("reason", started.detail)  # and the refusal can say that none will be kept
+
+    def test_another_projects_reason_is_not_given_as_this_ones(self):
+        guardstate.write(self.cache / guardgate.started_status("owner/other"), "not passed: E9: theirs\n")
+
+        self.assertNotIn("theirs", self.stopped_refusal())
+
+    def stopped_refusal(self):
+        """A refusal that starts a recorder which does nothing, so it says only what was left before it."""
+        with self.base(""):
+            said = self.refusal()
+            self.finished()
+        return said
+
+    def test_the_projects_status_line_is_said(self):
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
+
+        self.assertIn("E9: ours", self.stopped_refusal())
+
+    def test_a_reason_left_in_both_files_is_said_once(self):
+        for name in (guardgate.started_status(REPOSITORY), gate.cache_name(REPOSITORY) + ".status"):
+            guardstate.write(self.cache / name, "not passed: E9: ours\n")
+
+        self.assertEqual(self.stopped_refusal().count("E9: ours"), 1)
+
+    def test_a_status_that_cannot_be_read_is_itself_said(self):
+        (self.cache / (gate.cache_name(REPOSITORY) + ".status")).symlink_to(self.tmp / "elsewhere")
+
+        self.assertIn("could not be read", self.stopped_refusal())
+
+    def test_a_status_of_passed_is_not_relayed_as_the_reason_for_a_refusal(self):
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "passed\n")
+
+        said = self.stopped_refusal()
+
+        self.assertIn("no pass is cached", said)
+        self.assertNotIn("the last recorder said", said)
+
+    def test_a_start_that_fails_says_why_and_what_the_last_recorder_said(self):
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
+        with mock.patch.object(guardgate.tools, "trusted", side_effect=self.no_python):
+            said = self.refusal()
+
+        self.assertIn("no trusted python3", said)
+        self.assertIn("E9: ours", said)
+
+    @staticmethod
+    def no_python(name, *args):
+        if name == "python3":
+            raise tools.ToolError("no trusted python3")
+        return f"/usr/bin/{name}"
+
+    def test_an_instance_that_cannot_be_read_is_said(self):
+        with mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": "/nonexistent"}):
+            self.assertIn("instance", self.refusal())
 
 
 class TheAdaptersEntryPoints(unittest.TestCase):

@@ -17,6 +17,10 @@ autonomous plan run only). Supersedes the read classifier proposed as ADR
 0092 in PR #221, which is closed unmerged. ADR 0094's deny lists, ADR 0041's
 and ADR 0063's plan-run layers, and ADR 0011's guard-security are unchanged.
 
+Amended by [ADR 0063](0063-the-plan-run-enforcement-gate.md) Amendment 5: in a
+run, the installed `bin/trimtab` that begins E21's report command is left out
+of the Bash path scans of decision 5; its arguments are still scanned.
+
 Changes base expectations of the guard matrix: 81 guard-paths cases that were
 refused now pass in an interactive session. 79 of them have a twin in an
 autonomous run that is still refused; the other 2 are the old routine probes,

@@ -19,7 +19,9 @@
 #     .claude/hooks/ are guard-security's (ADR 0011);
 #   - an autonomous plan run: everything it refused before ADR 0097, the
 #     repository harness, the Bash control-plane scan and glob expansion
-#     included, plus the E21 gate, write allowlist and plan scope.
+#     included, plus the E21 gate, write allowlist and plan scope. One
+#     exception: the first word of E21's report command, the installed
+#     bin/trimtab, is not path-scanned (ADR 0063 Amendment 5).
 # An interactive session's Bash reads and writes of the control plane are left
 # to the kernel where the lock is visibly in place (gp_locked; elsewhere the
 # strict scan stays), and its harness writes to the repository's rulesets.
@@ -1557,8 +1559,9 @@ dl_cd_bases() {
 # Don't basename a whole command line — that only ever inspects the last
 # token. Pull out every path-shaped argument and check each one.
 if [[ -n "$cmd" ]]; then
-  # An autonomous run keeps every Bash check it had (ADR 0097); an
-  # interactive session gets the deny lists and the guard-disabling scan.
+  # An autonomous run keeps every Bash check it had (ADR 0097), except on the
+  # first word of E21's report command (ADR 0063 Amendment 5); an interactive
+  # session gets the deny lists and the guard-disabling scan.
   # The mode is E21's when it ran; otherwise (HOOK_ALLOW_HARNESS=1) it is
   # classified here, and a missing classifier counts as a run.
   if [[ -z "$gp_mode" ]]; then
