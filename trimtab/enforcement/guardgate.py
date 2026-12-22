@@ -68,10 +68,10 @@ class Start(NamedTuple):
     retry: bool = True
 
 
-def started_status(repository: str) -> str:
-    """The file with the stderr of the last recorder a guard started for `repository`. Named as a status line
-    so that a session start clears it."""
-    return gate.cache_name(repository) + ".started.status"
+def started_status(repository: str, checkout: Path) -> str:
+    """The file with the stderr of the last recorder a guard started for `repository` in `checkout`. Named as a
+    status line so that a session start clears it."""
+    return gate.cache_name(repository, checkout) + ".started.status"
 
 
 def installed_report() -> Path | None:
@@ -165,7 +165,7 @@ def _holds(project: Path, environ: Mapping[str, str], start: bool) -> bool:
     if not held.recorder:
         _verdict(_retry_if(held.retry), held.problem)
     elif start:
-        reasons = last_reasons(config, repository)  # before the start, which replaces the last child's reason
+        reasons = last_reasons(config, repository, root)  # before the start, which replaces the last child's reason
         _say_start(held.problem, start_recorder(root, repository, environ), reasons)
     return False
 
@@ -173,7 +173,7 @@ def _holds(project: Path, environ: Mapping[str, str], start: bool) -> bool:
 def _say_start(problem: str, found: Start, reasons: list[str]) -> None:
     if found.outcome is Outcome.RUNNING:
         # The reasons on disk are the running one's own, not yet its last word.
-        _verdict(WAIT, f"a recorder is still running, perhaps another project's ({problem})")
+        _verdict(WAIT, f"a recorder is still running, perhaps another project's or checkout's ({problem})")
         return
     for reason in reasons:
         _say(f"the last recorder's outcome: {reason}")
@@ -184,12 +184,12 @@ def _say_start(problem: str, found: Start, reasons: list[str]) -> None:
         _verdict(_retry_if(found.retry), f"no recorder could be started: {found.detail} ({problem})")
 
 
-def last_reasons(config: Path, repository: str) -> list[str]:
-    """What this project's last recorders left: the one a guard started, then the status line. For the message
+def last_reasons(config: Path, repository: str, checkout: Path) -> list[str]:
+    """What this checkout's last recorders left: the one a guard started, then the status line. For the message
     only, never for the decision; a file that cannot be read is itself said. `passed` is left out: why that
     pass does not hold now is `held_pass`'s to say."""
     found: list[str] = []
-    for name in (started_status(repository), gate.cache_name(repository) + ".status"):
+    for name in (started_status(repository, checkout), gate.cache_name(repository, checkout) + ".status"):
         try:
             text = guardstate.read(guardstate.directory(config, *gate.CACHE_PARTS, create=False) / name)
         except (guardstate.GuardStateError, OSError) as err:
@@ -295,7 +295,7 @@ def start_recorder(root: Path, repository: str, environ: Mapping[str, str] = os.
         argv = [tools.trusted("timeout"), "-k", "5", str(RECORDER_SECONDS),
                 tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
                 str(runner), str(roots.code_root()), MODULE, "record", str(root)]
-        said, wrong = _reason_file(directory / started_status(repository))
+        said, wrong = _reason_file(directory / started_status(repository, root))
         with said, open(os.devnull, "wb") as quiet:
             try:
                 # The child inherits the lock and holds it for its life, so a refused call that arrives while it

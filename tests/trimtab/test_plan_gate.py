@@ -166,7 +166,7 @@ class RealGate:
                     patch.stop()
             directory = gate.guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
             gate.guardstate.write(directory / gate.EPOCH, "f" * 32)
-            gate.record_pass(self.config, self.REPOSITORY, armed_key, "f" * 32)
+            gate.record_pass(self.config, self.REPOSITORY, self.project, armed_key, "f" * 32)
 
     def patches(self):
         env = {"CLAUDE_CONFIG_DIR": str(self.config), "TRIMTAB_INSTANCE": str(self.instance),
@@ -581,7 +581,7 @@ class TheRecorderStart(unittest.TestCase):
         self.assertEqual(found.outcome, FAILED)
         self.assertIn("no such interpreter", found.detail)
         directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=False)
-        left = guardgate.last_reasons(self.tmp, REPOSITORY)  # what the next refusal relays: no recorder died
+        left = guardgate.last_reasons(self.tmp, REPOSITORY, self.tmp)  # what the next refusal relays: no recorder died
         self.assertEqual(left, ["the recorder could not be started (OSError)"])
         probe = os.open(directory / guardgate.START_LOCK, os.O_RDWR)
         self.addCleanup(os.close, probe)
@@ -810,7 +810,7 @@ class TheRecorderProcess(unittest.TestCase):
     def test_a_planted_link_at_the_reason_file_is_not_followed(self):
         target = self.tmp / "target"
         target.write_text("untouched")
-        reason = self.cache / guardgate.started_status(REPOSITORY)
+        reason = self.cache / guardgate.started_status(REPOSITORY, self.project)
         reason.symlink_to(target)
         with self.base("raise RuntimeError('boom')\n"):
             started = guardgate.start_recorder(self.project, REPOSITORY)
@@ -819,7 +819,7 @@ class TheRecorderProcess(unittest.TestCase):
         self.assertEqual((started.outcome, target.read_text(), reason.is_symlink()), (STARTED, "untouched", False))
 
     def test_a_reason_file_that_cannot_be_written_does_not_stop_the_recorder(self):
-        (self.cache / guardgate.started_status(REPOSITORY)).mkdir()
+        (self.cache / guardgate.started_status(REPOSITORY, self.project)).mkdir()
         ran = self.tmp / "ran"
         with self.base(f"open({str(ran)!r}, 'w').close()\n"):
             started = guardgate.start_recorder(self.project, REPOSITORY)
@@ -829,9 +829,19 @@ class TheRecorderProcess(unittest.TestCase):
         self.assertIn("reason", started.detail)  # and the refusal can say that none will be kept
 
     def test_another_projects_reason_is_not_given_as_this_ones(self):
-        guardstate.write(self.cache / guardgate.started_status("owner/other"), "not passed: E9: theirs\n")
+        guardstate.write(self.cache / guardgate.started_status("owner/other", self.project), "not passed: E9: theirs\n")
 
         self.assertNotIn("theirs", self.stopped_refusal())
+
+    def test_another_checkouts_reason_and_status_are_not_given_as_this_ones(self):
+        # Each checkout has its own recorder: a worktree's refusal must not relay the main checkout's (Amendment 6).
+        other = self.tmp / "worktree"
+        guardstate.write(self.cache / guardgate.started_status(REPOSITORY, other), "not passed: E9: its reason\n")
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY, other) + ".status"), "not passed: E9: its status\n")
+
+        said = self.stopped_refusal()
+
+        self.assertEqual(("its reason" in said, "its status" in said), (False, False))
 
     def stopped_refusal(self):
         """A refusal that starts a recorder which does nothing, so it says only what was left before it."""
@@ -841,23 +851,23 @@ class TheRecorderProcess(unittest.TestCase):
         return said
 
     def test_the_projects_status_line_is_said(self):
-        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY, self.project) + ".status"), "not passed: E9: ours\n")
 
         self.assertIn("E9: ours", self.stopped_refusal())
 
     def test_a_reason_left_in_both_files_is_said_once(self):
-        for name in (guardgate.started_status(REPOSITORY), gate.cache_name(REPOSITORY) + ".status"):
+        for name in (guardgate.started_status(REPOSITORY, self.project), gate.cache_name(REPOSITORY, self.project) + ".status"):
             guardstate.write(self.cache / name, "not passed: E9: ours\n")
 
         self.assertEqual(self.stopped_refusal().count("E9: ours"), 1)
 
     def test_a_status_that_cannot_be_read_is_itself_said(self):
-        (self.cache / (gate.cache_name(REPOSITORY) + ".status")).symlink_to(self.tmp / "elsewhere")
+        (self.cache / (gate.cache_name(REPOSITORY, self.project) + ".status")).symlink_to(self.tmp / "elsewhere")
 
         self.assertIn("could not be read", self.stopped_refusal())
 
     def test_a_status_of_passed_is_not_relayed_as_the_reason_for_a_refusal(self):
-        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "passed\n")
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY, self.project) + ".status"), "passed\n")
 
         said = self.stopped_refusal()
 
@@ -865,7 +875,7 @@ class TheRecorderProcess(unittest.TestCase):
         self.assertNotIn("last recorder", said)
 
     def test_a_start_that_fails_says_why_and_what_the_last_recorder_said(self):
-        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY, self.project) + ".status"), "not passed: E9: ours\n")
         with mock.patch.object(guardgate.tools, "trusted", side_effect=self.no_python):
             said = self.refusal()
 
@@ -886,12 +896,12 @@ class TheRecorderProcess(unittest.TestCase):
         self.assertIn(f"this checkout's project is {REPOSITORY}\n", said)
 
     def test_an_old_reason_is_not_relayed_after_its_file_could_not_be_replaced(self):
-        guardstate.write(self.cache / guardgate.started_status(REPOSITORY), "not passed: E9: stale\n")
+        guardstate.write(self.cache / guardgate.started_status(REPOSITORY, self.project), "not passed: E9: stale\n")
         with self.base(""), mock.patch.object(guardgate.guardstate, "write", side_effect=OSError("disk full")):
             guardgate.start_recorder(self.project, REPOSITORY)
             self.finished()
 
-        self.assertEqual(guardgate.last_reasons(self.config, REPOSITORY), [])
+        self.assertEqual(guardgate.last_reasons(self.config, REPOSITORY, self.project), [])
 
     # Each cause gives one verdict, in the last line: a blocked run acts on whether waiting can help.
 
@@ -904,15 +914,15 @@ class TheRecorderProcess(unittest.TestCase):
         return lines[-1]
 
     def cache_a_pass(self, base="1" * 40):
-        gate.record_pass(self.config, REPOSITORY, ("e" * 40, base, "d" * 40, "x" * 64), "f" * 32)
+        gate.record_pass(self.config, REPOSITORY, self.project, ("e" * 40, base, "d" * 40, "x" * 64), "f" * 32)
 
     def kept(self):
         """Whether the cached pass is still there and no recorder, which would remove it, was started."""
-        return (self.cache / gate.cache_name(REPOSITORY)).exists() and not (
-            self.cache / guardgate.started_status(REPOSITORY)).exists()
+        return (self.cache / gate.cache_name(REPOSITORY, self.project)).exists() and not (
+            self.cache / guardgate.started_status(REPOSITORY, self.project)).exists()
 
     def test_a_started_recorder_is_worth_one_retry_whatever_the_last_one_left(self):
-        guardstate.write(self.cache / (gate.cache_name(REPOSITORY) + ".status"), "not passed: E9: ours\n")
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY, self.project) + ".status"), "not passed: E9: ours\n")
 
         self.verdict(self.stopped_refusal(), guardgate.RETRY)
 
@@ -938,7 +948,7 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_a_pass_that_cannot_be_read_for_now_is_kept(self):
         self.cache_a_pass()
-        with self.unreadable(gate.cache_name(REPOSITORY), OSError(errno.EMFILE, "too many open files")):
+        with self.unreadable(gate.cache_name(REPOSITORY, self.project), OSError(errno.EMFILE, "too many open files")):
             self.assertIn("cannot be read", self.verdict(self.refusal(), guardgate.RETRY))
 
         self.assertTrue(self.kept())
@@ -948,7 +958,7 @@ class TheRecorderProcess(unittest.TestCase):
         real = guardstate.read
 
         def read(path):
-            if path.name == gate.cache_name(REPOSITORY):
+            if path.name == gate.cache_name(REPOSITORY, self.project):
                 raise OSError(errno.EIO, "input/output error")
             return real(path)
 
@@ -972,7 +982,7 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_a_pass_or_epoch_that_fails_its_second_read_is_not_a_mismatch(self):
         key = ("e" * 40, "1" * 40, "d" * 40, "x" * 64)
-        for name in (gate.cache_name(REPOSITORY), gate.EPOCH):
+        for name in (gate.cache_name(REPOSITORY, self.project), gate.EPOCH):
             self.cache_a_pass()
             with self.subTest(name), mock.patch.object(gate, "pinned_key", return_value=key), \
                     self.fails_on_read(name, 2):
@@ -1017,7 +1027,7 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_a_link_planted_while_the_head_is_read_is_replaced_by_a_recorder(self):
         def planted(*args, **kw):
-            path = self.cache / gate.cache_name(REPOSITORY)
+            path = self.cache / gate.cache_name(REPOSITORY, self.project)
             path.unlink()
             path.symlink_to(self.tmp / "elsewhere")
             return ("e" * 40, "1" * 40, "d" * 40, "x" * 64)
@@ -1057,7 +1067,7 @@ class TheRecorderProcess(unittest.TestCase):
                 self.assertIn("ended early", said)
 
     def test_a_planted_link_at_the_pass_is_replaced_by_a_recorder(self):
-        (self.cache / gate.cache_name(REPOSITORY)).symlink_to(self.tmp / "elsewhere")
+        (self.cache / gate.cache_name(REPOSITORY, self.project)).symlink_to(self.tmp / "elsewhere")
 
         self.assertIn("a recorder was started", self.verdict(self.stopped_refusal(), guardgate.RETRY))
 
@@ -1065,7 +1075,7 @@ class TheRecorderProcess(unittest.TestCase):
         for text in ("{}", "[]", '{"trimtab_sha": 1, "base_sha": 2}'):
             with self.subTest(text), mock.patch.object(guardgate, "start_recorder",
                                                        return_value=guardgate.Start(STARTED)):
-                guardstate.write(self.cache / gate.cache_name(REPOSITORY), text)
+                guardstate.write(self.cache / gate.cache_name(REPOSITORY, self.project), text)
 
                 self.assertIn("not a pass", self.verdict(self.refusal(), guardgate.RETRY))
 
@@ -1132,7 +1142,7 @@ class TheRecorderProcess(unittest.TestCase):
         (self.cache / gate.EPOCH).unlink()
 
         self.assertIn("epoch", self.verdict(self.refusal(), guardgate.STOP))
-        self.assertFalse((self.cache / guardgate.started_status(REPOSITORY)).exists())
+        self.assertFalse((self.cache / guardgate.started_status(REPOSITORY, self.project)).exists())
 
     def test_an_origin_that_is_not_github_is_not_worth_a_retry(self):
         self.origin("https://example.invalid/owner/proj.git")
@@ -1192,7 +1202,7 @@ class TheRecorderProcess(unittest.TestCase):
         self.assertIn("a recorder was started", said)
 
     def test_a_pass_that_cannot_be_read_is_said_to_be_that(self):
-        guardstate.write(self.cache / gate.cache_name(REPOSITORY), "{")
+        guardstate.write(self.cache / gate.cache_name(REPOSITORY, self.project), "{")
 
         self.assertIn("cannot be read", self.verdict(self.stopped_refusal(), guardgate.RETRY))
 
@@ -1430,7 +1440,7 @@ class TheKey(unittest.TestCase):
         """Write a pass as the recorder does, under a current epoch."""
         directory = gate.guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
         gate.guardstate.write(directory / gate.EPOCH, epoch)
-        gate.record_pass(self.config, "owner/proj", key or self.key(), epoch)
+        gate.record_pass(self.config, "owner/proj", self.code, key or self.key(), epoch)
 
     def test_the_key_names_the_lock_the_base_the_head_and_the_install_digest_in_that_order(self):
         got = self.key()

@@ -34,6 +34,8 @@ HOOKED_ROWS = [rid for rid, r in ROWS.items() if r.hooks]
 GITHUB_ROWS = [rid for rid in HOOKED_ROWS if "guard-github.sh" in ROWS[rid].hooks]
 PROJECT_ROWS = [rid for rid, r in ROWS.items() if r.side != record.BASE]
 PINNED = ("a" * 40, "b" * 40, "c" * 40, "d" * 64)
+CHECKOUT = Path("/work/project")  # the checkout a planted pass is for, where no real one is needed
+OTHER_CHECKOUT = Path("/work/project-worktree")  # another checkout of the same repository
 
 
 def git(repo, *args):
@@ -90,18 +92,18 @@ def facts(**overrides):
     return Facts(**base)
 
 
-def plant_pass(config, repository, key, epoch=None):
+def plant_pass(config, repository, key, epoch=None, checkout=CHECKOUT):
     """A pass as the recorder writes it, under the current epoch (made if there is none)."""
     epoch = epoch or gate.current_epoch(config)
     if epoch is None:
         epoch = os.urandom(16).hex()
         guardstate.write(guardstate.directory(config, *gate.CACHE_PARTS, create=True) / gate.EPOCH, epoch)
-    gate.record_pass(config, repository, key, epoch)
+    gate.record_pass(config, repository, checkout, key, epoch)
     return epoch
 
 
-def pass_file(config, repository):
-    return config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(repository)
+def pass_file(config, repository, checkout=CHECKOUT):
+    return config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(repository, checkout)
 
 
 def problems(results):
@@ -713,66 +715,124 @@ class CachesAPass(unittest.TestCase):
     def test_reads_back_the_pass_it_wrote(self):
         plant_pass(self.config, PROJECT, PINNED)
 
-        self.assertTrue(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertTrue(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_a_pass_for_any_other_key_part_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         others = [tuple("e" * len(v) if i == n else v for i, v in enumerate(PINNED)) for n in range(4)]
 
-        self.assertEqual([gate.cached_pass(self.config, PROJECT, k) for k in others], [False] * 4)
+        self.assertEqual([gate.cached_pass(self.config, PROJECT, CHECKOUT, k) for k in others], [False] * 4)
 
     def test_clearing_removes_the_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
-        gate.clear_pass(self.config, PROJECT)
+        gate.clear_pass(self.config, PROJECT, CHECKOUT)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
+
+    def test_a_pass_is_its_checkouts_alone(self):
+        plant_pass(self.config, PROJECT, PINNED)
+
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, OTHER_CHECKOUT, PINNED))
+
+    def test_two_checkouts_of_one_repository_hold_a_pass_each(self):
+        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, checkout=OTHER_CHECKOUT)
+
+        held = [gate.cached_pass(self.config, PROJECT, c, PINNED) for c in (CHECKOUT, OTHER_CHECKOUT)]
+
+        self.assertEqual(held, [True, True])
+
+    def test_clearing_one_checkouts_pass_leaves_the_others(self):
+        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, checkout=OTHER_CHECKOUT)
+
+        gate.clear_pass(self.config, PROJECT, OTHER_CHECKOUT)
+
+        self.assertTrue(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
+
+    def test_a_repository_cleared_without_its_checkout_is_refused(self):
+        plant_pass(self.config, PROJECT, PINNED)
+
+        with self.assertRaises(GateError):
+            gate.clear_pass(self.config, PROJECT)
+
+    def test_a_checkout_cleared_without_its_repository_is_refused(self):
+        plant_pass(self.config, PROJECT, PINNED)
+
+        with self.assertRaises(GateError):
+            gate.clear_pass(self.config, None, CHECKOUT)
+
+    def test_clearing_every_pass_removes_every_checkouts(self):
+        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, checkout=OTHER_CHECKOUT)
+
+        gate.clear_pass(self.config)
+
+        held = [gate.cached_pass(self.config, PROJECT, c, PINNED) for c in (CHECKOUT, OTHER_CHECKOUT)]
+        self.assertEqual(held, [False, False])
+
+    def test_a_checkout_whose_path_is_not_utf8_holds_its_own_pass(self):
+        undecodable = Path(os.fsdecode(b"/work/proj\xff"))
+        plant_pass(self.config, PROJECT, PINNED, checkout=undecodable)
+
+        held = [gate.cached_pass(self.config, PROJECT, c, PINNED) for c in (undecodable, CHECKOUT)]
+
+        self.assertEqual(held, [True, False])
+
+    def test_a_pass_moved_to_another_checkouts_name_is_no_pass(self):
+        # The pass records its checkout, so a file copied under another checkout's name is not that checkout's.
+        plant_pass(self.config, PROJECT, PINNED)
+        directory = self.config / guardstate.ROOT / gate.CACHE_PARTS[0]
+        os.rename(directory / gate.cache_name(PROJECT, CHECKOUT), directory / gate.cache_name(PROJECT, OTHER_CHECKOUT))
+
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, OTHER_CHECKOUT, PINNED))
 
     def test_a_pass_from_an_earlier_epoch_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         guardstate.write(guardstate.directory(self.config, *gate.CACHE_PARTS, create=False) / gate.EPOCH,
                          os.urandom(16).hex())  # a later session started
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_no_epoch_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         os.unlink(guardstate.directory(self.config, *gate.CACHE_PARTS, create=False) / gate.EPOCH)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_writes_no_pass_without_an_epoch(self):
         with self.assertRaises(GateError):
-            gate.record_pass(self.config, PROJECT, PINNED, "")
+            gate.record_pass(self.config, PROJECT, CHECKOUT, PINNED, "")
 
     def test_clearing_with_nothing_cached_is_harmless(self):
-        gate.clear_pass(self.config, PROJECT)
+        gate.clear_pass(self.config, PROJECT, CHECKOUT)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_no_cache_is_no_pass(self):
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_a_malformed_cache_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
-        path = self.config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(PROJECT)
+        path = self.config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(PROJECT, CHECKOUT)
         path.write_text("{")
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_a_planted_symlink_is_no_pass(self):
         epoch = plant_pass(self.config, "other/repo", PINNED)
         directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
         real = self.config / "elsewhere.json"
-        real.write_text(json.dumps(gate._body(PROJECT, PINNED, epoch)))
-        (directory / gate.cache_name(PROJECT)).symlink_to(real)
+        real.write_text(json.dumps(gate._body(PROJECT, CHECKOUT, PINNED, epoch)))
+        (directory / gate.cache_name(PROJECT, CHECKOUT)).symlink_to(real)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
     def test_a_directory_others_can_write_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         os.chmod(self.config / guardstate.ROOT, 0o777)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT, PINNED))
 
 
 class TheCommand(World):
