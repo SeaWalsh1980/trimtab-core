@@ -73,6 +73,19 @@ class ReportsOnly(unittest.TestCase):
                 with self.subTest(command):
                     self.assertFalse(plan_gate.reports_only(command, Path(tmp)))
 
+    def test_a_name_bash_reads_differently_is_not_though_a_link_there_resolves_to_the_binary(self):
+        # Each name, taken literally, is a link to the installed file; bash would look it up on PATH, expand
+        # it or unquote it, and run something else.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("trimtab", "~/trimtab", "~root/trimtab", "x=1/trimtab", "b*/trimtab", "b?/trimtab",
+                         "[b]/trimtab", "{a,b}/trimtab", "#a/trimtab", "!a/trimtab"):
+                link = Path(tmp) / name
+                link.parent.mkdir(exist_ok=True)
+                link.symlink_to(self.installed)
+                for spelt in (name, f"'{name}'", f'"{name}"'):
+                    with self.subTest(spelt):
+                        self.assertFalse(plan_gate.reports_only(f"{spelt} check-enforcement", Path(tmp)))
+
     def test_anything_more_than_the_report_is_not(self):
         destructive = f"{self.installed} check-enforcement && " + "rm -" + "rf /"
         for command in (destructive, f"{self.installed} check-enforcement; echo hi",

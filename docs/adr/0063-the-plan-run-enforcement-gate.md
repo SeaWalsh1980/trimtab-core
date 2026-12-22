@@ -1432,7 +1432,9 @@ ignores, so its install digest differs from the one the session's pass was writt
   session start's clears already remove them.
 - **The report command is named by exit code.** `plan_gate` exits 3 for exactly the command `reports_only` accepts.
   guard-paths then leaves out the first word, which the adapter resolved to the installed file, and scans the rest as
-  before. `reports_only` also refuses a carriage return, which splits words for `shlex` and not for bash.
+  before. `reports_only` also refuses a carriage return, which splits words for `shlex` and not for bash, and a first
+  word that is not a plain path as typed (a bare name, `~`, a glob, a brace, a quote, an assignment): a link planted
+  at that literal name would resolve to the installed file while bash ran another.
 
 **Options rejected.**
 

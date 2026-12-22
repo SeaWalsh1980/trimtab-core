@@ -42,6 +42,7 @@ GATED_TOOLS = (*WRITE_TOOLS, "Bash", "Skill")
 REPORT_SUB = "check-enforcement"
 REPORT_VALUED = {"--repository", "--repo", "--instance"}  # the subcommand's options that take a value
 REPORT_OPTIONS = REPORT_VALUED | {"--server"}
+PLAIN_PATH = re.compile(r"[A-Za-z0-9_.+@/-]*/[A-Za-z0-9_.+@/-]+")  # at least one slash, nothing bash expands
 MESSAGE = ("E21: the enforcement gate has not passed for this session's lock, base and default-branch "
            "head, so a plan run writes nothing (ADR 0063 §3, AGW-4). The only command left is the "
            "installed bin/trimtab named by its path, with `check-enforcement`, which says which row is "
@@ -65,6 +66,10 @@ def reports_only(command: str, where: Path | None = None) -> bool:
     except ValueError:
         return False
     if len(words) < 2 or words[1] != REPORT_SUB:
+        return False
+    # The file judged below must be the one bash runs, so the first word as typed is a plain path: a bare name
+    # is looked up on PATH, and `~`, a glob, a brace, a quote or an assignment is not read literally.
+    if not PLAIN_PATH.fullmatch(words[0]) or re.split(r"[ \t]", command, maxsplit=1)[0] != words[0]:
         return False
     installed = installed_report(where or Path.cwd())
     if installed is None:
