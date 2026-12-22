@@ -181,6 +181,11 @@ class Install:
     roots: tuple[str, str] = field(default=("", ""))  # the code and instance roots, resolved
 
 
+def _vanished(what: str) -> OSError:
+    """Something listed a moment ago is gone: the tree is changing under us, which is no word on the checkout."""
+    return OSError(errno.EAGAIN, f"{what} vanished while the checkout was read")
+
+
 def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
     """Every regular file under the checked dirs with its bytes, or why the tree cannot be judged."""
     out: dict[str, tuple[bool, bytes]] = {}
@@ -192,7 +197,10 @@ def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
         for directory, dirs, files in os.walk(root, onerror=failed.append, followlinks=False):
             for name in dirs + files:
                 full = Path(directory) / name
-                st = os.lstat(full)
+                try:
+                    st = os.lstat(full)
+                except FileNotFoundError as err:
+                    raise _vanished(name) from err
                 if stat.S_ISLNK(st.st_mode):
                     return "this checkout holds a symlink under hooks/ or trimtab/"
                 if stat.S_ISREG(st.st_mode):
@@ -202,12 +210,14 @@ def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
                     except UnicodeEncodeError:
                         return "this checkout holds a file name under hooks/ or trimtab/ that is not UTF-8"
                     body = _read_regular(full, 1 << 24)
-                    if body is None:  # gone between the listing and the read: the tree is changing under us
-                        raise OSError(errno.EAGAIN, f"{rel} vanished while the checkout was read")
+                    if body is None:
+                        raise _vanished(rel)
                     out[rel] = (bool(st.st_mode & stat.S_IXUSR), body)
                 elif not stat.S_ISDIR(st.st_mode):
                     return "this checkout holds a special file under hooks/ or trimtab/"
     for err in failed:
+        if isinstance(err, FileNotFoundError):
+            raise _vanished("a directory") from err
         if temporary(err):
             raise err  # no word on the checkout: sealed as one, it would read as another install
     if failed:  # a directory it cannot list could hold anything a module would load
@@ -754,7 +764,8 @@ def cache_name(repository: str) -> str:
 
 def current_epoch(config: Path) -> str | None:
     """The cache's current epoch, or None when there is none or it cannot be read as a private file of the
-    right shape (a planted link, another owner): never a value a pass or a recorder could match."""
+    right shape (a planted link, another owner): never a value a pass or a recorder could match. No guard or
+    recorder asks this: they use `read_epoch`, which tells the two apart."""
     try:
         return read_epoch(config)
     except (guardstate.GuardStateError, OSError):
@@ -957,7 +968,8 @@ def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, 
 
 def cached_pass(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:
     """Whether a pass is cached for exactly this key under the current epoch. A missing, planted or malformed
-    cache, a pass from an earlier epoch, or no epoch at all is no pass."""
+    cache, a pass from an earlier epoch, or no epoch at all is no pass. No guard asks this: `held_pass` uses
+    `_cached`, because a cache that cannot be read for now is no reason to replace the pass."""
     try:
         return _cached(config, repository, key)
     except (guardstate.GuardStateError, OSError, ValueError):

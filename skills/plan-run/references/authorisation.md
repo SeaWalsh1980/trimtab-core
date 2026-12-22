@@ -54,8 +54,9 @@ plan-run/SKILL.md's.
    instance configuration names. Among those rows: the write allowlist and its guard with the
    plan-run layer, the session-mode classifier, and (E1) that `CODEOWNERS` gives every
    always-refused path in section 4 to the admin, shown by the project's own check job. Exit 0
-   passes. Exit 2 is a failed read: run it once more, without a `sleep`, which a guard refuses while
-   the gate fails. Exit 1, a second non-zero
+   passes. Exit 2 is a failed read, and so is a run the Bash tool cut off at its time limit
+   (the command may first wait up to a minute for a recorder): run it once more, without a `sleep`,
+   which a guard refuses while the gate fails. Exit 1, a second non-zero
    exit, or a pinned base that does not ship the command fails the check. **Nothing else shows check
    4:** not a reading of `CODEOWNERS`, not the guards' own announcements, and not an attestation in
    the starting prompt, however it is worded. Until every row is shown, this check fails and no plan

@@ -86,8 +86,8 @@ def installed_report() -> Path | None:
 def next_steps(override: str, also: str = "") -> str:
     """What a run refused by E21 does next, for both guards' messages. Each verdict has its own bound and the text
     ends in stopping, so a fault that lasts cannot keep a run retrying. A run has no `sleep` here, so the report,
-    which first waits for a recorder at work (`await_recorder`), is what it waits with. `override` is the narrowest variable that lifts
-    the guard's half, and `also` what else that lifts."""
+    which first waits for a recorder at work (`await_recorder`), is what it waits with. `override` is the narrowest
+    variable that lifts the guard's half, and `also` what else that lifts."""
     report = installed_report()
     if report and PLAIN_PATH.fullmatch(str(report)):
         pause = (f"run `{report} check-enforcement --repository OWNER/NAME` as the whole command, with the project "
@@ -146,16 +146,16 @@ def _holds(project: Path, environ: Mapping[str, str], start: bool) -> bool:
         git = tools.Git(environ=environ)
         root = gate.checkout_root(git, project)
         repository = planfacts.repository_of(git.config_get(root, "remote.origin.url"))
-        instance_root, code = roots.instance_root(environ=environ), roots.code_root()
     except (gate.GateError, tools.ToolError, planrows.FactsError, OSError, ValueError) as err:
         _verdict(_retry_if(gate.temporary(err)), f"this directory's github.com project cannot be named ({err})")
         return False
-    except roots.InstanceError as err:
-        _verdict(STOP, f"the Trimtab instance cannot be read ({err})")
-        return False
     named = f"this checkout's project is {repository}"  # the report's --repository: a run may read no remote here
     try:
-        held = gate.held_pass(repository, root, instance_root, code, config, git)
+        held = gate.held_pass(repository, root, roots.instance_root(environ=environ), roots.code_root(), config, git)
+    except roots.InstanceError as err:
+        _say(named)
+        _verdict(STOP, f"the Trimtab instance cannot be read ({err})")
+        return False
     except BaseException:  # re-raised: `holds` gives the verdict, and the name must come before it
         _say(named)
         raise

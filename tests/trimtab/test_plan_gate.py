@@ -880,7 +880,10 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_an_instance_that_cannot_be_read_is_said(self):
         with mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": "/nonexistent"}):
-            self.assertIn("instance", self.verdict(self.refusal(), guardgate.STOP))
+            said = self.refusal()
+
+        self.assertIn("instance", self.verdict(said, guardgate.STOP))
+        self.assertIn(f"this checkout's project is {REPOSITORY}\n", said)
 
     def test_an_old_reason_is_not_relayed_after_its_file_could_not_be_replaced(self):
         guardstate.write(self.cache / guardgate.started_status(REPOSITORY), "not passed: E9: stale\n")
@@ -994,6 +997,35 @@ class TheRecorderProcess(unittest.TestCase):
 
         self.assertTrue(self.kept())
 
+    def test_a_checkout_that_changes_while_it_is_read_keeps_the_pass(self):
+        """A file gone before it is looked at, or before it is opened, and a directory gone before it is listed."""
+        for call, gone in (("lstat", "/trimtab/scrub.py"), ("open", "/trimtab/scrub.py"),
+                           ("scandir", "/trimtab/enforcement")):
+            real = getattr(os, call)
+
+            def vanished(path=".", *args, real=real, gone=gone, **kw):
+                if str(path).endswith(gone):
+                    raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+                return real(path, *args, **kw)
+
+            self.cache_a_pass(base=gate.head_of(roots.code_root()))
+            with self.subTest(call), mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: "d" * 40), \
+                    mock.patch.object(guardgate, "start_recorder", return_value=guardgate.Start(STARTED)) as start, \
+                    mock.patch.object(os, call, vanished):
+                self.assertIn("vanished", self.verdict(self.refusal(), guardgate.RETRY))
+                self.assertFalse(start.called)
+
+    def test_a_link_planted_while_the_head_is_read_is_replaced_by_a_recorder(self):
+        def planted(*args, **kw):
+            path = self.cache / gate.cache_name(REPOSITORY)
+            path.unlink()
+            path.symlink_to(self.tmp / "elsewhere")
+            return ("e" * 40, "1" * 40, "d" * 40, "x" * 64)
+
+        self.cache_a_pass()
+        with mock.patch.object(gate, "pinned_key", planted):
+            self.assertIn("a recorder was started", self.verdict(self.stopped_refusal(), guardgate.RETRY))
+
     def test_a_killed_object_read_keeps_the_pass(self):
         real = subprocess.Popen
 
@@ -1011,15 +1043,18 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_an_object_read_that_ends_by_itself_is_an_answer(self):
         real = subprocess.Popen
+        for ending in ("exit 1", "exec >&-; exec sleep 30"):  # the second has closed its output and not gone yet
+            def ended(argv, *args, ending=ending, **kw):
+                return real(["/bin/sh", "-c", f"read line; {ending}"] if "cat-file" in argv else argv, *args, **kw)
 
-        def ended(argv, *args, **kw):
-            return real(["/bin/sh", "-c", "read line; exit 1"] if "cat-file" in argv else argv, *args, **kw)
+            self.cache_a_pass(base=gate.head_of(roots.code_root()))
+            with self.subTest(ending), mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: "d" * 40), \
+                    mock.patch.object(tools.subprocess, "Popen", ended), \
+                    mock.patch.object(guardgate, "start_recorder", return_value=guardgate.Start(STARTED)):
+                said = self.verdict(self.refusal(), guardgate.RETRY)
 
-        self.cache_a_pass(base=gate.head_of(roots.code_root()))
-        with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: "d" * 40), \
-                mock.patch.object(tools.subprocess, "Popen", ended), \
-                mock.patch.object(guardgate, "start_recorder", return_value=guardgate.Start(STARTED)):
-            self.assertIn("a recorder was started", self.verdict(self.refusal(), guardgate.RETRY))
+                self.assertIn("a recorder was started", said)
+                self.assertIn("ended early", said)
 
     def test_a_planted_link_at_the_pass_is_replaced_by_a_recorder(self):
         (self.cache / gate.cache_name(REPOSITORY)).symlink_to(self.tmp / "elsewhere")
@@ -1276,6 +1311,32 @@ class TheReportsWait(unittest.TestCase):
 
     def test_it_does_not_wait_or_write_where_no_recorder_is_at_work(self):
         self.assertEqual((self.wait(), self.slept, list(self.tmp.iterdir())), ("", [], []))
+
+    def test_it_creates_no_lock_where_the_cache_has_none(self):
+        directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=True)
+
+        self.wait()
+
+        self.assertEqual(list(directory.iterdir()), [])
+
+    def test_another_report_waiting_is_not_taken_for_a_recorder(self):
+        handle = self.held(guardgate.RECORDER_LOCK)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_SH)  # as another report holds it while it looks
+
+        self.wait()
+
+        self.assertEqual(self.slept, [])
+
+    def test_it_leaves_the_locks_free_for_a_recorder(self):
+        for name in (guardgate.RECORDER_LOCK, guardgate.START_LOCK):
+            os.close(self.held(name))
+
+        self.wait()
+
+        for name in (guardgate.RECORDER_LOCK, guardgate.START_LOCK):
+            with self.subTest(name), open(guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=False) / name) as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises where the wait still holds it
 
     def test_a_lock_it_cannot_read_costs_the_wait_and_is_said(self):
         directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=True)
@@ -1628,6 +1689,14 @@ class TheReportOnAnInstalledBase(unittest.TestCase):
     def run_bash(self, command):
         return self.hook({"tool_name": "Bash", "cwd": str(self.tmp), "tool_input": {"command": command}},
                          {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": str(self.config)})
+
+    def test_a_session_told_never_to_use_the_path_is_told_of_the_report(self):
+        done = subprocess.run([str(self.code / "hooks" / "session-path.sh")], input="{}", text=True,
+                              capture_output=True, env={"PATH": "/usr/bin:/bin", "HOME": str(self.tmp)})
+
+        said = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("never call it by its path", said)
+        self.assertIn("check-enforcement command an E21 refusal gives", said)
 
     def test_the_report_named_by_its_path_is_allowed(self):
         for command in (f"{self.installed} check-enforcement", f"{self.config}/bin/trimtab check-enforcement",

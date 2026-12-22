@@ -1702,7 +1702,8 @@ def build_parser() -> argparse.ArgumentParser:
     ce = sub.add_parser("check-enforcement", parents=[common],
                         help="E20: whether every enforcement row E1-E23 is shown, reading the rows from the doctrine "
                              "record and their facts from git objects and job records (ADR 0063). Exits 0 if every row "
-                             "is shown, 1 if not, 2 on a failed read. Reports only: it never writes the pass the "
+                             "is shown, 1 if not, 2 on a failed read. Without --server it first waits, for up to a "
+                             "minute, while a recorder is running. Reports only: it never writes the pass the "
                              "guards read")
     ce.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the project the run is in")
     ce.add_argument("--repo", default=".", metavar="DIR", help="the project's checkout, fetched (default: .)")

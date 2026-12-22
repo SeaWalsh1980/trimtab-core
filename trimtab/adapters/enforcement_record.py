@@ -7,7 +7,7 @@ finds no pass (ADR 0063 §2-§3).
 The hook starts a new epoch, runs `clear` synchronously (bounded at 4 s; it removes every pass and
 reads no git), then starts `record` in the background with that epoch, both with the operator's
 launch environment, never the session's shell. With no epoch argument, `record` takes the one current
-when it starts (a guard's start). With a malformed one, or when there is no current epoch, it reads
+when it starts (a guard's start). With a malformed one, or when there is no current epoch or it cannot be read, it reads
 nothing and writes no pass (it removes nothing either: a pass is only accepted under the current
 epoch, which such a recorder does not hold). Otherwise it holds one lock for its whole run, removes
 the project's cached pass once it knows which project it is for and before it reads anything else, fetches the default branch into a fresh

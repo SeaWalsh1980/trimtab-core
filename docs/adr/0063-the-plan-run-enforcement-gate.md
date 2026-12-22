@@ -107,6 +107,7 @@ enforcement: a part too big for its session costs a stop, never a weaker gate.
 ### 2. E20 — `trimtab check-enforcement`
 
 `trimtab check-enforcement [--repo DIR] [--server]` exits 0 only when every row is shown.
+Without `--server` it first waits, for at most 60 s, while a recorder is at work (Amendment 5).
 
 - **Rows come from the doctrine record, never the manifest**, and every input is a git object
   named by a SHA that only an admin's merge sets:
@@ -1449,11 +1450,13 @@ ignores, so its install digest differs from the one the session's pass was writt
 - **A read that failed for now keeps the pass.** When the `ls-remote` of the default-branch head fails, or reading or
   checking the pass, the epoch or the install runs into a timeout, a killed git or a passing operating-system error, the
   call is refused and no recorder is started: a recorder removes the pass first, and says nothing the failed read did
-  not. The pass and epoch are read again after the head, and a failure there is no mismatch either. A cached file that
-  is no pass, or a link planted there, is a recorder's to replace.
+  not. The pass and epoch are read again after the head, and a failure there is no mismatch either. Neither
+  is a file or directory of the install that vanishes while it is read. A cached file that is no pass, or a link planted
+  there, is a recorder's to replace.
 - **No epoch starts no recorder.** Only a session that is already a run when it starts writes one, so a recorder could
   write no pass. An epoch that cannot be read is said to be that, by the guard and by the recorder, and starts none
-  either.
+  either. That is judged before the head is read: an epoch lost during that read costs one recorder that writes nothing,
+  and the next call says there is none.
 - **Every refusal `guardgate.holds` gives ends in one verdict.** The last `trimtab:` line opens with one of three, then
   the cause. `Retry once`: a recorder was started, the head could not be read although gh has a token, or the cause,
   anywhere in its chain, is a timeout, a killed process or a passing operating-system error. `Wait and retry`: a recorder is still running, often for another checkout, so waiting it out
@@ -1484,10 +1487,11 @@ ignores, so its install digest differs from the one the session's pass was writt
 - **guard-github lets the report command past E21.** It asks the same `reports_only`, and then judges the command as
   it judges any other. This loosens that guard for exactly the command guard-paths already allowed. As there, a call
   that names no absolute directory has no exception.
-- **ADR 0018's objections to an exemption are met.** It rejected one for the installed CLI because the CLI has many
-  subcommands, some of which write, because metacharacters would need refusing, and because every spelling of the path
+- **Three of ADR 0018's objections to an exemption are met, and the fourth accepted.** It rejected one for the installed CLI
+  because the CLI has many subcommands, some of which write, because metacharacters would need refusing, and because every spelling of the path
   would need matching. This one covers one subcommand that writes nothing, in a run only, accepts only literal words,
-  and compares the resolved file, not its spelling. Everything else still calls `trimtab` by name.
+  and compares the resolved file, not its spelling. The fourth, that a guard change carries a review cost, is paid here:
+  E21 leaves a blocked run no other command. Everything else still calls `trimtab` by name.
 - **The report runs no program from the session's PATH.** `bin/trimtab` started through `/usr/bin/env bash` and took
   `python3` and its helpers from PATH. A run that could write while a pass held could leave a `bash` in a directory
   PATH names first (`~/.local/bin` often is), and the one command allowed with no pass would run it. The launcher now
@@ -1546,7 +1550,13 @@ ignores, so its install digest differs from the one the session's pass was writt
 - **The report trusts the system's directories and the installed base**, as the guards themselves do. It also trusts
   the shell that starts it: Claude Code's Bash tool loads the user's own shell files first, and a function defined
   there under the command's path would run instead. A session that can write those files while a pass holds can
-  already forge the gate (§2).
+  already forge the gate (Consequences).
+- **A slow start can lose a guard's own words.** The hook's `timeout` counts from the hook's start and the adapter's
+  alarm from its own, so after about a second of earlier work the `timeout` fires first. The call is still refused, and
+  guard-paths says to make it once more and then stop, but it blames the gate even where E13's check was the slow one.
+  Moving either limit changes the time every guarded call may take, and how often this happens is not measured.
+- **The report may outlast the Bash tool's default two minutes** when its reads are slow after a full wait. A run treats
+  that as a failed read. How long either takes is not measured.
 - **Where there is no report command to give, waiting is five calls in a row.** That needs an installed base whose path
   is missing or not plain.
 - **With `HOOK_ALLOW_HARNESS=1` the adapter does not run**, so the strict scan still refuses the report command there.
