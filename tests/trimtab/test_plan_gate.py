@@ -97,6 +97,13 @@ class ReportsOnly(unittest.TestCase):
             with self.subTest(command):
                 self.assertFalse(plan_gate.reports_only(command, self.code))
 
+    def test_an_argument_bash_would_not_read_as_typed_is_not(self):
+        # `--repo {.,--server}` is one value here and two words to bash, the second of which keeps the caller's PATH.
+        for value in ("{.,--server}", "?-server", "[-]-server", "*", "~", "!x", "'a b'", '"."', "a\\ --server", "#x"):
+            for tail in (f"--repo {value}", f"--repo={value}"):
+                with self.subTest(tail):
+                    self.assertFalse(plan_gate.reports_only(f"{self.installed} check-enforcement {tail}", self.code))
+
     def test_a_carriage_return_after_the_subcommand_is_not(self):
         for tail in ("\r", "\r--repo ."):
             with self.subTest(tail):
@@ -1474,7 +1481,8 @@ class TheReportOnAnInstalledBase(unittest.TestCase):
         for command in (f"{report}; ls", f"{report} && ls", f"{report} | cat", f"{report} > out",
                         f"{report}\nls", f"{report} $(ls)", f"{report} & ls", f"x=1 {report}",
                         f"{self.installed} registry", f"cat {self.installed}",
-                        f"{self.code}/bin/other check-enforcement", f"{self.installed}\rcheck-enforcement"):
+                        f"{self.code}/bin/other check-enforcement", f"{self.installed}\rcheck-enforcement",
+                        f"{report} --repo {{.,--server}}", f"{report} --repo ?-server"):
             with self.subTest(command):
                 self.assertEqual(self.run_bash(command).returncode, 2)
 

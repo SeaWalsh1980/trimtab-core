@@ -1485,7 +1485,9 @@ ignores, so its install digest differs from the one the session's pass was writt
   names `/bin/bash -p`, `/usr/bin/dirname` and `/usr/bin/readlink`, and for the report sets PATH to the system's
   directories before anything else runs. `-p` ignores `BASH_ENV` and exported functions.
 - **A run may not give the report `--server`.** That form is CI's, where `python3` must be the one PyYAML was installed
-  into, so it keeps the caller's PATH. `reports_only` therefore refuses it.
+  into, so it keeps the caller's PATH. `reports_only` therefore refuses it, and any word bash would not pass on exactly
+  as typed: `--repo {.,--server}` was one value to `shlex` and two words to bash. A path holding a space or another
+  such character cannot be given.
 - **`TRIMTAB_ENFORCEMENT_RECORDER=0` stops a guard's start too**, as it does the session-mode hook's.
 - **The report command is named by exit code.** `plan_gate` exits 3 for exactly the command `reports_only` accepts.
   guard-paths then leaves out the first word, which the adapter resolved to the installed file, and scans the rest as

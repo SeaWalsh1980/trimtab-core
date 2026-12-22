@@ -44,6 +44,8 @@ REPORT_SUB = "check-enforcement"
 # The options a run may give it, each with a value. Not `--server`: that form is CI's, and `bin/trimtab` takes
 # python3 from the caller's PATH for it.
 REPORT_OPTIONS = {"--repository", "--repo", "--instance"}
+# A word bash passes on exactly as typed: no brace, glob, tilde, quote or escape for it to turn into other words.
+LITERAL_WORD = re.compile(r"[A-Za-z0-9_.+@/=:-]+")
 MESSAGE = ("E21: no enforcement pass holds for this checkout's settings, install, default-branch head and "
            "session, so a plan run writes nothing (ADR 0063 §3, AGW-4). ")
 OVERRIDE = "HOOK_ALLOW_HARNESS"  # HOOK_ALLOW_PATHS lifts it too, with every other layer of guard-paths
@@ -74,7 +76,9 @@ def reports_only(command: str, where: Path | None = None) -> bool:
     # Only this subcommand's own options, and the value of each that takes one, may follow: a separator, a
     # word that could start another command or an option the subcommand does not have makes it more than
     # a report. A carriage return splits words for shlex and not for bash, so the two would run different names.
-    if re.search(r"[;&|`$<>()\n\r]", command):
+    # So every word is one bash reads literally, and the words judged are the words typed: bash turns
+    # `--repo {.,--server}` into an option this list leaves out.
+    if words != re.split(r"[ \t]+", command.rstrip(" \t")) or not all(LITERAL_WORD.fullmatch(w) for w in words):
         return False
     expecting_value = False
     for word in words[2:]:
