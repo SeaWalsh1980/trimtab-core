@@ -34,13 +34,14 @@ from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
 from trimtab import review_triage_config as triage_config
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
-from trimtab.planrows import Change, FactsError
+from trimtab.planrows import Change, FactsError, plan_branch
 from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
 MAX_RULE_FILES = 500  # under the project's rules directory at one commit
 GH_TIMEOUT = 20
+PLAN_RUN = "TRIMTAB_PLAN_RUN"  # the plan-run signal claude is launched with (planguard.RUN_FLAG)
 # Whether the recorders and the ready gate this command relies on are in this base (ADR 0105 B1-B5).
 RECORDERS_BUILT = True
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
@@ -116,11 +117,17 @@ class Facts:
             raise ReadError(f"the change holds more than {MAX_COMMITS} commits")
         return tuple(reversed(out))
 
+    def _patch(self, base: str, head: str) -> str:
+        return self._git(*review_triage.GIT_DIFF_CONFIG, "diff", "-U0", "--no-color", "--no-ext-diff",
+                         "--no-textconv", "--no-renames",
+                         "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, head)
+
     def added(self, base: str, head: str) -> dict[str, frozenset[int]]:
-        patch = self._git(*review_triage.GIT_DIFF_CONFIG, "diff", "-U0", "--no-color", "--no-ext-diff",
-                          "--no-textconv", "--no-renames",
-                          "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, head)
-        return reviewround.added_lines(patch)
+        return reviewround.added_lines(self._patch(base, head))
+
+    def touched(self, old: str, new: str) -> dict[str, frozenset[int]]:
+        """The lines of `old` that `old..new` changes: what a round-ten fix commit touched (ADR 0107)."""
+        return reviewround.touched_lines(self._patch(old, new))
 
     def changes(self, base: str, head: str) -> tuple[Change, ...]:
         if (base, head) not in self._changes:
@@ -299,21 +306,24 @@ class Facts:
         args = review_triage.parse_args(["--base", base, "--head", head, "--items", self.items(base, head)])
         config, failed = self.triage_config()
         if failed:
-            return frozenset(), failed
+            return frozenset(), review_triage._redact_paths(failed)
         edges = review_triage.Edges(diff_source=self.diff, load_config=lambda: config)
         try:
             report = review_triage.triage(args, edges)
         except (review_triage.TriageError, OSError, ValueError) as err:
-            return frozenset(), str(err)
-        if report.get("fail_closed"):
-            return frozenset(), f"fail_closed: {report.get('error') or 'no reason given'}"
+            return frozenset(), review_triage._redact_paths(str(err))  # repeated in a public comment
+        # A failed triage still requires every row it did resolve (ADR 0107): `decide` adds the fixed passes to
+        # them, so a failure never asks for less review than a clean run would.
+        failed = (review_triage._redact_paths(f"fail_closed: {report.get('error') or 'no reason given'}")
+                  if report.get("fail_closed") else "")
         out: set[reviewround.Requirement] = set()
         for entry in report.get("selected", []):
             if not entry.get("skills"):
-                return frozenset(), f"row {entry.get('row')} has no skill configured"
+                failed = failed or f"row {entry.get('row')} has no skill configured"
+                continue
             rt = review_triage.effective_type(entry["row"], config)
             out.add(reviewround.Requirement(tuple(rt.recommended), review_triage.substitutes(rt)))
-        return frozenset(out), ""
+        return frozenset(out), failed
 
 
 def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
@@ -544,18 +554,22 @@ def _gh(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run([gh, *args], capture_output=True, text=True, timeout=GH_TIMEOUT, check=False)
 
 
-def _private(repo: str) -> bool:
+def _private(repo: str, *, strict: bool = False) -> bool:
     """Whether GitHub says the repository is private. Any failed read counts as not known to be private, and
-    says why on stderr."""
+    says why on stderr; with `strict` it raises instead, so a verdict is never decided on a failed read."""
     try:
         done = _gh(["api", f"repos/{repo}", "--jq", ".visibility"])  # `internal` is not private
     except (OSError, subprocess.TimeoutExpired) as err:
-        print(f"review-round: the repository's visibility could not be read ({type(err).__name__}); it is "
-              "treated as not known to be private", file=sys.stderr)
+        why = f"the repository's visibility could not be read ({type(err).__name__})"
+        if strict:
+            raise ReadError(why) from err
+        print(f"review-round: {why}; it is treated as not known to be private", file=sys.stderr)
         return False
     if done.returncode != 0:
-        print(f"review-round: gh exited {done.returncode} reading the repository's visibility; it is treated as "
-              "not known to be private", file=sys.stderr)
+        why = f"gh exited {done.returncode} reading the repository's visibility"
+        if strict:
+            raise ReadError(why)
+        print(f"review-round: {why}; it is treated as not known to be private", file=sys.stderr)
         return False
     return done.stdout.strip() == "private"
 
@@ -651,9 +665,11 @@ def _emit(action: str, body: dict) -> None:
                      indent=2, sort_keys=True))
 
 
-def _finding(f: reviewround.Finding) -> dict:
+def _finding(f: reviewround.Finding, secret: frozenset[str]) -> dict:
+    """A finding as JSON; `security` is true when any pass's copy of it reads as security, not only the kept one."""
     return {"skill": f.skill, "severity": f.severity, "path": f.path, "line": f.line, "category": f.category,
-            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix, "security": reviewround.is_security(f)}
+            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix,
+            "security": f.key in secret or reviewround.is_security(f)}
 
 
 def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
@@ -706,9 +722,19 @@ def main(argv: list[str], environ=os.environ) -> int:
     parser.add_argument("--branch", help="the branch (default: the checkout's)")
     parser.add_argument("--head", default="HEAD", help="the head to judge (default: HEAD)")
     parser.add_argument("--base", default="origin/main", help="the ref the change is measured from")
+    parser.add_argument("--decision", action="append", default=[],
+                        help="comment: a point the session settled without the user (a spec or plan deviation, a "
+                             "choice it thinks needs sign-off), listed for the reviewer; repeatable (ADR 0107)")
+    parser.add_argument("--run", action="store_true",
+                        help="the loop is part of an autonomous plan or issue run, which keeps the judgement stops "
+                             "(ADR 0107); also on with TRIMTAB_PLAN_RUN=1 or a plan/* branch. It only adds stops")
     args = parser.parse_args(argv)
     if args.repo is not None and (not REPO.fullmatch(args.repo) or args.repo.split("/")[1] in (".", "..")):
         print("review-round: --repo must be owner/name; nothing is decided", file=sys.stderr)
+        return 2
+    bad = _decisions_refused(args.action, args.decision)
+    if bad:
+        print(f"review-round: {bad}; nothing is decided", file=sys.stderr)
         return 2
     root, config = Path.cwd(), guardstate.config_dir()
     try:
@@ -730,11 +756,26 @@ def main(argv: list[str], environ=os.environ) -> int:
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
         who = _authorship(facts, base, head, rounds, found)
-        v = reviewround.decide(head, rounds, who, breaches, scan="")
+        # read only after round ten, the one place a fix commit is judged without a round (ADR 0107)
+        touched = (facts.touched(rounds[-1].head, head)
+                   if len(rounds) == reviewround.MAX_ROUNDS and rounds[-1].head != head else None)
+        # A run keeps the judgement stops (ADR 0107). Any signal turns it on and none turns it off: each only adds
+        # stops, so an agent-written one cannot loosen anything.
+        run = args.run or environ.get(PLAN_RUN) == "1" or plan_branch(branch)
+        v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched, run=run)
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
-            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found))
+            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found),
+                                   touched=touched, run=run)
+        private = None
+        if reviewround.unfileable(v, rounds):  # asked only when a security finding is, or was, due to be filed
+            # A verdict is a decision: a failed read decides nothing (exit 2), never a false stop. The comment
+            # only withholds, so there a failed read counts as not private.
+            private = _private(args.repo, strict=args.action == "verdict")
+            v = reviewround.hold_unfileable(v, rounds, private=private)
+        secret = reviewround.secret_keys(rounds)
         if args.action == "comment":
-            print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
+            print(reviewround.render_comment(head, rounds, private=_private(args.repo) if private is None else private,
+                                             verdict=v, decisions=args.decision), end="")
             return 0
     except (ReadError, ToolError, FactsError, LedgerError) as err:
         print(f"review-round: {err}; nothing is decided", file=sys.stderr)
@@ -743,9 +784,25 @@ def main(argv: list[str], environ=os.environ) -> int:
         print(f"review-round: a read failed ({type(err).__name__}); nothing is decided", file=sys.stderr)
         return 2
     _emit("verdict", {"verdict": v.kind, "code": v.code, "round": v.round, "head": v.head, "reason": v.reason,
-                      "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
-                      "file": [_finding(f) for f in v.to_file]})
+                      "missing": list(v.missing), "fix": [_finding(f, secret) for f in v.to_fix],
+                      "file": [_finding(f, secret) for f in v.to_file], "decisions": [{"text": d, "security": reviewround.decision_is_security(d, rounds)}
+                                    for d in v.decisions]})
     return 0
+
+
+def _decisions_refused(action: str, decisions: list[str]) -> str:
+    """Why the session's `--decision` values are refused, or "": only on `comment`, at most as many as a pass's
+    rows, each 1 to MAX_TEXT printable ASCII characters (the comment escapes them as it does a finding)."""
+    if not decisions:
+        return ""
+    if action != "comment":
+        return "--decision is for comment only"
+    if len(decisions) > reviewround.MAX_ROWS:
+        return f"at most {reviewround.MAX_ROWS} --decision values"
+    for d in decisions:
+        if not d.strip() or len(d) > reviewround.MAX_TEXT or not reviewround.PRINTABLE.fullmatch(d):
+            return f"a --decision must hold 1 to {reviewround.MAX_TEXT} printable ASCII characters"
+    return ""
 
 
 if __name__ == "__main__":  # the review gate runs the installed reader this way (ADR 0105 decision 9)

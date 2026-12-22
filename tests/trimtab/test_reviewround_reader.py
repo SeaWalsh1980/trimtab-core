@@ -28,6 +28,14 @@ BASE_SETTINGS = Path(__file__).resolve().parents[2] / "settings.base.json"
 LIFTS = ("HOOK_ALLOW_HARNESS", "HOOK_ALLOW_BASH_WRITES", "HOOK_ALLOW_PATHS", "HOOK_ALLOW_GITHUB")
 SESSION = "session-a"
 FLOOR = ("code-review", "trimtab-review", "security-review")
+# A CRITICAL on a line the change does not add: filed and named as a decision, never fixed (ADR 0107).
+OFF_LINES_CRITICAL = {"severity": "critical", "path": "app/base.py", "line": 1, "category": "error-handling",
+                      "rule": "ENG-2", "key": "e" * 64, "text": "Swallowed.", "fix": "Raise."}
+
+
+def visibility(answer: str) -> mock.Mock:
+    """GitHub's answer to the repository read, as gh prints it (GitHub is a true external system, TST-2)."""
+    return mock.Mock(returncode=0, stdout=f"{answer}\n")
 NOW = "2026-12-20T10:00:00+00:00"
 PAST_NS = 946_684_800 * 10**9  # 2000-01-01, a file time well before any index this test writes
 
@@ -787,6 +795,151 @@ class Verdicts(Command):
 
     def test_the_verdict_carries_its_version(self):
         self.assertEqual(self.verdict()["v"], 1)
+
+    def test_the_verdict_lists_the_decisions_for_the_reviewer(self):
+        self.bind()
+
+        self.assertEqual(self.verdict()["decisions"], [])
+
+    def test_a_sessions_decision_is_in_the_comment(self):
+        self.bind()
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=visibility("private")):
+            code, out, err = self.run_cli("comment", "--decision", "kept the plan's spec deviation out")
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("- kept the plan's spec deviation out", out.split("### Decisions for the reviewer")[1])
+
+    def test_a_decision_on_the_verdict_decides_nothing(self):
+        code, out, err = self.run_cli("verdict", "--decision", "x")
+
+        self.assertEqual((code, out, "comment only" in err), (2, "", True))
+
+    def test_a_decision_out_of_shape_decides_nothing(self):
+        code, out, err = self.run_cli("comment", "--decision", "line\nbreak")
+
+        self.assertEqual((code, out, "printable ASCII" in err), (2, "", True))
+
+    def test_a_blank_decision_decides_nothing(self):
+        self.assertEqual(self.run_cli("comment", "--decision", "  ")[0], 2)
+
+    def test_a_decision_over_its_length_decides_nothing(self):
+        self.assertEqual(self.run_cli("comment", "--decision", "x" * 501)[0], 2)
+
+    def test_too_many_decisions_decide_nothing(self):
+        many = [a for _ in range(201) for a in ("--decision", "x")]
+
+        code, _, err = self.run_cli("comment", *many)
+
+        self.assertEqual((code, "at most 200" in err), (2, True))
+
+    def test_decisions_at_their_limits_are_accepted(self):
+        self.bind()
+        many = [a for _ in range(200) for a in ("--decision", "x" * 500)]
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=visibility("private")):
+            code, _, err = self.run_cli("comment", *many)
+
+        self.assertEqual(code, 0, err)
+
+    SECURITY = {"severity": "medium", "path": "app/base.py", "line": 1, "category": "injection", "rule": "SEC-2",
+                "key": "5" * 64, "text": "Query built by hand.", "fix": "Bind it."}
+
+    def test_a_security_finding_due_to_be_filed_on_a_public_repository_is_held(self):
+        self.bind()
+        self.full_round(self.head, findings={"security-review": [self.SECURITY]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=visibility("public")):
+            v = self.verdict()
+
+        held = [d for d in v["decisions"] if d["text"].startswith("filing held:")]
+        self.assertEqual((v["verdict"], v["file"], len(held)), ("stop", [], 1))
+
+    def test_the_hold_keeps_the_stop_already_reached(self):
+        self.bind()
+        self.full_round(self.head, findings={"security-review": [self.SECURITY]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=visibility("public")):
+            v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")  # the test instance names no scan job
+
+    def test_a_failed_visibility_read_decides_no_verdict(self):
+        self.bind()
+        self.full_round(self.head, findings={"security-review": [self.SECURITY]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=mock.Mock(returncode=1, stdout="")):
+            code, out, err = self.run_cli("verdict")
+
+        self.assertEqual((code, out, "visibility" in err), (2, "", True))
+
+    def ten_rounds_then_a_fix(self, fixed: str) -> dict:
+        """Ten rounds, the tenth listing a CRITICAL on app/x.py:2, then one fix commit writing `fixed`."""
+        heads = [commit(self.repo, "app/x.py", f"def f():\n    return {n}\n") for n in range(2, 12)]
+        for n, head in enumerate(heads, start=1):
+            found = [{**OFF_LINES_CRITICAL, "path": "app/x.py", "line": 2, "key": "c" * 64}] if n == 10 else []
+            self.full_round(head, findings={"code-review": found})
+        fix = commit(self.repo, "app/x.py", fixed)
+        self.bind(self.head, *heads, fix, head=fix)
+        return self.verdict()
+
+    def test_a_round_ten_fix_commit_that_changes_the_line_is_made_unreviewed(self):
+        v = self.ten_rounds_then_a_fix("def f():\n    return 0\n")
+
+        self.assertEqual((v["round"], ["stays unreviewed" in d["text"] for d in v["decisions"]]), (10, [True]))
+
+    def test_a_round_ten_fix_commit_that_misses_the_line_files_the_finding(self):
+        v = self.ten_rounds_then_a_fix("def g():\n    return 11\n")
+
+        self.assertEqual(([f["line"] for f in v["file"]], ["was filed" in d["text"] for d in v["decisions"]]),
+                         ([2], [True]))
+
+    def test_a_settled_point_is_in_the_verdict_json(self):
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [OFF_LINES_CRITICAL]})
+
+        decisions = self.verdict()["decisions"]
+
+        self.assertEqual([("off the lines the change adds was filed" in d["text"], d["security"]) for d in decisions],
+                         [(True, False)])
+
+    def test_a_decision_naming_a_security_category_is_marked_security(self):
+        self.bind()
+        found = {**OFF_LINES_CRITICAL, "category": "injection", "rule": "SEC-2"}
+        self.full_round(self.head, findings={"code-review": [found]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=visibility("private")):
+            decisions = self.verdict()["decisions"]
+
+        self.assertEqual([d["security"] for d in decisions], [True])
+
+    def test_a_finding_another_pass_called_security_is_flagged_in_the_json(self):
+        self.bind()
+        plain = {**self.SECURITY, "category": "naming", "rule": "ENG-1", "severity": "low"}
+        self.full_round(self.head, findings={"code-review": [plain], "security-review": [{**plain, "rule": "SEC-2"}]})
+
+        with mock.patch("trimtab.reviewround_reader._gh", return_value=visibility("private")):
+            filed = self.verdict()["file"]
+
+        self.assertEqual([f["security"] for f in filed], [True])
+
+    def test_a_plan_run_keeps_the_judgement_stop(self):
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [OFF_LINES_CRITICAL]})
+
+        with mock.patch.dict(os.environ, {"TRIMTAB_PLAN_RUN": "1"}):
+            v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["code"]), ("stop", "off_scope_blocker"))
+
+    def test_the_run_flag_keeps_the_judgement_stop(self):
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [OFF_LINES_CRITICAL]})
+
+        code, out, err = self.run_cli("verdict", "--run")
+
+        self.assertEqual((code, json.loads(out)["code"]), (0, "off_scope_blocker"), err)
 
     def test_a_repository_name_out_of_shape_decides_nothing(self):
         code, out, err = self.run_cli("verdict", repo="owner/../x")
