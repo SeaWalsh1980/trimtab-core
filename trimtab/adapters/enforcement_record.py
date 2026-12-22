@@ -10,11 +10,12 @@ launch environment, never the session's shell. With no epoch argument, `record` 
 when it starts (a guard's start). With a malformed one, or when there is no current epoch, it reads
 nothing and writes no pass (it removes nothing either: a pass is only accepted under the current
 epoch, which such a recorder does not hold). Otherwise it holds one lock for its whole run, removes
-the project's cached pass once it knows which project it is for and before it reads anything else, fetches the default branch into a fresh
+this checkout's cached pass once it knows which project it is for and before it reads anything else (another
+checkout's pass of the same project is left: Amendment 6), fetches the default branch into a fresh
 repository, runs the gate, and writes a pass only when every row is shown and the epoch it was
 handed is still current, checked before and after the write (so a recorder an earlier session
 left running, or still waiting on the lock, cannot write after a later session's clear). It
-writes its status line under the lock too. Every other way out leaves no pass: an error,
+writes its status line under the lock too. Every other way out leaves this checkout no pass: an error,
 SIGTERM from the hook's timeout (raised as an exit, so the cleanup runs), or a kill (the pass was
 already removed). A one-line status beside the cache names why.
 

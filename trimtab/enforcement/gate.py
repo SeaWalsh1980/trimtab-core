@@ -745,8 +745,10 @@ def _gather(reads: _Reads, repository: str, project: Path, instance_root: Path, 
 # --- the cache E21 reads -----------------------------------------------------------------
 
 def checkout_of(checkout: Path) -> str:
-    """The checkout's real path, as a pass names it."""
-    return os.path.realpath(checkout)
+    """The checkout as a pass names it: the real top directory `checkout_root` returned, taken as given. It is
+    not resolved again, so a link swapped in after the gather cannot give the pass another checkout's name
+    (Amendment 6); a path that is not that root names no pass a guard reads, which fails closed."""
+    return os.fspath(checkout)
 
 
 def cache_name(repository: str, checkout: Path) -> str:
@@ -798,7 +800,7 @@ def clear_pass(config: Path, repository: str | None = None, checkout: Path | Non
     """Remove the cached pass of `repository` in `checkout`, or every cached pass when the repository is None.
     Another checkout's pass of the same repository is left. A cache directory that is there but not private
     raises GuardStateError: it cannot be trusted to hold no pass."""
-    if repository is not None and checkout is None:
+    if (repository is None) != (checkout is None):
         raise GateError("a pass is cleared by its repository and checkout, or every pass is")
     path = Path(config) / guardstate.ROOT
     for part in CACHE_PARTS:

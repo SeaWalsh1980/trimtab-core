@@ -212,9 +212,9 @@ enforcement: a part too big for its session costs a stop, never a weaker gate.
   field is designed and added with E22's PR, and until then `--server` fails.
 - **Output** is one line per row (`E7 shown` or `E7 not shown: <reason>`), never a value read
   from a file. The command only reports; it never writes the pass the guards read.
-- **The pass cache** is `guard-state/enforcement/<sha256 of owner/name>.json` (Amendment 6: of the repository and
-  the checkout). Its key is the
-  lock SHA, the pinned base SHA, the default-branch head and an **install digest**. The digest
+- **The pass cache** is `guard-state/enforcement/<sha256 of owner/name>.json` (Amendment 6 names it by the
+  repository and the checkout). Its key is the lock SHA, the pinned base SHA, the default-branch head and an
+  **install digest**. The digest
   covers:
   - the settings files;
   - where each hook link points;
@@ -257,7 +257,7 @@ enforcement: a part too big for its session costs a stop, never a weaker gate.
       pass. A recorder started without one on argv (E21's guards) takes the current epoch before
       it waits on the lock.
     - **The lock.** It holds one lock for its whole run.
-    - **The order.** It removes the project's pass before any read, so a SIGKILL leaves none,
+    - **The order.** It removes the project's pass (Amendment 6: its checkout's) before any read, so a SIGKILL leaves none,
       then fetches and runs the gate.
     - **The write.** It writes a pass only when every row is shown **and** its epoch is the
       current one, checked before the write and again after it (a pass written while the epoch
@@ -1573,21 +1573,24 @@ cache by checkout. The rest of Amendments 1 to 5 stands.
 checkout's root. A plan run starts in the main checkout and moves into a worktree, whose git-ignored
 `settings.local.json` is missing, so the two need different passes. With one file per repository, the worktree's
 recorder cleared the main checkout's pass before it read anything, and the main checkout's recorder cleared the
-worktree's. Each move cost a refusal and a recorder run, and a run that kept moving kept paying. Code review of a
-parallel fix of the same two faults (PR #256) found it, and that fix keyed the cache this way.
+worktree's. Each move cost a refusal and a recorder run, and a run that kept moving kept paying. Code review of
+PR #256, a parallel fix of Amendment 5's two faults, found the eviction, and that fix keyed the cache this way.
 
 **Decision.**
 
-- `gate.cache_name(repository, checkout)` is the SHA-256 of the repository, case-folded, a NUL, and the checkout's real
-  path. The pass body carries `"checkout"`, and a pass is accepted only when its body equals the one this checkout's
-  key would write, so a file copied under another checkout's name is no pass.
+- `gate.cache_name(repository, checkout)` is the SHA-256 of the repository, case-folded, a NUL, and the checkout as
+  `checkout_root` returned it: its real top directory, taken as given and not resolved again, so a link swapped in
+  after the gather cannot give the pass another checkout's name. The guard and the recorder both take the checkout
+  from `checkout_root`. The pass body carries `"checkout"`, and a pass is accepted only when its body equals the one
+  this checkout's key would write, so a file copied under another checkout's name is no pass.
 - The recorder clears, writes and reports only its own checkout's pass. Another checkout's pass of the same
   repository is left, as another repository's already was. A recorder that cannot name its repository still clears
-  every pass (§3, Amendment 5).
-- `gate.clear_pass` takes the repository and the checkout together, or neither (every pass). A repository without a
-  checkout raises, so no caller can clear by repository alone by mistake.
+  every pass (§2, Amendment 5).
+- `gate.clear_pass` takes the repository and the checkout together, or neither (every pass). Either one alone
+  raises, so no caller can clear by repository alone, or clear everything by mistake.
 - The reason file of a guard-started recorder and the status line are named the same way, so a refusal in one
   checkout relays that checkout's last recorder, not another's.
+- With no pass for the call's checkout, the guard now says "no pass is cached for this checkout".
 
 **Options considered.**
 
@@ -1595,8 +1598,9 @@ parallel fix of the same two faults (PR #256) found it, and that fix keyed the c
 - *Keep one pass per repository, and let a recorder skip its clear when the cached pass already holds for its own
   key.* The recorder would have to read before it clears, and one killed between the two could leave a pass it never
   judged. It also leaves the eviction itself, since the two checkouts' keys differ.
-- *Name the pass by the install digest instead of the checkout.* The guard would have to compute the digest before it
-  could find the file, on every call, where the checkout is already known from Amendment 5's root read.
+- *Name the pass by the install digest instead of the checkout.* The recorder clears its pass before it reads
+  anything (§2, "The order"), and it learns the digest only by reading, so it could not name the file it must clear
+  first. A pass for settings since changed would also never be cleared, since no later recorder names it.
 - *Give the worktree the main checkout's `settings.local.json`.* The file is the operator's and git ignores it. Copying
   it is a write E21 exists to judge, and other settings can still differ between checkouts.
 
@@ -1604,15 +1608,33 @@ parallel fix of the same two faults (PR #256) found it, and that fix keyed the c
 
 - A run that works in a new worktree pays one recorder run before its first write there, once, and then holds both
   passes.
-- Schema 4 passes, named by repository alone, are never read again. They go at the next session start, which clears
-  every pass and status line.
-- A removed worktree's pass stays until the next session start. No call names that checkout, so it is never read.
+- Schema 4 passes, named by repository alone, are never read again. They go at the next run session's start, which
+  clears every pass and status line; an interactive session's start clears nothing.
+- A removed worktree's pass stays until the next run session's start. No call names that checkout, so it is never
+  read.
 
-**Residuals.** Two checkouts that resolve to one real path share a pass, as one checkout would.
+**Residuals.**
 
-**Tests.** `test_enforcement_gate.CachesAPass` (a pass is its checkout's alone, two checkouts hold one each, clearing
-one leaves the other, a pass moved to another checkout's name is no pass, a repository cleared without its checkout is
-refused), `test_enforcement_recorder.GuardStarted` (a worktree has no pass until its own is written, the worktree's
-and the main checkout's passes both hold, and a pass for other settings in the same checkout is still said to be
-that) and `test_enforcement_recorder.Records` (a recorder leaves another checkout's pass of the same repository
-alone). Naming the pass by repository alone again fails six of them.
+- **A recorder that finds a row not shown no longer revokes another checkout's pass.** Some rows are facts about the
+  repository rather than the checkout, read only by a recorder and not in the key, such as a CI job's result at the
+  default-branch head. Before, any recorder that found one failing removed the repository's one pass. Now it removes
+  its own checkout's, and a sibling checkout's pass holds until its key or the epoch moves. It takes a server fact
+  that changes at an unchanged head within one session. Accepted by the operator (2026-12-22), rather than have a
+  failing recorder read every pass's body to find the repository's others.
+- Two checkouts that resolve to one real path share a pass, as one checkout would.
+
+**Tests.**
+
+- `test_enforcement_gate.CachesAPass`: a pass is its checkout's alone; two checkouts hold one each; clearing one
+  leaves the other; clearing every pass removes both; a pass moved to another checkout's name is no pass; a checkout
+  whose path is not UTF-8 holds its own pass; a repository or a checkout cleared without the other is refused.
+- `test_enforcement_recorder.GuardStarted`: a worktree has no pass until its own is written; the worktree's and the
+  main checkout's passes both hold; a pass for other settings in the same checkout is still said to be that.
+- `test_enforcement_recorder.Records` and `Clears`: a recorder leaves another checkout's pass of the same repository
+  alone; one that cannot name its repository, and the session-start clear, remove every checkout's pass.
+- `test_plan_gate.TheRecorderProcess`: another checkout's reason and status are not relayed as this one's.
+- Measured: making `cache_name` and the body ignore the checkout fails eight tests, the pass-is-its-checkout's,
+  moved, not-UTF-8 and clearing-one cases in `CachesAPass`, the leaves-another-checkout's case in `Records`, both
+  worktree cases in `GuardStarted`, and the reason-and-status case in `TheRecorderProcess`. Naming the reason and
+  status files by repository alone fails the reason-and-status test. Clearing nothing when no repository is given
+  fails the four clear-every-pass tests.

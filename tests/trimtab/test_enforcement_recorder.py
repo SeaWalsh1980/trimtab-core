@@ -153,6 +153,16 @@ class Records(RecorderWorld):
 
         self.assertFalse(gate.cached_pass(self.config, "other/repo", self.proj, PINNED))
 
+    def test_removes_every_checkouts_pass_when_the_repository_cannot_be_named(self):
+        checkouts = (self.tmp / "main", self.tmp / "worktree")
+        for checkout in checkouts:
+            plant_pass(self.config, PROJECT, PINNED, checkout=checkout)
+        git(self.proj, "remote", "set-url", "origin", "https://example.invalid/owner/project.git")
+
+        self.record(self.gh())
+
+        self.assertEqual([pass_file(self.config, PROJECT, c).exists() for c in checkouts], [False, False])
+
     def test_writes_a_status_when_the_repository_cannot_be_named(self):
         git(self.proj, "remote", "set-url", "origin", "https://example.invalid/owner/project.git")
 
@@ -503,6 +513,15 @@ class Clears(World):
         self.clear()
 
         self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, PINNED))
+
+    def test_clears_every_checkouts_pass(self):
+        checkouts = (self.tmp / "main", self.tmp / "worktree")
+        for checkout in checkouts:
+            plant_pass(self.config, PROJECT, PINNED, checkout=checkout)
+
+        self.clear()
+
+        self.assertEqual([pass_file(self.config, PROJECT, c).exists() for c in checkouts], [False, False])
 
     def test_clears_the_status_lines_with_the_passes(self):
         plant_pass(self.config, PROJECT, PINNED, checkout=self.proj)

@@ -755,6 +755,29 @@ class CachesAPass(unittest.TestCase):
         with self.assertRaises(GateError):
             gate.clear_pass(self.config, PROJECT)
 
+    def test_a_checkout_cleared_without_its_repository_is_refused(self):
+        plant_pass(self.config, PROJECT, PINNED)
+
+        with self.assertRaises(GateError):
+            gate.clear_pass(self.config, None, CHECKOUT)
+
+    def test_clearing_every_pass_removes_every_checkouts(self):
+        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, checkout=OTHER_CHECKOUT)
+
+        gate.clear_pass(self.config)
+
+        held = [gate.cached_pass(self.config, PROJECT, c, PINNED) for c in (CHECKOUT, OTHER_CHECKOUT)]
+        self.assertEqual(held, [False, False])
+
+    def test_a_checkout_whose_path_is_not_utf8_holds_its_own_pass(self):
+        undecodable = Path(os.fsdecode(b"/work/proj\xff"))
+        plant_pass(self.config, PROJECT, PINNED, checkout=undecodable)
+
+        held = [gate.cached_pass(self.config, PROJECT, c, PINNED) for c in (undecodable, CHECKOUT)]
+
+        self.assertEqual(held, [True, False])
+
     def test_a_pass_moved_to_another_checkouts_name_is_no_pass(self):
         # The pass records its checkout, so a file copied under another checkout's name is not that checkout's.
         plant_pass(self.config, PROJECT, PINNED)

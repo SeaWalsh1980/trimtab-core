@@ -163,7 +163,7 @@ def _holds(project: Path, environ: Mapping[str, str], start: bool) -> bool:
 def _say_start(problem: str, found: Start, reasons: list[str]) -> None:
     if found.outcome is Outcome.RUNNING:
         # The reasons on disk are the running one's own, not yet its last word.
-        _verdict(WAIT, f"a recorder is still running, perhaps another project's ({problem})")
+        _verdict(WAIT, f"a recorder is still running, perhaps another project's or checkout's ({problem})")
         return
     for reason in reasons:
         _say(f"the last recorder's outcome: {reason}")

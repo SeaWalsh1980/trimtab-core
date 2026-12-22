@@ -806,6 +806,16 @@ class TheRecorderProcess(unittest.TestCase):
 
         self.assertNotIn("theirs", self.stopped_refusal())
 
+    def test_another_checkouts_reason_and_status_are_not_given_as_this_ones(self):
+        # Each checkout has its own recorder: a worktree's refusal must not relay the main checkout's (Amendment 6).
+        other = self.tmp / "worktree"
+        guardstate.write(self.cache / guardgate.started_status(REPOSITORY, other), "not passed: E9: its reason\n")
+        guardstate.write(self.cache / (gate.cache_name(REPOSITORY, other) + ".status"), "not passed: E9: its status\n")
+
+        said = self.stopped_refusal()
+
+        self.assertEqual(("its reason" in said, "its status" in said), (False, False))
+
     def stopped_refusal(self):
         """A refusal that starts a recorder which does nothing, so it says only what was left before it."""
         with self.base(""):
