@@ -48,7 +48,7 @@ SERVER_JOB_ROW = "E22"  # the row whose project half is the server job itself
 PLAN_GATE_TEMPLATE = "templates/workflows/plan-gate.yml"  # the base file E22's project workflow is a copy of (ADR 0101)
 CHECKED_DIRS = ("hooks", "trimtab")
 CACHE_PARTS = ("enforcement",)
-CACHE_SCHEMA = 4
+CACHE_SCHEMA = 5  # 5: a pass names its checkout (ADR 0107)
 EPOCH = ".epoch"
 EPOCH_SHAPE = re.compile(r"[0-9a-f]{32}")
 SETTINGS_FILES = ("settings.json", "settings.local.json")
@@ -705,8 +705,16 @@ def _gather(reads: _Reads, repository: str, project: Path, instance_root: Path, 
 
 # --- the cache E21 reads -----------------------------------------------------------------
 
-def cache_name(repository: str) -> str:
-    return hashlib.sha256(repository.casefold().encode("utf-8")).hexdigest() + ".json"
+def checkout_of(project: Path) -> str:
+    """The project directory a pass belongs to, as the install digest reads it (its `.claude/settings*.json`)."""
+    return os.path.realpath(project)
+
+
+def cache_name(repository: str, project: Path) -> str:
+    """One pass per repository and checkout (ADR 0107): a worktree's settings differ from the main checkout's,
+    so each has its own key, and one name per repository made each checkout's recorder evict the other's pass."""
+    seed = repository.casefold() + "\0" + checkout_of(project)
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest() + ".json"
 
 
 def current_epoch(config: Path) -> str | None:
@@ -720,30 +728,33 @@ def current_epoch(config: Path) -> str | None:
     return text if text and EPOCH_SHAPE.fullmatch(text) else None
 
 
-def _body(repository: str, key: tuple[str, str, str, str], epoch: str) -> dict:
-    return {"schema_version": CACHE_SCHEMA, "repository": repository.casefold(), "trimtab_sha": key[0],
-            "base_sha": key[1], "default_head": key[2], "install_digest": key[3], "epoch": epoch}
+def _body(repository: str, project: Path, key: tuple[str, str, str, str], epoch: str) -> dict:
+    return {"schema_version": CACHE_SCHEMA, "repository": repository.casefold(), "checkout": checkout_of(project),
+            "trimtab_sha": key[0], "base_sha": key[1], "default_head": key[2], "install_digest": key[3],
+            "epoch": epoch}
 
 
-def record_pass(config: Path, repository: str, key: tuple[str, str, str, str], epoch: str) -> None:
+def record_pass(config: Path, repository: str, project: Path, key: tuple[str, str, str, str], epoch: str) -> None:
     """Cache a pass under `epoch`. Called only by the session-mode hook's recorder, and only on a pass."""
     if not EPOCH_SHAPE.fullmatch(epoch):
         raise GateError("a pass is written only under an epoch")
     directory = guardstate.directory(config, *CACHE_PARTS, create=True)
-    guardstate.write(directory / cache_name(repository),
-                     json.dumps(_body(repository, key, epoch), sort_keys=True) + "\n")
+    guardstate.write(directory / cache_name(repository, project),
+                     json.dumps(_body(repository, project, key, epoch), sort_keys=True) + "\n")
 
 
-def clear_pass(config: Path, repository: str | None = None) -> None:
-    """Remove the cached pass for `repository`, or every cached pass when it is None. A cache directory that
-    is there but not private raises GuardStateError: it cannot be trusted to hold no pass."""
+def clear_pass(config: Path, repository: str | None = None, project: Path | None = None) -> None:
+    """Remove the cached pass for `repository` in `project`, or every cached pass when either is None (a
+    recorder that could not name its checkout removes them all). A cache directory that is there but not
+    private raises GuardStateError: it cannot be trusted to hold no pass."""
     path = Path(config) / guardstate.ROOT
     for part in CACHE_PARTS:
         path = path / part
     if not os.path.lexists(path):
         return  # no directory, so no pass to remove
     directory = guardstate.directory(config, *CACHE_PARTS, create=False)
-    names = [cache_name(repository)] if repository else [p.name for p in directory.glob("*.json")]
+    one = repository is not None and project is not None
+    names = [cache_name(repository, project)] if one else [p.name for p in directory.glob("*.json")]
     for name in names:
         try:
             os.unlink(directory / name)
@@ -809,38 +820,51 @@ def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, 
         reads.close()
 
 
-def cached_body(config: Path, repository: str) -> dict | None:
+def cached_body(config: Path, repository: str, project: Path) -> dict | None:
     """The pass as it was written, or None where there is none this guard can read."""
     try:
         directory = guardstate.directory(config, *CACHE_PARTS, create=False)
-        text = guardstate.read(directory / cache_name(repository))
+        text = guardstate.read(directory / cache_name(repository, project))
         body = json.loads(text) if text is not None else None
     except (guardstate.GuardStateError, ValueError):
         return None
     return body if isinstance(body, dict) else None
 
 
-def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
-               git: tools.Git | None = None) -> bool:
-    """Whether the cache holds a pass for the current key. Anything unreadable is no pass (E21 refuses).
+# What a guard finds (ADR 0107). Only STALE starts a recorder: a key it could not build is no pass, but a
+# recorder started then would clear a pass that may well still hold, on the same failing network.
+HOLDS, STALE, UNKNOWN_KEY = "holds", "stale", "unknown-key"
+
+
+def pass_state(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
+               git: tools.Git | None = None) -> str:
+    """HOLDS when the cache holds a pass for the current key; STALE when it holds none, or one for another key;
+    UNKNOWN_KEY when the current key could not be built (an `ls-remote` that failed or timed out, an install
+    that cannot be read). Only HOLDS lets a call through (E21 refuses the rest).
 
     The lock and base come from the pass, and the key is then rebuilt and compared whole, so a pass is
     accepted only for the default-branch head `ls-remote` reports now and for this install's digest."""
-    body = cached_body(config, repository)
+    body = cached_body(config, repository, project)
     if body is None or not all(isinstance(body.get(k), str) for k in ("trimtab_sha", "base_sha")):
-        return False
+        return STALE
     try:
         key = pinned_key(repository, project, instance_root, code, config, git,
                          pinned=(body["trimtab_sha"], body["base_sha"]))
-        return cached_pass(config, repository, key)
     except (GateError, tools.ToolError, OSError, ValueError):
-        return False
+        return UNKNOWN_KEY
+    return HOLDS if cached_pass(config, repository, project, key) else STALE
 
 
-def cached_pass(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:
+def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
+               git: tools.Git | None = None) -> bool:
+    """Whether the cache holds a pass for the current key. Anything unreadable is no pass (E21 refuses)."""
+    return pass_state(repository, project, instance_root, code, config, git) == HOLDS
+
+
+def cached_pass(config: Path, repository: str, project: Path, key: tuple[str, str, str, str]) -> bool:
     """Whether a pass is cached for exactly this key under the current epoch. A missing, planted or malformed
     cache, a pass from an earlier epoch, or no epoch at all is no pass."""
     epoch = current_epoch(config)
     if epoch is None:
         return False
-    return cached_body(config, repository) == _body(repository, key, epoch)
+    return cached_body(config, repository, project) == _body(repository, project, key, epoch)

@@ -105,6 +105,28 @@ cp "$HOOKS/guard-paths.sh" "$HOOKS/session-mode.sh" "$HOOKS/run_module.py" "$GAT
 : > "$GATE_ROOT/trimtab/__init__.py"
 : > "$GATE_ROOT/trimtab/adapters/__init__.py"
 printf 'import sys\nsys.exit(0)\n' > "$GATE_ROOT/trimtab/adapters/plan_gate.py"
+# Two more copies whose adapter answers REPORT (exit 3) for every call (ADR 0107): one prints the adapter's
+# token, as plan_gate does for the real report; one does not, as an exit 3 from anything else would not.
+gate_copy() { # gate_copy <dir> <adapter source>
+  mkdir -p "$1/hooks" "$1/trimtab/adapters"
+  cp "$HOOKS/guard-paths.sh" "$HOOKS/session-mode.sh" "$HOOKS/run_module.py" "$1/hooks/"
+  : > "$1/trimtab/__init__.py"
+  : > "$1/trimtab/adapters/__init__.py"
+  printf '%s\n' "$2" > "$1/trimtab/adapters/plan_gate.py"
+}
+gate_copy "$CPTMP/gate-report" 'import sys
+print("trimtab-e21-report")
+sys.exit(3)'
+gate_copy "$CPTMP/gate-three" 'import sys
+sys.exit(3)'
+treport() { # treport <t helper> <its args>...  — in a run whose adapter calls the command the report
+  local h="$1"; shift
+  HOOKS="$CPTMP/gate-report/hooks" TRIMTAB_PLAN_RUN=1 "$h" "$@"
+}
+tthree() { # tthree <t helper> <its args>...  — in a run whose adapter exits 3 with no token
+  local h="$1"; shift
+  HOOKS="$CPTMP/gate-three/hooks" TRIMTAB_PLAN_RUN=1 "$h" "$@"
+}
 trun() { # trun <t helper> <its args>...  — the same case in an autonomous run, gate passed
   local h="$1"; shift
   HOOKS="$GATE_HOOKS" TRIMTAB_PLAN_RUN=1 "$h" "$@"
@@ -547,6 +569,15 @@ t guard-paths.sh 0 "bash sed -i against a live hook"          "$(j Bash "{\"comm
 trun t guard-paths.sh 2 "run: bash sed -i against a live hook"          "$(j Bash "{\"command\":\"sed -i s/x/y/ $CP_HOME/hooks/guard-paths.sh\"}")"
 t guard-paths.sh 0 "bash cat of a live rule (reads blocked too)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
 trun t guard-paths.sh 2 "run: bash cat of a live rule (reads blocked too)" "$(j Bash "{\"command\":\"cat $CP_REPO/rules/Example.md\"}")"
+# ADR 0107: the E21 report's first word, and only that word, is spared the strict scan.
+treport t guard-paths.sh 0 "run: the E21 report named through the live bin/"   "$(j Bash "{\"command\":\"$CP_HOME/bin/trimtab check-enforcement\"}")"
+tthree t guard-paths.sh 2 "run: an exit 3 without the adapter's token is a fault" "$(j Bash "{\"command\":\"$CP_HOME/bin/trimtab check-enforcement\"}")"
+trun t guard-paths.sh 2 "run: the report without the adapter's answer is scanned whole" "$(j Bash "{\"command\":\"$CP_HOME/bin/trimtab check-enforcement\"}")"
+treport t guard-paths.sh 2 "run: the report's --instance= value still meets the scan" "$(j Bash "{\"command\":\"/usr/bin/true check-enforcement --instance=$CP_HOME/hooks/x\"}")"
+treport t guard-paths.sh 2 "run: tab-separated words: the value still meets the scan" "$(j Bash "{\"command\":\"/usr/bin/true\\tcheck-enforcement\\t--instance=$CP_HOME/hooks/x\"}")"
+treport t guard-paths.sh 2 "run: a leading space spares nothing"               "$(j Bash "{\"command\":\" $CP_HOME/bin/trimtab check-enforcement\"}")"
+treport t guard-paths.sh 2 "run: a quoted first word spares nothing"           "$(j Bash "{\"command\":\"'$CP_HOME/bin/trimtab' check-enforcement\"}")"
+treport t guard-paths.sh 2 "run: the report's arguments still meet the deny lists" "$(j Bash "{\"command\":\"/usr/bin/true check-enforcement --instance $CPTMP/.env\"}")"
 t guard-paths.sh 2 "bash ls of the live config dir itself"    "$(j Bash "{\"command\":\"ls -la $CP_HOME\"}")"
 t guard-paths.sh 0 "bash tee into the live settings.json"     "$(j Bash "{\"command\":\"echo x | tee $CP_HOME/settings.json\"}")"
 trun t guard-paths.sh 2 "run: bash tee into the live settings.json"     "$(j Bash "{\"command\":\"echo x | tee $CP_HOME/settings.json\"}")"

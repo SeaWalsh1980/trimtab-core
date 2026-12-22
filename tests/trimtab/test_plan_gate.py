@@ -126,7 +126,7 @@ class RealGate:
                     patch.stop()
             directory = gate.guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
             gate.guardstate.write(directory / gate.EPOCH, "f" * 32)
-            gate.record_pass(self.config, self.REPOSITORY, armed_key, "f" * 32)
+            gate.record_pass(self.config, self.REPOSITORY, self.project, armed_key, "f" * 32)
 
     def patches(self):
         env = {"CLAUDE_CONFIG_DIR": str(self.config), "TRIMTAB_INSTANCE": str(self.instance),
@@ -489,6 +489,40 @@ class TheRecorderStart(unittest.TestCase):
     def test_a_project_with_no_origin_is_no_pass(self):
         self.assertFalse(guardgate.holds(self.tmp, start=False))
 
+    def launched_for(self, state):
+        """Whether a refused call that finds the gate in `state` launches a recorder."""
+        launched = []
+
+        class Capture:
+            def __init__(self, argv, **kw):
+                launched.append(argv)
+
+        with mock.patch.object(guardgate, "repository_of", lambda project, environ=None: "owner/proj"), \
+                mock.patch.object(guardgate.roots, "instance_root", lambda **kw: self.tmp), \
+                mock.patch.object(gate, "pass_state", lambda *a, **kw: state), \
+                mock.patch.object(guardgate.subprocess, "Popen", Capture):
+            held = guardgate.holds(self.tmp)
+        return held, len(launched)
+
+    def test_a_stale_pass_starts_a_recorder_and_a_key_that_cannot_be_read_does_not(self):
+        # A recorder clears the checkout's pass before it reads anything, so one started on a failed
+        # `ls-remote` would destroy a pass that may still hold (ADR 0107).
+        self.assertEqual([self.launched_for(s) for s in (gate.STALE, gate.UNKNOWN_KEY, gate.HOLDS)],
+                         [(False, 1), (False, 0), (True, 0)])
+
+    def test_the_recorder_a_guard_starts_is_bounded_in_time(self):
+        # Without a bound, a hung fetch held both locks for good and every later refused call started none.
+        launched = []
+
+        class Capture:
+            def __init__(self, argv, **kw):
+                launched.append(argv)
+
+        with mock.patch.object(guardgate.subprocess, "Popen", Capture):
+            guardgate.start_recorder(self.tmp)
+
+        self.assertEqual(launched[0][:4], [tools.trusted("timeout"), "-k", "5", "300"])
+
 
 class TheAdaptersEntryPoints(unittest.TestCase):
     """Both adapters block on a payload they cannot read (ADR 0001, SEC-2.5)."""
@@ -546,7 +580,7 @@ class TheKey(unittest.TestCase):
         """Write a pass as the recorder does, under a current epoch."""
         directory = gate.guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
         gate.guardstate.write(directory / gate.EPOCH, epoch)
-        gate.record_pass(self.config, "owner/proj", key or self.key(), epoch)
+        gate.record_pass(self.config, "owner/proj", self.code, key or self.key(), epoch)
 
     def test_the_key_names_the_lock_the_base_the_head_and_the_install_digest_in_that_order(self):
         got = self.key()
@@ -576,6 +610,29 @@ class TheKey(unittest.TestCase):
 
         with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: self.head):
             self.assertFalse(gate.pass_holds("owner/proj", self.code, self.code, self.code, self.config))
+
+    def test_a_key_that_cannot_be_read_is_told_apart_from_a_stale_pass(self):
+        # Only a stale pass, or none, starts a recorder: a recorder started on a failed `ls-remote` would clear a
+        # pass that may still hold, on the same failing network (ADR 0107).
+        self.arm()
+
+        def unreachable(git, repo, auth=None):
+            raise gate.GateError("the default-branch head could not be read (timed out)")
+
+        states = []
+        for head in (unreachable, lambda git, repo, auth=None: "9" * 40, lambda git, repo, auth=None: self.head):
+            with mock.patch.object(gate, "remote_head", head):
+                states.append(gate.pass_state("owner/proj", self.code, self.code, self.code, self.config))
+
+        self.assertEqual(states, [gate.UNKNOWN_KEY, gate.STALE, gate.HOLDS])
+
+    def test_no_pass_for_this_checkout_is_stale(self):
+        self.arm()
+        elsewhere = self.tmp / "worktree"
+        elsewhere.mkdir()
+
+        with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: self.head):
+            self.assertEqual(gate.pass_state("owner/proj", elsewhere, self.code, self.code, self.config), gate.STALE)
 
     def test_no_cached_pass_is_no_pass(self):
         with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: self.head):
@@ -784,6 +841,20 @@ class TheHookBranch(unittest.TestCase):
                              {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": str(config)})
 
         self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_under_the_harness_override_the_report_is_scanned_whole(self):
+        # HOOK_ALLOW_HARNESS=1 skips E21, so no adapter names the command the report and nothing is spared: a
+        # run the operator launched for harness work names the report outside the live control plane, or
+        # exports HOOK_ALLOW_PATHS (ADR 0107).
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self.installed(tmp)
+            done = self.hook({"tool_name": "Bash", "cwd": tmp,
+                              "tool_input": {"command": f"{config}/bin/trimtab check-enforcement"}},
+                             {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": str(config),
+                              "HOOK_ALLOW_HARNESS": "1"})
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("control plane", done.stderr)
 
     def test_the_reports_arguments_still_meet_the_control_plane_scan(self):
         # Only the first word is exempt: an option's value naming the control plane is refused as before.

@@ -20,6 +20,7 @@ from trimtab.enforcement import gate, manifest, record, tools
 from trimtab.enforcement.gate import Facts, GateError
 
 PROJECT = "owner/project"
+CHECKOUT_DIR = Path("/work/project")  # the checkout a pass belongs to (ADR 0107)
 INSTANCE_REPO = "owner/instance"
 BASE_REPO = "owner/core"
 ADR_DIR = "docs/" + "adr/"  # in two pieces: the citation test reads a whole path as a citation
@@ -88,18 +89,18 @@ def facts(**overrides):
     return Facts(**base)
 
 
-def plant_pass(config, repository, key, epoch=None):
+def plant_pass(config, repository, key, epoch=None, project=None):
     """A pass as the recorder writes it, under the current epoch (made if there is none)."""
     epoch = epoch or gate.current_epoch(config)
     if epoch is None:
         epoch = os.urandom(16).hex()
         guardstate.write(guardstate.directory(config, *gate.CACHE_PARTS, create=True) / gate.EPOCH, epoch)
-    gate.record_pass(config, repository, key, epoch)
+    gate.record_pass(config, repository, project or CHECKOUT_DIR, key, epoch)
     return epoch
 
 
-def pass_file(config, repository):
-    return config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(repository)
+def pass_file(config, repository, project=None):
+    return config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(repository, project or CHECKOUT_DIR)
 
 
 def problems(results):
@@ -638,66 +639,66 @@ class CachesAPass(unittest.TestCase):
     def test_reads_back_the_pass_it_wrote(self):
         plant_pass(self.config, PROJECT, PINNED)
 
-        self.assertTrue(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertTrue(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_a_pass_for_any_other_key_part_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         others = [tuple("e" * len(v) if i == n else v for i, v in enumerate(PINNED)) for n in range(4)]
 
-        self.assertEqual([gate.cached_pass(self.config, PROJECT, k) for k in others], [False] * 4)
+        self.assertEqual([gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, k) for k in others], [False] * 4)
 
     def test_clearing_removes_the_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
-        gate.clear_pass(self.config, PROJECT)
+        gate.clear_pass(self.config, PROJECT, CHECKOUT_DIR)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_a_pass_from_an_earlier_epoch_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         guardstate.write(guardstate.directory(self.config, *gate.CACHE_PARTS, create=False) / gate.EPOCH,
                          os.urandom(16).hex())  # a later session started
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_no_epoch_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         os.unlink(guardstate.directory(self.config, *gate.CACHE_PARTS, create=False) / gate.EPOCH)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_writes_no_pass_without_an_epoch(self):
         with self.assertRaises(GateError):
-            gate.record_pass(self.config, PROJECT, PINNED, "")
+            gate.record_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED, "")
 
     def test_clearing_with_nothing_cached_is_harmless(self):
-        gate.clear_pass(self.config, PROJECT)
+        gate.clear_pass(self.config, PROJECT, CHECKOUT_DIR)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_no_cache_is_no_pass(self):
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_a_malformed_cache_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
-        path = self.config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(PROJECT)
+        path = self.config / guardstate.ROOT / gate.CACHE_PARTS[0] / gate.cache_name(PROJECT, CHECKOUT_DIR)
         path.write_text("{")
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_a_planted_symlink_is_no_pass(self):
         epoch = plant_pass(self.config, "other/repo", PINNED)
         directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
         real = self.config / "elsewhere.json"
-        real.write_text(json.dumps(gate._body(PROJECT, PINNED, epoch)))
-        (directory / gate.cache_name(PROJECT)).symlink_to(real)
+        real.write_text(json.dumps(gate._body(PROJECT, CHECKOUT_DIR, PINNED, epoch)))
+        (directory / gate.cache_name(PROJECT, CHECKOUT_DIR)).symlink_to(real)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
     def test_a_directory_others_can_write_is_no_pass(self):
         plant_pass(self.config, PROJECT, PINNED)
         os.chmod(self.config / guardstate.ROOT, 0o777)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, CHECKOUT_DIR, PINNED))
 
 
 class TheCommand(World):

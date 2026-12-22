@@ -23,6 +23,10 @@ autonomous run that is still refused; the other 2 are the old routine probes,
 replaced by a new one (decision 6). The CI step that runs the base branch's
 matrix against this change is red by design.
 
+Narrowed by [ADR 0107](0107-the-e21-report-passes-guard-paths.md): an autonomous run's strict
+control-plane scan spares the first word of the E21 report, and only that word, when the E21 adapter
+names the command the report.
+
 ## Context
 
 **The principle being removed.** Since ADR 0002, guard-paths has refused any

@@ -1001,12 +1001,13 @@ case "$tool" in
       gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
       gp_bound=()
       command -v timeout >/dev/null 2>&1 && gp_bound=(timeout -k 1 "$gp_left")
-      ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
-        "$gp_runner" "$gp_real/.." trimtab.adapters.plan_gate <<<"$payload"
+      gp_out=$(${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
+        "$gp_runner" "$gp_real/.." trimtab.adapters.plan_gate <<<"$payload")
       gp_rc=$?
-      # 3: allowed, and the command is the gate's own report. Its first word, the installed bin/trimtab,
-      # is then spared the strict control-plane scan below, and nothing else is (ADR 0107).
-      (( gp_rc == 3 )) && { gp_report=1; gp_rc=0; }
+      # 3 with the adapter's token on stdout: allowed, and the command is the gate's own report. Its first
+      # word, the installed bin/trimtab, is then spared the strict control-plane scan below, and nothing
+      # else is (ADR 0107). A 3 without the token came from something else, and is a fault.
+      (( gp_rc == 3 )) && [[ "$gp_out" == trimtab-e21-report ]] && { gp_report=1; gp_rc=0; }
       if (( gp_rc != 0 )); then
         # The adapter printed its reason; any other non-zero is a fault, and blocks.
         (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3)" >&2
@@ -1592,8 +1593,10 @@ if [[ -n "$cmd" ]]; then
   }
   # The E21 report's first word is the installed bin/trimtab, inside the live control plane; the E21
   # message names it as the one command left, so the strict scan spares that word, and only that word.
-  # A command that does not start with it as plain text (leading space, quotes) is spared nothing.
-  gp_first="${cmd%% *}"
+  # The word ends at any whitespace, as shlex ends it in plan_gate (a tab included). A command that does not
+  # start with it as plain text (leading whitespace, a quote or a backslash in it) is spared nothing.
+  gp_first="${cmd%%[[:space:]]*}"
+  [[ "$gp_first" == *[\'\"\\]* ]] && gp_first=""
   gp_cp_cmd="$cmd"
   (( gp_report )) && gp_cp_cmd="${cmd#"$gp_first"}"
 
@@ -1632,7 +1635,7 @@ if [[ -n "$cmd" ]]; then
     check_path "$tok" "shell command referencing"
     [[ "$tok" == *[\*\?\[]* ]] && dl_glob_check "$tok"
     (( gp_strict )) || continue
-    (( gp_report && gp_tok_n == 1 )) && [[ "$tok" == "$gp_first" ]] && continue
+    (( gp_report && gp_tok_n == 1 )) && [[ -n "$gp_first" && "$tok" == "$gp_first" ]] && continue
     # Relative tokens resolve against the hook's cwd, which the whole-string
     # scan above cannot do.
     cp_check "$tok" "shell command referencing"

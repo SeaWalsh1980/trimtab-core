@@ -62,12 +62,12 @@ class Records(World):
 
     def status(self, name=None):
         directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=False)
-        return guardstate.read(directory / ((name or gate.cache_name(PROJECT)) + enforcement_record.STATUS_SUFFIX))
+        return guardstate.read(directory / ((name or gate.cache_name(PROJECT, self.proj)) + enforcement_record.STATUS_SUFFIX))
 
     def test_caches_a_pass_when_every_row_is_shown(self):
         self.record(self.gh())
 
-        self.assertTrue(gate.cached_pass(self.config, PROJECT, self.key()))
+        self.assertTrue(gate.cached_pass(self.config, PROJECT, self.proj, self.key()))
 
     def test_fetches_the_configured_repository_from_github(self):
         self.record(self.gh())
@@ -79,7 +79,7 @@ class Records(World):
 
         self.record(self.gh())
 
-        self.assertTrue(gate.cached_pass(self.config, PROJECT, self.key_from_fetch()))
+        self.assertTrue(gate.cached_pass(self.config, PROJECT, self.proj, self.key_from_fetch()))
 
     def key_from_fetch(self):
         git(self.proj, "update-ref", "refs/remotes/origin/main", self.head)
@@ -96,7 +96,7 @@ class Records(World):
 
         self.record(self.gh(failing="E3"))
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, key))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, key))
 
     def test_names_the_rows_not_shown(self):
         self.record(self.gh(failing="E3"))
@@ -109,7 +109,7 @@ class Records(World):
 
         self.record(self.gh(server_head="e" * 40))
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, key))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, key))
 
     def test_removes_an_earlier_pass_on_an_unexpected_error(self):
         self.record(self.gh())
@@ -118,7 +118,7 @@ class Records(World):
         with mock.patch.object(gate, "decide", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
             self.record(self.gh())
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, key))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, key))
 
     def test_removes_an_earlier_pass_when_terminated(self):
         self.record(self.gh())
@@ -130,15 +130,15 @@ class Records(World):
         with mock.patch.object(gate, "gather", killed), self.assertRaises(SystemExit):
             self.record(self.gh())
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, key))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, key))
 
     def test_removes_every_pass_when_the_repository_cannot_be_named(self):
-        plant_pass(self.config, "other/repo", PINNED)
+        plant_pass(self.config, "other/repo", PINNED, project=self.proj)
         git(self.proj, "remote", "set-url", "origin", "https://example.invalid/owner/project.git")
 
         self.record(self.gh())
 
-        self.assertFalse(gate.cached_pass(self.config, "other/repo", PINNED))
+        self.assertFalse(gate.cached_pass(self.config, "other/repo", self.proj, PINNED))
 
     def test_writes_a_status_when_the_repository_cannot_be_named(self):
         git(self.proj, "remote", "set-url", "origin", "https://example.invalid/owner/project.git")
@@ -155,16 +155,30 @@ class Records(World):
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}):
             enforcement_record.record(self.proj)
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, key))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, key))
 
     def test_leaves_another_projects_pass_alone(self):
-        plant_pass(self.config, "other/repo", PINNED)
-        before = pass_file(self.config, "other/repo").read_bytes()
+        plant_pass(self.config, "other/repo", PINNED, project=self.proj)
+        before = pass_file(self.config, "other/repo", self.proj).read_bytes()
 
         self.record(self.gh(failing="E3"))
 
         # A recorder removes only its own project's pass; the new epoch, not a deletion, retires the other.
-        self.assertEqual(pass_file(self.config, "other/repo").read_bytes(), before)
+        self.assertEqual(pass_file(self.config, "other/repo", self.proj).read_bytes(), before)
+
+    def test_leaves_another_checkouts_pass_of_the_same_repository_alone(self):
+        # A worktree's settings differ from the main checkout's, so each holds its own pass. With one pass per
+        # repository, each checkout's recorder deleted the other's and a run alternating between them was
+        # refused on every switch (ADR 0107).
+        worktree = self.tmp / "worktree"
+        worktree.mkdir()
+        plant_pass(self.config, PROJECT, PINNED, project=worktree)
+        before = pass_file(self.config, PROJECT, worktree).read_bytes()
+
+        self.record(self.gh())
+
+        self.assertEqual((pass_file(self.config, PROJECT, worktree).read_bytes(),
+                          gate.cached_pass(self.config, PROJECT, self.proj, self.key())), (before, True))
 
     def test_writes_no_pass_when_a_later_session_started_a_new_epoch(self):
         fetch = self.git.fetch_clean
@@ -194,7 +208,7 @@ class Records(World):
         with mock.patch.object(gate, "record_pass", write_then_new_session):
             line = self.record(self.gh())
 
-        self.assertEqual((line.startswith("not passed"), gate.cached_pass(self.config, PROJECT, self.key())),
+        self.assertEqual((line.startswith("not passed"), gate.cached_pass(self.config, PROJECT, self.proj, self.key())),
                          (True, False))
 
     def test_a_new_session_between_the_check_and_the_write_leaves_no_pass(self):
@@ -207,13 +221,13 @@ class Records(World):
             self.new_epoch()
             gate.clear_pass(self.config, None)
             real(*args)
-            seen.append(gate.cached_pass(self.config, PROJECT, self.key()))  # what a guard sees in the window
+            seen.append(gate.cached_pass(self.config, PROJECT, self.proj, self.key()))  # what a guard sees in the window
 
         seen = []
         with mock.patch.object(gate, "record_pass", new_session_then_write):
             line = self.record(self.gh())
 
-        self.assertEqual((line.startswith("not passed"), seen, pass_file(self.config, PROJECT).exists()),
+        self.assertEqual((line.startswith("not passed"), seen, pass_file(self.config, PROJECT, self.proj).exists()),
                          (True, [False], False))
 
     def test_writes_no_pass_with_no_epoch(self):
@@ -228,7 +242,7 @@ class Records(World):
         self.assertIn("no epoch", self.record(self.gh(), epoch=None))
 
     def test_has_no_pass_when_it_starts_reading(self):
-        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, project=self.proj)
         seen = []
         real = gate.gather
 
@@ -277,23 +291,23 @@ class Clears(World):
             enforcement_record.clear(self.proj)
 
     def test_clears_every_pass_whatever_origin_names(self):
-        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, project=self.proj)
         git(self.proj, "remote", "set-url", "origin", "https://github.com/other/repo.git")  # pointed elsewhere
 
         self.clear()
 
-        self.assertFalse(gate.cached_pass(self.config, PROJECT, PINNED))
+        self.assertFalse(gate.cached_pass(self.config, PROJECT, self.proj, PINNED))
 
     def test_clears_the_status_lines_with_the_passes(self):
-        plant_pass(self.config, PROJECT, PINNED)
-        enforcement_record._status(self.config, PROJECT, "passed")
+        plant_pass(self.config, PROJECT, PINNED, project=self.proj)
+        enforcement_record._status(self.config, PROJECT, self.proj, "passed")
 
         self.clear()
 
         self.assertEqual(list((self.config / guardstate.ROOT / gate.CACHE_PARTS[0]).glob("*.status")), [])
 
     def test_refuses_to_leave_passes_in_a_directory_others_can_write(self):
-        plant_pass(self.config, PROJECT, PINNED)
+        plant_pass(self.config, PROJECT, PINNED, project=self.proj)
         os.chmod(self.config / guardstate.ROOT / gate.CACHE_PARTS[0], 0o777)
 
         with self.assertRaises(guardstate.GuardStateError):
@@ -310,8 +324,9 @@ class TheHookClearsFirst(unittest.TestCase):
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
         self.config = self.tmp / "config"
         self.config.mkdir()
-        plant_pass(self.config, "other/repo", PINNED)
-        (self.tmp / "project").mkdir()
+        self.proj = self.tmp / "project"
+        self.proj.mkdir()
+        plant_pass(self.config, "other/repo", PINNED, project=self.proj)
 
     def run_hook(self, path="/usr/bin:/bin", **env):
         payload = json.dumps({"cwd": str(self.tmp / "project"), "session_id": "s1"})
@@ -326,12 +341,12 @@ class TheHookClearsFirst(unittest.TestCase):
     def test_a_run_session_starts_with_no_pass(self):
         self.run_hook(TRIMTAB_PLAN_RUN="1")
 
-        self.assertFalse(gate.cached_pass(self.config, "other/repo", PINNED))
+        self.assertFalse(gate.cached_pass(self.config, "other/repo", self.proj, PINNED))
 
     def test_an_interactive_session_touches_no_pass(self):
         self.run_hook()
 
-        self.assertTrue(gate.cached_pass(self.config, "other/repo", PINNED))
+        self.assertTrue(gate.cached_pass(self.config, "other/repo", self.proj, PINNED))
 
     def test_a_run_session_starts_a_new_epoch_the_recorder_reads(self):
         self.run_hook(TRIMTAB_PLAN_RUN="1")

@@ -22,6 +22,8 @@ from trimtab.enforcement import gate, tools
 
 MODULE = "trimtab.adapters.enforcement_record"
 RECORD = "record"  # its subcommand, as hooks/session-mode.sh names it
+RECORDER_SECONDS = 300  # the bound hooks/session-mode.sh gives its recorder (`timeout -k 5 300`)
+RECORDER_KILL_AFTER = 5
 START_LOCK = "recorder.start"
 RECORDER_LOCK = ".lock"  # the lock the recorder holds for its whole run (adapters/enforcement_record)
 RUNNER = "run_module.py"
@@ -50,8 +52,15 @@ def holds(project: Path, environ: Mapping[str, str] = os.environ, *, start: bool
         code = roots.code_root()
     except roots.InstanceError:
         return False
-    if gate.pass_holds(repository, project, instance_root, code, config, tools.Git(environ=environ)):
+    state = gate.pass_state(repository, project, instance_root, code, config, tools.Git(environ=environ))
+    if state == gate.HOLDS:
         return True
+    if state == gate.UNKNOWN_KEY:
+        # The key could not be built (a failed or slow `ls-remote`): a recorder would clear this checkout's
+        # pass before reading anything, and a pass that still holds would be lost to one network blip.
+        print("trimtab: the enforcement gate's current key could not be read (the default-branch head or the "
+              "install); no recorder was started", file=sys.stderr)
+        return False
     if start:
         if start_recorder(project, environ):
             print("trimtab: the enforcement gate has not passed; a recorder was started", file=sys.stderr)
@@ -105,7 +114,10 @@ def start_recorder(project: Path, environ: Mapping[str, str] = os.environ) -> bo
             return False
         # `record` with no epoch: the recorder takes the one current when it starts. Without the subcommand
         # the module's entry reads the project as one, and exits 0 having written nothing.
-        argv = [tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
+        # Bounded as hooks/session-mode.sh bounds its recorder: a hung fetch would otherwise hold both locks
+        # for good, and every later refused call would find "one running" and start none (ADR 0107).
+        argv = [tools.trusted("timeout"), "-k", str(RECORDER_KILL_AFTER), str(RECORDER_SECONDS),
+                tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
                 str(runner), str(roots.code_root()), MODULE, RECORD, str(project)]
         with open(os.devnull, "wb") as quiet:
             # The child inherits the lock and holds it for its life, so a refused call that arrives while it

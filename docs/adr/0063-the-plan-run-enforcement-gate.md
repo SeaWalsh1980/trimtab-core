@@ -16,6 +16,10 @@ PRs of their own, made by the operator: registering the review recorder (E11) in
 `settings.base.json`, and a consuming project adopting the E22 workflow. Until each lands, E20
 reads its row as not shown, so no run starts.
 
+Amended by [ADR 0107](0107-the-e21-report-passes-guard-paths.md): a pass is named by repository and
+checkout, not repository alone (§2); a guard starts a recorder only on a stale or missing pass, under the
+SessionStart recorder's bound; and the E21 report's first word is spared guard-paths' strict scan (§3).
+
 ## Context
 
 The doctrine record moves every plan-run mechanism out of rule text into rows that a hook,
