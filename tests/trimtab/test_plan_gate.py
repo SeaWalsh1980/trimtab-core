@@ -6,8 +6,10 @@ as the whole command, and guard-github refuses everything that reaches GitHub. A
 pass starts the recorder, at most one at a time.
 """
 
+import errno
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -52,12 +54,14 @@ class ReportsOnly(unittest.TestCase):
                 self.assertTrue(plan_gate.reports_only(command, self.code))
 
     def test_only_the_subcommands_own_options_and_their_values_may_follow(self):
-        for tail in ("--server", "--repository owner/proj", "--repo . --server", "--instance /x",
+        for tail in ("--repository owner/proj", "--repo . --repository owner/proj", "--instance /x",
                      "--repository=owner/proj"):
             with self.subTest(tail):
                 self.assertTrue(plan_gate.reports_only(f"{self.installed} check-enforcement {tail}", self.code))
-        for tail in ("extra", "--bogus", "--repo", "--repo --server", "--server extra", "-x",
-                     "--repository a b"):
+        # --server is CI's, and bin/trimtab takes its programs from PATH there: a run may not name it.
+        for tail in ("extra", "--bogus", "--repo", "--repo --server", "--server", "--server extra", "--server=1",
+                     "--repo . --server", "-x",
+                     "--serv", "--repository a b"):
             with self.subTest(tail):
                 self.assertFalse(plan_gate.reports_only(f"{self.installed} check-enforcement {tail}",
                                                         self.code))
@@ -94,7 +98,7 @@ class ReportsOnly(unittest.TestCase):
                 self.assertFalse(plan_gate.reports_only(command, self.code))
 
     def test_a_carriage_return_after_the_subcommand_is_not(self):
-        for tail in ("\r", "\r--server"):
+        for tail in ("\r", "\r--repo ."):
             with self.subTest(tail):
                 self.assertFalse(plan_gate.reports_only(f"{self.installed} check-enforcement{tail}", self.code))
 
@@ -364,8 +368,11 @@ class TheResumeCheckOnEveryWrite(unittest.TestCase):
         self.assertIn("cannot be read", message)
 
 
+OWN_PROJECT = object()  # the call names the project's own directory
+
+
 class GuardGithubHalf(unittest.TestCase):
-    def decide(self, command, holds=False, run=True, branch=BRANCH):
+    def decide(self, command, holds=False, run=True, branch=BRANCH, where=OWN_PROJECT):
         from test_guard_github_plan_acts import GIT, HEAD_REF, PUSH_REF, answered_facts
         from trimtab import planguard
 
@@ -381,7 +388,8 @@ class GuardGithubHalf(unittest.TestCase):
         for patch in patches:
             patch.start()
         try:
-            return guard_github.decide({"tool_name": "Bash", "cwd": str(found.project),
+            return guard_github.decide({"tool_name": "Bash",
+                                        "cwd": str(found.project) if where is OWN_PROJECT else where,
                                         "tool_input": {"command": command}}, plan)
         finally:
             for patch in reversed(patches):
@@ -409,6 +417,15 @@ class GuardGithubHalf(unittest.TestCase):
     def test_a_passing_gate_lets_the_rows_decide(self):
         self.assertEqual(self.decide("gh pr view 7", holds=True)[0], guard_github.ALLOW)
 
+    def test_the_report_is_not_excepted_where_the_call_names_no_directory(self):
+        # As guard-paths: a relative path must not be resolved against the hook process's own directory.
+        code = roots.code_root()
+        for where in ("relative", "", None):
+            for command in ("bin/trimtab check-enforcement", f"{(code / 'bin/trimtab').resolve()} check-enforcement"):
+                with self.subTest(where=where, command=command), \
+                        mock.patch.object(guard_github.os, "getcwd", lambda: str(code)):
+                    self.assertEqual(self.decide(command, where=where)[0], guard_github.BLOCK)
+
 
 class TheRefusalsNextStep(unittest.TestCase):
     """A blocked run acts on the refusal's text alone, so what it says to do must be possible and right."""
@@ -419,11 +436,23 @@ class TheRefusalsNextStep(unittest.TestCase):
         _, github = GuardGithubHalf.decide(self, "gh pr view 7")
         return {"guard-paths": paths, "guard-github": github}
 
-    def test_each_says_to_wait_and_retry_before_the_operator_is_needed(self):
+    def test_each_gives_each_verdict_its_own_action(self):
+        # TheRecorderProcess shows that `holds` gives exactly one of the three for each cause.
         for guard, message in self.messages().items():
             with self.subTest(guard):
-                self.assertIn("retry the same call once", message)
-                self.assertLess(message.index("retry the same call once"), message.index("operator"))
+                stop, retry, wait = (message.split(f"`{verdict}`: ")[1].split(". ")[0]
+                                     for verdict in (guardgate.STOP, guardgate.RETRY, guardgate.WAIT))
+
+                self.assertTrue(stop.startswith("stop now"), stop)
+                self.assertIn("check-enforcement", retry)
+                self.assertTrue(retry.endswith("make the same call once more"), retry)
+                self.assertIn("up to five times", wait)
+                self.assertIn("does not use up the one retry", wait)
+
+    def test_each_gives_the_run_a_way_to_wait_that_is_not_refused(self):
+        for guard, message in self.messages().items():
+            with self.subTest(guard):
+                self.assertIn("`sleep` is refused", message)
 
     def test_the_command_each_gives_is_the_one_the_gate_allows(self):
         for guard, message in self.messages().items():
@@ -433,17 +462,13 @@ class TheRefusalsNextStep(unittest.TestCase):
                 self.assertTrue(plan_gate.reports_only(command, Path("/")), command)
                 self.assertIn("--repository ", command)
 
-    def test_each_reads_both_verdicts_the_last_line_above_can_give(self):
-        # TheRecorderProcess shows that `holds` gives exactly one of them for each cause.
-        for guard, message in self.messages().items():
-            with self.subTest(guard):
-                self.assertIn(f"`{guardgate.RETRY}`", message)
-                self.assertIn(f"`{guardgate.STOP}`", message)
-
     def test_each_ends_in_stopping_whatever_the_report_says(self):
         for guard, message in self.messages().items():
             with self.subTest(guard):
-                self.assertLess(message.index("check-enforcement"), message.index("Then stop"))
+                last = message[message.index("Refused again after that: stop"):]
+
+                self.assertIn("even if it shows every row", last)
+                self.assertIn("`git fetch`, which is refused here too", last)
 
     def test_with_no_report_command_the_next_step_still_ends_in_stopping(self):
         for report in (None, Path("/a base/bin/trimtab")):  # the second is a path the gate would refuse
@@ -451,7 +476,7 @@ class TheRefusalsNextStep(unittest.TestCase):
                 message = guardgate.next_steps("HOOK_ALLOW_X")
 
                 self.assertNotIn("check-enforcement", message)
-                self.assertIn("Then stop", message)
+                self.assertIn("Refused again after that: stop", message)
 
     def test_each_names_the_narrowest_override_of_its_own_half(self):
         found = self.messages()
@@ -459,6 +484,12 @@ class TheRefusalsNextStep(unittest.TestCase):
         self.assertIn("HOOK_ALLOW_HARNESS=1", found["guard-paths"])  # HOOK_ALLOW_PATHS lifts the deny lists too
         self.assertNotIn("HOOK_ALLOW_PATHS", found["guard-paths"])
         self.assertIn("HOOK_ALLOW_GITHUB=1", found["guard-github"])
+
+    def test_each_says_what_else_its_override_lifts(self):
+        found = self.messages()
+
+        self.assertIn("the write allowlist and the plan's write scope", found["guard-paths"])
+        self.assertIn("every other guard-github rule", found["guard-github"])
 
 
 def report_in(message):
@@ -585,8 +616,48 @@ class TheRecorderStart(unittest.TestCase):
         with mock.patch.object(guardgate.roots, "code_root", lambda: self.tmp):
             found = guardgate.start_recorder(self.tmp, REPOSITORY)
 
-        self.assertEqual(found.outcome, FAILED)
+        self.assertEqual((found.outcome, found.retry), (FAILED, False))
         self.assertIn(guardgate.RUNNER, found.detail)
+
+    def test_a_failed_start_is_worth_a_retry_only_where_the_fault_may_pass(self):
+        def failing(err):
+            def popen(*args, **kw):
+                raise err
+            return mock.patch.object(guardgate.subprocess, "Popen", popen)
+
+        for err, retry in ((OSError(errno.EAGAIN, "busy"), True), (PermissionError(errno.EACCES, "no"), False)):
+            with self.subTest(err), failing(err):
+                self.assertEqual(guardgate.start_recorder(self.tmp, REPOSITORY).retry, retry)
+        with mock.patch.object(guardgate.tools, "trusted", side_effect=tools.ToolError("no python3")):
+            self.assertFalse(guardgate.start_recorder(self.tmp, REPOSITORY).retry)
+
+    def test_a_lock_that_fails_for_another_reason_is_not_called_a_running_recorder(self):
+        real = guardgate.fcntl.flock
+
+        def flock(handle, how):
+            if os.path.samestat(os.fstat(handle), os.stat(directory / guardgate.RECORDER_LOCK)):
+                raise OSError(errno.ENOLCK, "no locks available")
+            return real(handle, how)
+
+        directory = guardstate.directory(self.tmp, *gate.CACHE_PARTS, create=True)
+        (directory / guardgate.RECORDER_LOCK).touch(mode=0o600)
+        with mock.patch.object(guardgate.fcntl, "flock", flock):
+            self.assertEqual(guardgate.start_recorder(self.tmp, REPOSITORY).outcome, FAILED)
+
+    def test_a_recorder_is_stopped_at_its_time_limit(self):
+        # It holds both locks for its life, so one that never ends would keep every later one from starting.
+        code = self.tmp / "code"
+        (code / "hooks").mkdir(parents=True)
+        (code / "hooks" / guardgate.RUNNER).write_text("import time\ntime.sleep(60)\n")
+        with mock.patch.object(guardgate.roots, "code_root", lambda: code), \
+                mock.patch.object(guardgate, "RECORDER_SECONDS", 1):
+            guardgate.start_recorder(self.tmp, REPOSITORY)
+            for _ in range(100):
+                if guardgate.start_recorder(self.tmp, "owner/other").outcome is not RUNNING:
+                    return
+                time.sleep(0.1)
+
+        self.fail("the recorder was still running after ten times its limit")
 
     def test_a_directory_with_no_github_project_says_not_to_retry(self):
         subprocess.run(["git", "init", "-q", str(self.tmp / "no-origin")], check=True)
@@ -595,6 +666,9 @@ class TheRecorderStart(unittest.TestCase):
                 guardgate.holds(project)
 
                 self.assertIn(guardgate.STOP, said.getvalue())
+
+
+GH_AUTH = tools.GhAuth  # the real one, for a case that fakes the gh it runs
 
 
 def slow_root():
@@ -623,8 +697,10 @@ class TheRecorderProcess(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config),
                                                "TRIMTAB_INSTANCE": str(make_instance(self.tmp)),
                                                guardgate.SWITCH: "1"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        no_token = mock.patch.object(tools, "GhAuth", side_effect=tools.ToolError("no gh in a test"))
+        for patch in (patcher, no_token):  # the machine's own gh is never asked for a token (TST-1)
+            patch.start()
+            self.addCleanup(patch.stop)
         self.cache = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
         guardstate.write(self.cache / gate.EPOCH, "f" * 32)
 
@@ -785,7 +861,8 @@ class TheRecorderProcess(unittest.TestCase):
     def verdict(self, said, expected):
         """The last line of `said`, once shown to be the only one with a verdict, and that to be `expected`."""
         lines = said.strip().splitlines()
-        given = [(n, word) for n, line in enumerate(lines) for word in (guardgate.RETRY, guardgate.STOP) if word in line]
+        given = [(n, word) for n, line in enumerate(lines)
+                 for word in (guardgate.RETRY, guardgate.STOP, guardgate.WAIT) if word in line]
         self.assertEqual(given, [(len(lines) - 1, expected)], said)
         return lines[-1]
 
@@ -804,7 +881,105 @@ class TheRecorderProcess(unittest.TestCase):
 
     def test_a_running_recorder_is_worth_waiting_for(self):
         with enforcement_record._locked(self.config):
-            self.assertIn("running", self.verdict(self.refusal(), guardgate.RETRY))
+            self.assertIn("running", self.verdict(self.refusal(), guardgate.WAIT))
+
+    def test_a_refusal_names_the_project_the_report_is_run_for(self):
+        self.assertIn(f"this checkout's project is {REPOSITORY}\n", self.stopped_refusal())
+
+    # A cache file that cannot be read now is not one that is missing or wrong.
+
+    def unreadable(self, name, err):
+        """The open of the cache file `name` fails with `err`."""
+        real = os.open
+
+        def opened(path, *args, **kw):
+            if os.path.basename(path) == name:
+                raise err
+            return real(path, *args, **kw)
+
+        return mock.patch.object(guardstate.os, "open", opened)
+
+    def test_a_pass_that_cannot_be_read_for_now_is_kept(self):
+        self.cache_a_pass()
+        with self.unreadable(gate.cache_name(REPOSITORY), OSError(errno.EMFILE, "too many open files")):
+            self.assertIn("cannot be read", self.verdict(self.refusal(), guardgate.RETRY))
+
+        self.assertTrue(self.kept())
+
+    def test_a_pass_whose_read_fails_midway_is_kept(self):
+        self.cache_a_pass()
+        real = guardstate.read
+
+        def read(path):
+            if path.name == gate.cache_name(REPOSITORY):
+                raise OSError(errno.EIO, "input/output error")
+            return real(path)
+
+        with mock.patch.object(gate.guardstate, "read", read):
+            self.verdict(self.refusal(), guardgate.RETRY)
+
+        self.assertTrue(self.kept())
+
+    def test_a_planted_link_at_the_pass_is_replaced_by_a_recorder(self):
+        (self.cache / gate.cache_name(REPOSITORY)).symlink_to(self.tmp / "elsewhere")
+
+        self.assertIn("a recorder was started", self.verdict(self.stopped_refusal(), guardgate.RETRY))
+
+    def test_a_file_that_is_not_a_pass_is_replaced_by_a_recorder(self):
+        for text in ("{}", "[]", '{"trimtab_sha": 1, "base_sha": 2}'):
+            with self.subTest(text), mock.patch.object(guardgate, "start_recorder",
+                                                       return_value=guardgate.Start(STARTED)):
+                guardstate.write(self.cache / gate.cache_name(REPOSITORY), text)
+
+                self.assertIn("not a pass", self.verdict(self.refusal(), guardgate.RETRY))
+
+    def test_an_epoch_that_cannot_be_read_for_now_is_not_said_to_be_missing(self):
+        self.cache_a_pass()
+        with self.unreadable(gate.EPOCH, OSError(errno.EMFILE, "too many open files")):
+            self.assertIn("epoch cannot be read", self.verdict(self.refusal(), guardgate.RETRY))
+
+        self.assertTrue(self.kept())
+
+    def test_an_epoch_others_can_write_is_said_to_be_that(self):
+        os.chmod(self.cache, 0o750)
+
+        self.assertIn("not private", self.verdict(self.refusal(), guardgate.STOP))
+
+    def test_no_cache_at_all_is_no_epoch(self):
+        subprocess.run(["rm", "-rf", str(self.config / guardstate.ROOT)], check=True)
+
+        self.assertIn("there is no enforcement epoch", self.verdict(self.refusal(), guardgate.STOP))
+
+    # A guard out of time still says what to do, wherever the alarm found it.
+
+    def test_a_deadline_inside_a_read_is_not_taken_for_that_reads_own_failure(self):
+        # gh may take 30 s, past the guard's own deadline. Taken for a missing token, the check went on with no
+        # alarm left, until the hook's `timeout` killed it before it could say anything.
+        self.cache_a_pass()
+
+        def slow(*args, **kw):
+            os.kill(os.getpid(), signal.SIGALRM)
+            raise AssertionError("the alarm did not end the read")
+
+        before = signal.signal(signal.SIGALRM, guardgate.out_of_time)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        with mock.patch.object(tools.subprocess, "run", self.only("token", slow)), \
+                mock.patch.object(tools, "GhAuth", GH_AUTH), \
+                mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}), \
+                mock.patch.object(tools.Git, "ls_remote", side_effect=AssertionError("read on past the deadline")):
+            self.assertIn("deadline", self.verdict(self.refusal(), guardgate.RETRY))
+
+        self.assertTrue(self.kept())
+
+    @staticmethod
+    def only(word, instead):
+        """`subprocess.run`, with `instead` for a command holding `word`."""
+        real = subprocess.run
+        return lambda argv, *args, **kw: (instead if word in argv else real)(argv, *args, **kw)
+
+    def test_a_fault_nobody_expected_is_refused_with_a_verdict(self):
+        with mock.patch.object(gate, "held_pass", side_effect=RuntimeError("a bug here")):
+            self.assertIn("a bug here", self.verdict(self.refusal(), guardgate.STOP))
 
     def test_a_recorder_switched_off_is_not_worth_a_retry(self):
         with mock.patch.dict(os.environ, {guardgate.SWITCH: "0"}):
@@ -833,12 +1008,29 @@ class TheRecorderProcess(unittest.TestCase):
 
         self.assertTrue(self.kept())
 
-    def test_a_git_too_slow_to_read_the_origin_is_worth_a_retry(self):
-        def slow(*args):
-            raise tools.ToolError("git config failed (TimeoutExpired)") from subprocess.TimeoutExpired("git", 1)
+    @staticmethod
+    def times_out(argv, *args, **kw):
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
 
-        with mock.patch.object(tools.Git, "config_get", slow):
-            self.verdict(self.refusal(), guardgate.RETRY)
+    def test_a_git_too_slow_to_read_the_origin_is_worth_a_retry(self):
+        with mock.patch.object(tools.subprocess, "run", self.only("remote.origin.url", self.times_out)):
+            self.assertIn("TimeoutExpired", self.verdict(self.refusal(), guardgate.RETRY))
+
+    def test_a_git_that_was_killed_is_worth_a_retry(self):
+        def killed(argv, *args, **kw):
+            return subprocess.CompletedProcess(argv, -9, b"", b"")
+
+        for word in ("remote.origin.url", "--show-toplevel"):
+            with self.subTest(word), mock.patch.object(tools.subprocess, "run", self.only(word, killed)):
+                self.verdict(self.refusal(), guardgate.RETRY)
+
+    def test_an_object_read_past_its_deadline_keeps_the_pass(self):
+        self.cache_a_pass(base=gate.head_of(roots.code_root()))
+        with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: "d" * 40), \
+                mock.patch.object(tools.select, "select", lambda *args: ([], [], [])):
+            self.assertIn("did not answer", self.verdict(self.refusal(), guardgate.RETRY))
+
+        self.assertTrue(self.kept())
 
     def test_a_guard_out_of_time_while_checking_the_pass_keeps_it(self):
         self.cache_a_pass()
@@ -861,15 +1053,39 @@ class TheRecorderProcess(unittest.TestCase):
 
         self.assertIn("cannot be read", self.verdict(self.stopped_refusal(), guardgate.RETRY))
 
-    def unanswered(self, gh_error):
-        """A refusal where the server gives no head and gh's token could not be had, for `gh_error`."""
+    def unanswered(self, gh_error=None, git_error=None):
+        """A refusal where the server gives no head, and gh's token could not be had where `gh_error` is given."""
         def silent(*args, **kw):
-            raise tools.ToolError("git ls-remote exited 128")
+            raise tools.ToolError("git ls-remote failed") from git_error
 
         self.cache_a_pass()
         with mock.patch.object(tools.Git, "ls_remote", silent), \
-                mock.patch.object(tools, "GhAuth", side_effect=gh_error):
+                mock.patch.object(tools, "GhAuth", side_effect=gh_error, return_value=object()):
             return self.refusal()
+
+    def test_a_head_unread_with_a_token_is_worth_a_retry(self):
+        self.verdict(self.unanswered(), guardgate.RETRY)
+        self.assertTrue(self.kept())
+
+    def test_a_head_read_that_timed_out_without_a_token_is_worth_a_retry(self):
+        # A public repository answers without one, so the missing token need not be why this read failed.
+        said = self.unanswered(tools.ToolError("gh has no token for github.com"), subprocess.TimeoutExpired("git", 3))
+
+        self.assertIn("gh has no token", self.verdict(said, guardgate.RETRY))
+
+    def test_the_head_is_read_with_ghs_token(self):
+        seen, auth = [], object()
+
+        def answered(git, cwd, url, ref, timeout, auth=None):
+            seen.append(auth)
+            return "d" * 40
+
+        self.cache_a_pass()
+        with mock.patch.object(tools.Git, "ls_remote", answered), mock.patch.object(tools, "GhAuth", lambda: auth), \
+                mock.patch.object(guardgate, "start_recorder", return_value=guardgate.Start(STARTED)):
+            self.refusal()
+
+        self.assertEqual(seen, [auth])
 
     def test_a_head_unread_for_want_of_a_token_says_so_and_is_not_worth_a_retry(self):
         said = self.unanswered(tools.ToolError("gh has no token for github.com"))
@@ -878,10 +1094,15 @@ class TheRecorderProcess(unittest.TestCase):
         self.assertTrue(self.kept())
 
     def test_a_head_unread_because_gh_was_slow_is_worth_a_retry(self):
-        slow = tools.ToolError("gh auth token failed (TimeoutExpired)")
-        slow.__cause__ = subprocess.TimeoutExpired("gh", 1)
+        def silent(*args, **kw):
+            raise tools.ToolError("git ls-remote exited 128")
 
-        self.verdict(self.unanswered(slow), guardgate.RETRY)
+        self.cache_a_pass()
+        with mock.patch.object(tools.Git, "ls_remote", silent), mock.patch.object(tools, "GhAuth", GH_AUTH), \
+                mock.patch.dict(os.environ, {"GH_TOKEN": "", "GITHUB_TOKEN": ""}), \
+                mock.patch.object(tools.subprocess, "run", self.only("token", self.times_out)):
+            self.verdict(self.refusal(), guardgate.RETRY)
+
         self.assertTrue(self.kept())
 
 
@@ -892,6 +1113,22 @@ class TheAdaptersEntryPoints(unittest.TestCase):
         argv = [str(roots.code_root() / "hooks" / "run_module.py"), str(roots.code_root()), module]
         return subprocess.run(["python3", "-I", "-S", "-B", *argv], input=payload_text,
                               capture_output=True, text=True)
+
+    def test_the_deadline_ends_a_read_that_catches_every_exception(self):
+        def absorbing(payload):
+            try:
+                os.kill(os.getpid(), signal.SIGALRM)
+            except Exception:  # as a read that takes any failure for its own does
+                pass
+            return ALLOW, ""
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.getsignal(signal.SIGALRM))
+        self.addCleanup(signal.alarm, 0)
+        for module in (plan_gate, guard_github):
+            with self.subTest(module.__name__), mock.patch.object(module, "decide", absorbing), \
+                    mock.patch("sys.stdin", StringIO("{}")), redirect_stderr(StringIO()) as said:
+                self.assertEqual(module.main(), BLOCK)
+                self.assertIn("Make the same call once more; if it is refused again, stop", said.getvalue())
 
     def test_a_payload_that_is_not_json_blocks(self):
         for module in ("trimtab.adapters.plan_gate", "trimtab.adapters.plan_review_record"):
@@ -973,6 +1210,8 @@ class TheKey(unittest.TestCase):
             self.assertFalse(gate.pass_holds("owner/proj", self.code, self.code, self.code, self.config))
 
     def test_no_cached_pass_is_no_pass(self):
+        directory = gate.guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
+        gate.guardstate.write(directory / gate.EPOCH, "f" * 32)
         with mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: self.head):
             self.assertFalse(gate.pass_holds("owner/proj", self.code, self.code, self.code, self.config))
 
@@ -1185,11 +1424,30 @@ class TheReportOnAnInstalledBase(unittest.TestCase):
 
     def test_the_report_named_by_its_path_is_allowed(self):
         for command in (f"{self.installed} check-enforcement", f"{self.config}/bin/trimtab check-enforcement",
-                        f"{self.installed} check-enforcement --repo . --server"):
+                        f"{self.installed} check-enforcement --repo ."):
             with self.subTest(command):
                 done = self.run_bash(command)
 
                 self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_report_runs_no_program_the_sessions_path_finds_first(self):
+        # A run that could write once, while a pass held, could leave these for when none does.
+        planted = self.tmp / "planted"
+        planted.mkdir()
+        ran = self.tmp / "ran"
+        for name in ("bash", "env", "dirname", "readlink", "python3", "git", "gh"):
+            (planted / name).write_text(f"#!/bin/sh\necho {name} >> {ran}\nexit 0\n")
+            (planted / name).chmod(0o755)
+        script = self.tmp / "bash_env"
+        script.write_text(f"echo BASH_ENV >> {ran}\n")
+
+        done = subprocess.run([str(self.installed), "check-enforcement", "--repository", "owner/proj", "--repo",
+                               str(self.tmp), "--instance", str(make_instance(self.tmp))],
+                              capture_output=True, text=True, timeout=60,
+                              env={"PATH": f"{planted}:/usr/bin:/bin", "HOME": str(self.tmp), "BASH_ENV": str(script)})
+
+        self.assertEqual((ran.read_text() if ran.exists() else "", done.returncode), ("", 2), done.stderr)
+        self.assertIn("names no checkout", done.stderr)  # the real command ran, and stopped before any network read
 
     def both(self, command):
         """Each guard's exit code for the call as Claude Code sends it, `description` included: that second key

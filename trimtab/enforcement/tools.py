@@ -30,6 +30,7 @@ variables and put programs on PATH. So:
 from __future__ import annotations
 
 import atexit
+import errno
 import hashlib
 import os
 import re
@@ -135,6 +136,13 @@ def _stderr(done: subprocess.CompletedProcess) -> str:
     return f": {text[:STDERR_CHARS]}" if text else ""
 
 
+def killed(done: subprocess.CompletedProcess) -> InterruptedError | None:
+    """The cause to chain where a signal ended the process: it gave no answer, so the same call may yet."""
+    if done.returncode >= 0:
+        return None
+    return InterruptedError(errno.EINTR, f"ended by signal {-done.returncode}")
+
+
 class GhAuth:
     """gh's token, taken once, and an empty config dir every later gh call uses instead of the user's."""
 
@@ -209,7 +217,7 @@ class Git:
         except (OSError, subprocess.TimeoutExpired) as err:
             raise ToolError(f"git {args[0]} in {repo.name} failed ({type(err).__name__})") from err
         if done.returncode != 0:
-            raise ToolError(f"git {args[0]} in {repo.name} exited {done.returncode}{_stderr(done)}")
+            raise ToolError(f"git {args[0]} in {repo.name} exited {done.returncode}{_stderr(done)}") from killed(done)
         return done.stdout
 
     def _path(self, repo: Path, name: str) -> Path:
@@ -373,7 +381,8 @@ class Objects:
         fd = self._proc.stdout.fileno()
         left = until - time.monotonic()
         if left <= 0 or not select.select([fd], [], [], left)[0]:
-            raise ToolError(f"git cat-file in {self._repo.name} did not answer within {self._deadline} s")
+            raise ToolError(f"git cat-file in {self._repo.name} did not answer within {self._deadline} s") \
+                from TimeoutError()
         chunk = os.read(fd, min(max(65536, want), 1 << 20))
         if not chunk:
             raise ToolError(f"git cat-file in {self._repo.name} ended early")

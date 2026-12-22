@@ -29,14 +29,25 @@ RECORDER_LOCK = ".lock"  # the lock the recorder holds for its whole run (adapte
 RUNNER = "run_module.py"
 # A guard writes NO_REASON to the file that takes its recorder's stderr, and the child appends, so a child
 # killed at any point still leaves a reason.
-NO_REASON = "the recorder died before it could say why"
+NO_REASON = "the recorder died before it could say why, or ran out of time"
 MAX_REASON = 1000
 SWITCH = "TRIMTAB_ENFORCEMENT_RECORDER"  # `0` stops the session-mode hook's start, and a guard's too
 # The verdict each refusal's last line opens with, and `next_steps` tells the run how to act on.
-RETRY, STOP = "Retry once", "Do not retry"
+RETRY, STOP, WAIT = "Retry once", "Do not retry", "Wait and retry"
+RECORDER_SECONDS = 300  # as the session-mode hook's own start: a recorder holds the locks for its whole life
 # A path bash reads as typed, with at least one slash and nothing it expands: the only spelling of the report
 # command's first word a guard accepts (`plan_gate.reports_only`), and so the only one a refusal gives.
 PLAIN_PATH = re.compile(r"[A-Za-z0-9_.+@/-]*/[A-Za-z0-9_.+@/-]+")
+
+
+class OutOfTime(BaseException):
+    """The guard's own deadline. Not an `Exception`: the reads it interrupts catch OSError and more, and one that
+    took it for its own failure would carry on with no alarm left, until the hook was killed saying nothing."""
+
+
+def out_of_time(signum, frame) -> None:
+    """Each adapter's SIGALRM handler."""
+    raise OutOfTime("the guard's deadline passed")
 
 
 class Outcome(enum.Enum):
@@ -68,30 +79,38 @@ def installed_report() -> Path | None:
     return found if found.is_file() else None
 
 
-def next_steps(override: str) -> str:
-    """What a run refused by E21 does next, for both guards' messages. It always ends in stopping, so a fault
-    that lasts cannot keep a run retrying. `override` is the narrowest variable that lifts the guard's half."""
+def next_steps(override: str, also: str = "") -> str:
+    """What a run refused by E21 does next, for both guards' messages. Each verdict has its own bound and the text
+    ends in stopping, so a fault that lasts cannot keep a run retrying. A run has no `sleep` here, so the report,
+    which makes the recorder's own reads, is what it waits with. `override` is the narrowest variable that lifts
+    the guard's half, and `also` what else that lifts."""
     report = installed_report()
     if report and PLAIN_PATH.fullmatch(str(report)):
-        last = (f"If it is refused again, run `{report} check-enforcement --repository OWNER/NAME` once, as the "
-                "whole command, with the project's own OWNER/NAME. Then stop and report its output and the "
-                "`trimtab:` lines above, even if it shows every row, is itself refused, or asks for a "
-                "`git fetch`, which is refused here too. ")
+        pause = (f"run `{report} check-enforcement --repository OWNER/NAME` as the whole command, with the project "
+                 "named above, then ")
+        after = ("report the `trimtab:` lines and the report's output, even if it shows every row, is itself refused, "
+                 "or asks for a `git fetch`, which is refused here too")
     else:
-        last = "If it is refused again, there is no report command to run here. Then stop and report those lines. "
-    return (f"The last `trimtab:` line above says what to do. `{RETRY}`: wait a minute and retry the same call once; "
-            f"while it says a recorder is still running, that may take up to five minutes. {last}`{STOP}`: stop now "
-            "and report the `trimtab:` lines. Do not look for another route: the operator decides, and can lift "
-            f"this guard's half of E21 by exporting {override}=1 before launching claude.")
+        pause, after = "", "report the `trimtab:` lines"
+    return (f"Act on the last `trimtab:` line above. `{STOP}`: stop now and report the `trimtab:` lines. "
+            f"`{RETRY}`: {pause}make the same call once more. "
+            f"`{WAIT}`: do the same, up to five times, which does not use up the one retry. "
+            f"A `sleep` is refused here. Refused again after that: stop, and {after}. "
+            "Do not look for another route: the operator decides, and can lift this guard's half of E21"
+            f"{f', with {also},' if also else ''} by exporting {override}=1 before launching claude.")
 
 
 def _say(text: str) -> None:
     print("trimtab: " + _printable(text), file=sys.stderr)
 
 
-def _verdict(retry: bool, why: str) -> None:
+def _verdict(verdict: str, why: str) -> None:
     """The last line before a guard's refusal. The verdict comes first, so a long reason cannot cut it off."""
-    _say(f"{RETRY if retry else STOP}: {why}")
+    _say(f"{verdict}: {why}")
+
+
+def _retry_if(retry: bool) -> str:
+    return RETRY if retry else STOP
 
 
 def _printable(text: str) -> str:
@@ -99,11 +118,24 @@ def _printable(text: str) -> str:
 
 
 def holds(project: Path, environ: Mapping[str, str] = os.environ, *, start: bool = True) -> bool:
-    """Whether the gate's pass holds for this session's key; otherwise start the recorder and say no.
+    """Whether the gate's pass holds for this session's key; otherwise no, and a recorder started where one could
+    help.
 
     `project` is the call's directory; the checkout it is in is what is judged. Why there is no pass, and
     whether waiting can help, is said on stderr, so a run that cannot pass the gate is diagnosable from the
-    guard's own output rather than only from the cache's status line (ENG-2)."""
+    guard's own output rather than only from the cache's status line (ENG-2). That goes for a check that ran
+    out of time or broke, too: it is said, and it is no pass (SEC-2.5)."""
+    try:
+        return _holds(project, environ, start)
+    except OutOfTime as err:
+        _verdict(RETRY, f"the check of the enforcement gate did not finish ({err})")
+    except Exception as err:  # noqa: BLE001 - said, with its verdict, and refused
+        _verdict(_retry_if(gate.temporary(err)), f"the enforcement gate could not be checked "
+                                                 f"({type(err).__name__}: {err})")
+    return False
+
+
+def _holds(project: Path, environ: Mapping[str, str], start: bool) -> bool:
     config = guardstate.config_dir()
     try:
         git = tools.Git(environ=environ)
@@ -111,16 +143,17 @@ def holds(project: Path, environ: Mapping[str, str] = os.environ, *, start: bool
         repository = planfacts.repository_of(git.config_get(root, "remote.origin.url"))
         instance_root, code = roots.instance_root(environ=environ), roots.code_root()
     except (gate.GateError, tools.ToolError, planrows.FactsError, OSError, ValueError) as err:
-        _verdict(gate.temporary(err), f"this directory's github.com project cannot be named ({err})")
+        _verdict(_retry_if(gate.temporary(err)), f"this directory's github.com project cannot be named ({err})")
         return False
     except roots.InstanceError as err:
-        _verdict(False, f"the Trimtab instance cannot be read ({err})")
+        _verdict(STOP, f"the Trimtab instance cannot be read ({err})")
         return False
     held = gate.held_pass(repository, root, instance_root, code, config, git)
     if held.holds:
         return True
+    _say(f"this checkout's project is {repository}")  # the report's --repository: a run may read no remote here
     if not held.recorder:
-        _verdict(held.retry, held.problem)
+        _verdict(_retry_if(held.retry), held.problem)
     elif start:
         reasons = last_reasons(config, repository)  # before the start, which replaces the last child's reason
         _say_start(held.problem, start_recorder(root, repository, environ), reasons)
@@ -130,15 +163,15 @@ def holds(project: Path, environ: Mapping[str, str] = os.environ, *, start: bool
 def _say_start(problem: str, found: Start, reasons: list[str]) -> None:
     if found.outcome is Outcome.RUNNING:
         # The reasons on disk are the running one's own, not yet its last word.
-        _verdict(True, f"a recorder is still running, perhaps another project's ({problem})")
+        _verdict(WAIT, f"a recorder is still running, perhaps another project's ({problem})")
         return
     for reason in reasons:
         _say(f"the last recorder's outcome: {reason}")
     if found.outcome is Outcome.STARTED:
         note = f"; {found.detail}" if found.detail else ""
-        _verdict(True, f"a recorder was started ({problem}{note})")
+        _verdict(RETRY, f"a recorder was started ({problem}{note})")
     else:
-        _verdict(found.retry, f"no recorder could be started: {found.detail} ({problem})")
+        _verdict(_retry_if(found.retry), f"no recorder could be started: {found.detail} ({problem})")
 
 
 def last_reasons(config: Path, repository: str) -> list[str]:
@@ -214,7 +247,8 @@ def start_recorder(root: Path, repository: str, environ: Mapping[str, str] = os.
         runner = roots.code_root() / "hooks" / RUNNER
         if not runner.is_file():
             return Start(Outcome.FAILED, f"this base has no hooks/{RUNNER}", retry=False)
-        argv = [tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
+        argv = [tools.trusted("timeout"), "-k", "5", str(RECORDER_SECONDS),
+                tools.trusted("python3"), "-I", "-S", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
                 str(runner), str(roots.code_root()), MODULE, "record", str(root)]
         said, wrong = _reason_file(directory / started_status(repository))
         with said, open(os.devnull, "wb") as quiet:

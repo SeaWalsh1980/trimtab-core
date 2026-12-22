@@ -41,11 +41,13 @@ GATED_TOOLS = (*WRITE_TOOLS, "Bash", "Skill")
 # name the installed `bin/trimtab` by a plain, unquoted path that resolves to it — a bare name would take
 # whatever the session's PATH finds, and a basename match would run any file a run called `trimtab`.
 REPORT_SUB = "check-enforcement"
-REPORT_VALUED = {"--repository", "--repo", "--instance"}  # the subcommand's options that take a value
-REPORT_OPTIONS = REPORT_VALUED | {"--server"}
+# The options a run may give it, each with a value. Not `--server`: that form is CI's, and `bin/trimtab` takes
+# python3 from the caller's PATH for it.
+REPORT_OPTIONS = {"--repository", "--repo", "--instance"}
 MESSAGE = ("E21: no enforcement pass holds for this checkout's settings, install, default-branch head and "
            "session, so a plan run writes nothing (ADR 0063 §3, AGW-4). ")
 OVERRIDE = "HOOK_ALLOW_HARNESS"  # HOOK_ALLOW_PATHS lifts it too, with every other layer of guard-paths
+ALSO_LIFTS = "the write allowlist and the plan's write scope"
 
 
 def reports_only(command: str, where: Path | None = None) -> bool:
@@ -80,7 +82,7 @@ def reports_only(command: str, where: Path | None = None) -> bool:
             name, has_value, _ = word.partition("=")
             if name not in REPORT_OPTIONS or expecting_value:
                 return False
-            expecting_value = name in REPORT_VALUED and not has_value
+            expecting_value = not has_value
         elif expecting_value:
             expecting_value = False
         else:
@@ -110,7 +112,7 @@ def decide(payload: dict, holds=None, resume=planacts.resume_ok) -> tuple[int, s
         if reports_only(command, where):
             return REPORT, ""
     if not holds(where):
-        return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}{guardgate.next_steps(OVERRIDE)}"
+        return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}{guardgate.next_steps(OVERRIDE, ALSO_LIFTS)}"
     if tool == "Skill":
         return ALLOW, ""  # it writes no file, so E13's resume check has nothing to judge for it
     return _resume(_checkout_of(payload, where), resume)
@@ -165,21 +167,18 @@ def _resume(where: Path, resume) -> tuple[int, str]:
     return ALLOW, ""
 
 
-def _out_of_time(signum, frame):
-    raise TimeoutError("the deadline passed")
-
-
 def main() -> int:
-    signal.signal(signal.SIGALRM, _out_of_time)
+    signal.signal(signal.SIGALRM, guardgate.out_of_time)
     signal.alarm(DEADLINE)
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):
             raise ValueError("payload is not a JSON object")
         code, message = decide(payload)
-    except Exception as err:  # fail closed: a gate check that cannot run blocks the call (ADR 0001)
-        print(f"BLOCKED by guard-paths: the enforcement gate could not be read ({type(err).__name__}); "
-              "a plan run writes nothing until it passes (ADR 0063 §3)", file=sys.stderr)
+    except (Exception, guardgate.OutOfTime) as err:  # fail closed: a check that cannot run blocks (ADR 0001)
+        print(f"BLOCKED by guard-paths: E21: the enforcement gate could not be read ({type(err).__name__}); "
+              "a plan run writes nothing until it passes (ADR 0063 §3). Make the same call once more; if it is "
+              "refused again, stop and report this line.", file=sys.stderr)
         return BLOCK
     if message:
         print(message, file=sys.stderr)

@@ -21,6 +21,7 @@ writes the pass cache; a command run in a session only reports.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -81,11 +82,19 @@ class HeadUnreadable(GateError):
         self.retry = retry
 
 
+# What the operating system says about a path rather than about the moment: the same read fails the same way.
+LASTING = frozenset({errno.ELOOP, errno.EACCES, errno.EPERM, errno.ENOENT, errno.ENOTDIR, errno.EISDIR,
+                     errno.ENAMETOOLONG, errno.EROFS, errno.ENOEXEC})
+
+
 def temporary(err: BaseException | None) -> bool:
-    """Whether a failure came from a timeout or the operating system, by its chain of causes, so that the same
-    read may work later. Everything else is an answer, which waiting does not change (REL-5)."""
+    """Whether a failure came from a timeout or a passing fault of the operating system, by its chain of causes,
+    so that the same read may work later. Everything else is an answer, which waiting does not change (REL-5):
+    so is an OSError with no errno, which is this package's own word on a file (`snapshot`)."""
     while err is not None:
-        if isinstance(err, (OSError, subprocess.TimeoutExpired)):
+        if isinstance(err, (TimeoutError, subprocess.TimeoutExpired)):
+            return True
+        if isinstance(err, OSError) and err.errno is not None and err.errno not in LASTING:
             return True
         err = err.__cause__
     return False
@@ -743,10 +752,20 @@ def current_epoch(config: Path) -> str | None:
     """The cache's current epoch, or None when there is none or it cannot be read as a private file of the
     right shape (a planted link, another owner): never a value a pass or a recorder could match."""
     try:
-        directory = guardstate.directory(config, *CACHE_PARTS, create=False)
-        text = guardstate.read(directory / EPOCH)
-    except guardstate.GuardStateError:
+        return _read_epoch(config)
+    except (guardstate.GuardStateError, OSError):
         return None
+
+
+def _read_epoch(config: Path) -> str | None:
+    """The cache's current epoch, or None where there is none of the right shape. One that cannot be read raises."""
+    try:
+        directory = guardstate.directory(config, *CACHE_PARTS, create=False)
+    except guardstate.GuardStateError as err:
+        if isinstance(err.__cause__, FileNotFoundError):
+            return None  # no cache was ever made here
+        raise
+    text = guardstate.read(directory / EPOCH)
     return text if text and EPOCH_SHAPE.fullmatch(text) else None
 
 
@@ -801,7 +820,7 @@ def checkout_root(git: tools.Git, where: Path, seconds: float = ROOT_SECONDS) ->
     if done.returncode != 0 or not named:
         # git's own words: no repository, one another user owns and a broken config all end here.
         why = " ".join(done.stderr.decode("utf-8", "replace").split())[:tools.STDERR_CHARS]
-        raise GateError(f"git names no checkout here: {why or f'exit {done.returncode}'}")
+        raise GateError(f"git names no checkout here: {why or f'exit {done.returncode}'}") from tools.killed(done)
     here = Path(os.path.realpath(where))
     nearest = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
     if nearest is None or Path(os.path.realpath(named)) != nearest:
@@ -843,7 +862,9 @@ def _head_or_why(git: tools.Git, repository: str) -> str:
     except HeadUnreadable as err:
         if no_auth is None:
             raise
-        raise HeadUnreadable(f"{err}, read without a token because {no_auth}", temporary(no_auth)) from err
+        # A public repository answers without a token, so a read that timed out may work without one next time.
+        retry = temporary(no_auth) or temporary(err)
+        raise HeadUnreadable(f"{err}, read without a token because {no_auth}", retry) from err
 
 
 def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
@@ -852,8 +873,8 @@ def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, 
     """The key a pass must carry to be this session's (ADR 0063 §3): the lock's `trimtab_sha`, the base the
     instance pins at it, the default-branch head, and the install digest.
 
-    With `pinned` given — the `(trimtab_sha, base_sha)` the pass carries, which a guard has — the lock and the instance are
-    not read as objects at all: both are files of the default branch, so they can only change when its
+    With `pinned` given — the `(trimtab_sha, base_sha)` the pass carries, which a guard has — the lock and the
+    instance are not read as objects at all: both are files of the default branch, so they can only change when its
     head does, and that head is read here. A guard needs that, because the objects at a head the server
     has just moved to are not in the project's checkout until something fetches, and while the gate fails
     a run may run no command that could (E21)."""
@@ -879,7 +900,7 @@ def cached_body(config: Path, repository: str) -> dict | None:
     """The pass as it was written, or None where there is none this guard can read."""
     try:
         return _read_body(config, repository)
-    except (guardstate.GuardStateError, ValueError):
+    except (guardstate.GuardStateError, OSError, ValueError):
         return None
 
 
@@ -902,13 +923,17 @@ def held_pass(repository: str, project: Path, instance_root: Path, code: Path, c
 
     The lock and base come from the pass, and the key is then rebuilt and compared whole, so a pass is
     accepted only for the default-branch head `ls-remote` reports now and for this install's digest."""
-    if current_epoch(config) is None:
-        return HeldPass(False, "there is no enforcement epoch to write a pass under, and only the start of a run "
-                               "session writes one", recorder=False, retry=False)
+    try:
+        if _read_epoch(config) is None:
+            return HeldPass(False, "there is no enforcement epoch to write a pass under, and only the start of a run "
+                                   "session writes one", recorder=False, retry=False)
+    except (guardstate.GuardStateError, OSError) as err:
+        return HeldPass(False, f"the enforcement epoch cannot be read ({err})", recorder=False, retry=temporary(err))
     try:
         body = _read_body(config, repository)
-    except (guardstate.GuardStateError, ValueError) as err:
-        return HeldPass(False, f"the cached pass cannot be read ({err})")
+    except (guardstate.GuardStateError, OSError, ValueError) as err:
+        # Kept where the read may work later. A planted link or a file that is no pass is a recorder's to replace.
+        return HeldPass(False, f"the cached pass cannot be read ({err})", recorder=not temporary(err))
     if body is None:
         return HeldPass(False, "no pass is cached")
     try:

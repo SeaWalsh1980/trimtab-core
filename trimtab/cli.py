@@ -1145,7 +1145,7 @@ def cmd_check_enforcement(args) -> int:
                                         roots.code_root(),
                                         config, server=args.server)
         results = enforcement_gate.decide(facts)
-    except enforcement_gate.GateError as err:
+    except (enforcement_gate.GateError, enforcement_gate.tools.ToolError) as err:
         print(f"error: {err}; nothing is vouched for", file=sys.stderr)
         return 2
     except roots.InstanceError:

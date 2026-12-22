@@ -1012,7 +1012,7 @@ case "$tool" in
         gp_report=1  # plan_gate.REPORT: allowed, and still scanned below, all but its first word
       elif (( gp_rc != 0 )); then
         # The adapter printed its reason; any other non-zero is a fault, and blocks.
-        (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3)" >&2
+        (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: E21: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3). Make the same call once more; if it is refused again, stop and report this line." >&2
         exit 2
       fi
     fi

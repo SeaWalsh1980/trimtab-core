@@ -258,19 +258,20 @@ class Records(RecorderWorld):
 
         self.assertIn("not passed", self.record(self.gh()))
 
-    def test_gives_a_slow_git_longer_than_a_guard_can(self):
-        # A failure to name the project removes every project's pass, so a busy disk must not cause one.
-        real, bounds = subprocess.run, []
+    def test_a_git_that_takes_ten_seconds_to_name_the_checkout_costs_no_project_its_pass(self):
+        real, busy = subprocess.run, 10
 
         def run(argv, *args, **kw):
-            if "--show-toplevel" in argv:
-                bounds.append(kw["timeout"])
+            if "--show-toplevel" in argv and kw["timeout"] < busy:
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
             return real(argv, *args, **kw)
 
+        epoch = self.new_epoch()
+        gate.record_pass(self.config, "other/repo", PINNED, epoch)
         with mock.patch.object(gate.subprocess, "run", run):
-            self.record(self.gh())
+            self.record(self.gh(), epoch)
 
-        self.assertEqual([b > gate.ROOT_SECONDS for b in bounds], [True])
+        self.assertTrue(gate.cached_pass(self.config, "other/repo", PINNED), self.status())
 
     def test_has_no_pass_when_it_starts_reading(self):
         plant_pass(self.config, PROJECT, PINNED)
@@ -380,6 +381,22 @@ class GuardStarted(RecorderWorld):
             self.assertFalse(guardgate.holds(self.worktree))
 
         self.assertIn("no enforcement epoch", self.said.getvalue())
+
+    def test_waiting_out_another_checkouts_recorder_leaves_the_retry_for_this_ones_own(self):
+        # A run that moves into a worktree while the session's own recorder still works for the main checkout.
+        self.record(self.gh())
+        with self.guard():
+            with enforcement_record._locked(self.config):
+                guardgate.holds(self.worktree)
+            waiting = self.said.getvalue()
+            guardgate.holds(self.worktree)
+            started = self.said.getvalue()[len(waiting):]
+
+            self.assertTrue(guardgate.holds(self.worktree, start=False))
+
+        self.assertIn(guardgate.WAIT, waiting)
+        self.assertNotIn(guardgate.RETRY, waiting)
+        self.assertIn(guardgate.RETRY, started)
 
     def subdirectory(self):
         found = self.proj / "src" / "deep"

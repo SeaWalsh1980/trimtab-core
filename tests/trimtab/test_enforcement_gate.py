@@ -2,6 +2,7 @@
 
 Real git in temporary repositories; gh, a true external system, faked (TST-2)."""
 
+import errno
 import io
 import json
 import os
@@ -578,6 +579,21 @@ class FindsTheCheckoutsRoot(World):
 
         self.assertTrue(gate.temporary(caught.exception))
 
+    def test_only_a_fault_that_may_pass_is_temporary(self):
+        def chained(cause):
+            err = GateError("x")
+            err.__cause__ = cause
+            return err
+
+        passing = (TimeoutError("x"), OSError(errno.EMFILE, "x"), OSError(errno.EIO, "x"),
+                   subprocess.TimeoutExpired("git", 1))
+        # An OSError with no errno is this package's own answer about a file (`snapshot`): not a fault of the read.
+        lasting = (OSError(errno.ELOOP, "x"), PermissionError(errno.EACCES, "x"), FileNotFoundError(errno.ENOENT, "x"),
+                   OSError("the settings file is not a regular file"), ValueError("x"), None)
+
+        self.assertEqual([gate.temporary(chained(c)) for c in passing], [True] * len(passing))
+        self.assertEqual([gate.temporary(chained(c)) for c in lasting], [False] * len(lasting))
+
     def test_no_repository_is_a_lasting_failure_in_gits_own_words(self):
         with self.assertRaises(GateError) as caught:
             gate.checkout_root(self.git, self.tmp)
@@ -766,12 +782,13 @@ class TheCommand(World):
     def main(self, fake, repo=None):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
-                mock.patch.object(tools, "Git", lambda **kw: self.git), \
+                mock.patch.object(tools, "Git", lambda **kw: self.git_for_the_command(**kw)), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}), \
                 mock.patch.object(cli.roots, "code_root", lambda: self.code), \
                 redirect_stdout(out), redirect_stderr(err):
             code = cli.main(["check-enforcement", "--repository", PROJECT, "--repo", str(repo or self.proj),
                              "--instance", str(self.inst)])
+        self.said = err.getvalue()
         return code, out.getvalue()
 
     def test_judges_the_checkouts_settings_from_a_directory_inside_it(self):
@@ -779,10 +796,22 @@ class TheCommand(World):
         inside = self.proj / "src"
         inside.mkdir()
 
-        self.assertEqual(self.main(self.gh(), inside), self.main(self.gh()))
+        code, out = self.main(self.gh(), inside)
+
+        self.assertEqual((code, "disableAllHooks" in out), (1, True), out)
 
     def test_exits_2_where_there_is_no_checkout(self):
         self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
+        self.assertIn("names no checkout", self.said)
+
+    def test_says_why_git_cannot_be_trusted(self):
+        with mock.patch.object(self, "git_for_the_command", side_effect=tools.ToolError("git is not root-owned")):
+            self.assertEqual(self.main(self.gh())[0], 2)
+
+        self.assertIn("git is not root-owned", self.said)
+
+    def git_for_the_command(self, **kw):
+        return self.git
 
     def cached(self):
         return (self.config / guardstate.ROOT).exists()

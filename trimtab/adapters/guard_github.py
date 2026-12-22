@@ -1749,11 +1749,14 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     # remote ref, so each is refused while the gate fails — guard-paths refuses the whole shell anyway,
     # and this is the half that holds if only this hook is registered (ADR 0063 §3). The one command
     # guard-paths leaves a run, the report on the gate, is not refused here either (Amendment 5): the prefilter
-    # sends most calls that carry a description. It is still judged below like any other command.
-    if support.in_run(where) and not plan_gate.reports_only(command, where) and not guardgate.holds(where):
+    # sends most calls that carry a description. It is still judged below like any other command. As there, a
+    # call that names no directory has no exception: its relative path would be read against this process's own.
+    reports = isinstance(cwd, str) and cwd.startswith("/") and plan_gate.reports_only(command, where)
+    if support.in_run(where) and not reports and not guardgate.holds(where):
         return BLOCK, ("guard-github: blocked: E21: no enforcement pass holds for this checkout's settings, "
                        "install, default-branch head and session, so a plan run reaches GitHub with nothing "
-                       f"(ADR 0063 §3, AGW-4). {guardgate.next_steps('HOOK_ALLOW_GITHUB')}")
+                       "(ADR 0063 §3, AGW-4). "
+                       + guardgate.next_steps("HOOK_ALLOW_GITHUB", "every other guard-github rule"))
     calls: list = []
     readies: list = []
     try:
@@ -1831,20 +1834,17 @@ def _sets_gh_target(parsed) -> bool:
     return False
 
 
-def _out_of_time(signum, frame):
-    raise TimeoutError("the deadline passed")
-
-
 def main() -> int:
-    signal.signal(signal.SIGALRM, _out_of_time)
+    signal.signal(signal.SIGALRM, guardgate.out_of_time)
     signal.alarm(DEADLINE)
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):
             raise ValueError("payload is not a JSON object")
         code, message = decide(payload)
-    except Exception as err:  # fail closed: a guard that cannot read the call blocks it (ADR 0001)
-        print(f"guard-github: blocked: the call could not be read ({type(err).__name__})", file=sys.stderr)
+    except (Exception, guardgate.OutOfTime) as err:  # fail closed: a call it cannot read is blocked (ADR 0001)
+        print(f"guard-github: blocked: the call could not be read ({type(err).__name__}). Make the same call once "
+              "more; if it is refused again, stop and report this line.", file=sys.stderr)
         return BLOCK
     if message:
         print(message, file=sys.stderr)
