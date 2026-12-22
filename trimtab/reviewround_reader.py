@@ -659,9 +659,11 @@ def _emit(action: str, body: dict) -> None:
                      indent=2, sort_keys=True))
 
 
-def _finding(f: reviewround.Finding) -> dict:
+def _finding(f: reviewround.Finding, secret: frozenset[str]) -> dict:
+    """A finding as JSON; `security` is true when any pass's copy of it reads as security, not only the kept one."""
     return {"skill": f.skill, "severity": f.severity, "path": f.path, "line": f.line, "category": f.category,
-            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix, "security": reviewround.is_security(f)}
+            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix,
+            "security": f.key in secret or reviewround.is_security(f)}
 
 
 def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
@@ -752,9 +754,10 @@ def main(argv: list[str], environ=os.environ) -> int:
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
             v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found), touched=touched)
         private = None
-        if any(reviewround.is_security(f) for f in v.to_file):  # asked only when a security finding is to be filed
+        if reviewround.unfileable(v, rounds):  # asked only when a security finding is, or was, due to be filed
             private = _private(args.repo)
-            v = reviewround.hold_unfileable(v, private=private)
+            v = reviewround.hold_unfileable(v, rounds, private=private)
+        secret = reviewround.secret_keys(rounds)
         if args.action == "comment":
             print(reviewround.render_comment(head, rounds, private=_private(args.repo) if private is None else private,
                                              verdict=v, decisions=args.decision), end="")
@@ -766,8 +769,8 @@ def main(argv: list[str], environ=os.environ) -> int:
         print(f"review-round: a read failed ({type(err).__name__}); nothing is decided", file=sys.stderr)
         return 2
     _emit("verdict", {"verdict": v.kind, "code": v.code, "round": v.round, "head": v.head, "reason": v.reason,
-                      "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
-                      "file": [_finding(f) for f in v.to_file], "decisions": list(v.decisions)})
+                      "missing": list(v.missing), "fix": [_finding(f, secret) for f in v.to_fix],
+                      "file": [_finding(f, secret) for f in v.to_file], "decisions": list(v.decisions)})
     return 0
 
 

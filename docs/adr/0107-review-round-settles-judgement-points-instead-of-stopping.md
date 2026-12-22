@@ -37,7 +37,8 @@ moves to it (see Consequences).
    - **A filed finding that comes back CRITICAL or HIGH, having been filed lower:** left open, since RVL-1 forbids
      fixing it or filing it again. It is named once, never again each round. A finding counts as filed by its key
      or by what it is apart from its line's text (path, line, category, rule), so an edit to the line cannot
-     unfile it.
+     unfile it. A CRITICAL or HIGH on a line the change adds is matched by key alone, so a new blocker that only
+     shares a filed finding's place is still listed to fix.
    - **A stuck finding** (one listed to fix that comes back): filed once and not fixed again. A finding gets one
      decision a round.
    - **A CRITICAL or HIGH in round 10:** a `fix` verdict with code `fix_final`. Exactly one commit may follow
@@ -53,9 +54,11 @@ moves to it (see Consequences).
    - `round_ten_moved` (the head moved after a round 10 that had nothing to fix, or more than one commit followed
      a round 10 that did);
    - `ledger_order`, `incomplete_round` and `head_moved_incomplete`;
-   - new, `security_unfileable`: a verdict whose `file` holds a security finding on a repository not known to be
-     private. Filing it would disclose it and asking first would pause the loop, so the loop stops and names no
-     finding (`hold_unfileable`). The reader asks GitHub for visibility only when such a finding is due, so the
+   - new, `security_unfileable`: a security finding is, or in any replayed round was, due to be filed, on a
+     repository not known to be private. Filing it would disclose it and asking first would pause the loop, so
+     the loop stops and names no finding (`hold_unfileable`). The stop holds for every later verdict on the
+     branch. A finding counts as security when any pass's copy of it does, not only the copy kept, and the
+     verdict JSON's `security` flag reads the same way. The reader asks GitHub for visibility only when such a finding is due, so the
      review gate's usual read gains no call.
 
    Every verdict reached after the rounds are replayed carries the decisions settled so far, a stop included.
@@ -81,8 +84,9 @@ moves to it (see Consequences).
    - It lists the loop's decisions (the replayed rounds' and the verdict's, without repeats), then the
      session's own: a spec or plan deviation, or a choice it thinks needs sign-off.
    - On a repository not known to be private, the loop's decisions are withheld as the verdict's reason is. The
-     session's prose is withheld whole when it reads as security (the security stems, `SEC-`, or a withheld
-     category), whatever the ledger holds, and its locations are masked.
+     session's prose is withheld whole when it reads as security, whatever the ledger holds. It reads as security
+     on the security stems, a short security word as a whole word (`token`, `auth`, `keys`), `SEC-` in any case,
+     or a withheld category. Its locations and bare file paths are masked.
    - Cells also escape `*`, `_` and line breaks, so no text can fake the comment's structure.
 5. **Precedence.** Inside a running loop, RVL-1 wins over AGW-4's "stop on a blocker" and "a revised list waits
    for confirmation" for the points in decisions 1 and 4 (instance ADR 0059).

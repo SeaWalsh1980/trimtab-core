@@ -623,26 +623,62 @@ class Decisions(unittest.TestCase):
 class Unfileable(unittest.TestCase):
     """A security finding due to be filed on a tracker not known to be private stops the loop (RVL-1)."""
 
-    def verdict(self):
-        return decide([round_(found=[finding(skill=SECURITY, severity="medium", line=4, category="injection")])])
+    ROUNDS = (round_(found=[finding(skill=SECURITY, severity="medium", line=4, category="injection")]),)
+
+    def hold(self, rounds=ROUNDS, private=False):
+        return rr.hold_unfileable(decide(list(rounds)), rounds, private=private)
 
     def test_it_stops_on_a_repository_not_known_to_be_private(self):
-        v = rr.hold_unfileable(self.verdict(), private=False)
+        v = self.hold()
 
         self.assertEqual((v.kind, v.code, v.to_file), ("stop", "security_unfileable", ()))
 
     def test_its_reason_names_no_finding(self):
-        v = rr.hold_unfileable(self.verdict(), private=False)
-
-        self.assertNotIn("injection", v.reason)
+        self.assertNotIn("injection", self.hold().reason)
 
     def test_a_private_repository_files_it(self):
-        self.assertEqual(rr.hold_unfileable(self.verdict(), private=True).kind, "done")
+        self.assertEqual(self.hold(private=True).kind, "done")
 
     def test_a_plain_finding_to_file_is_not_held(self):
-        v = decide([round_(found=[finding(severity="medium", line=4, category="naming")])])
+        self.assertEqual(self.hold((round_(found=[finding(severity="medium", line=4, category="naming")]),)).kind,
+                         "done")
 
-        self.assertEqual(rr.hold_unfileable(v, private=False).kind, "done")
+    def test_the_hold_outlasts_a_clean_round_after_it(self):
+        rounds = (*self.ROUNDS, round_(number=2, head=H2))
+
+        self.assertEqual(self.hold(rounds).code, "security_unfileable")
+
+    def test_a_finding_another_pass_called_security_is_held_whichever_copy_is_kept(self):
+        plain = finding(severity="medium", line=4, category="naming", key="d" * 64)
+        same = finding(skill=SECURITY, severity="medium", line=4, category="injection", key="d" * 64)
+        rounds = (round_(found=[plain, same]),)
+
+        self.assertEqual(self.hold(rounds).code, "security_unfileable")
+
+
+class FiledByLocation(unittest.TestCase):
+    def test_a_new_blocker_on_an_added_line_is_not_hidden_by_a_filed_finding_at_that_place(self):
+        rs = [round_(found=[finding(severity="medium", line=4, key="a" * 64)]),
+              round_(number=2, head=H2, added={FILE: frozenset({1, 2, 3, 4})},
+                     found=[finding(severity="high", line=4, key="b" * 64)])]
+
+        self.assertEqual([f.line for f in decide(rs).to_fix], [4])
+
+
+class SessionDecisionWithholding(unittest.TestCase):
+    def test_short_security_words_read_as_security(self):
+        self.assertTrue(rr.reads_as_security("kept the old API token in place"))
+
+    def test_a_rule_id_in_any_case_reads_as_security(self):
+        self.assertTrue(rr.reads_as_security("followed sec-2.5 here"))
+
+    def test_plain_prose_does_not(self):
+        self.assertFalse(rr.reads_as_security("kept the author's wording on the session's ADR"))
+
+    def test_a_bare_path_is_masked_on_a_public_repository(self):
+        text = rr.render_comment(H1, (round_(),), private=False, decisions=("kept the pin in docker/base.Dockerfile",))
+
+        self.assertNotIn("docker/base.Dockerfile", text)
 
 
 class TouchedLines(unittest.TestCase):

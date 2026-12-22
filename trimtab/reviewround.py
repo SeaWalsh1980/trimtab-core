@@ -175,10 +175,14 @@ class _Replay:
     filed_blocking: set[str] = field(default_factory=set)  # keys filed at CRITICAL or HIGH: named once, at filing
     left_open: set[str] = field(default_factory=set)  # keys already named as a filed finding come back blocking
 
-    def filed_key(self, f: Finding) -> str | None:
-        """The key `f` was filed under, matched on its key or on what it is apart from its line's text."""
+    def filed_key(self, f: Finding, *, in_scope: bool) -> str | None:
+        """The key `f` was filed under, matched on its key or on what it is apart from its line's text. A
+        CRITICAL or HIGH on a line the change adds is matched on its key alone: a location match could hide a
+        new blocker that only shares a line, so that one is judged afresh."""
         if f.key in self.filed:
             return f.key
+        if in_scope and f.severity in BLOCKING:
+            return None
         return self.filed_kind.get((f.path, f.line, f.category, f.rule))
 
     def file(self, found: Sequence[Finding]) -> None:
@@ -298,7 +302,8 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
     named: dict[str, str] = {}  # one decision per finding a round, by key: a stuck one names why it was filed
     for f in _findings(r):
         blocking = f.severity in BLOCKING
-        filed = state.filed_key(f)
+        in_scope = f.line in r.added.get(f.path, frozenset())
+        filed = state.filed_key(f, in_scope=in_scope)
         if filed is not None:
             # RVL-1: a filed finding is neither fixed nor filed again. Back as a blocker when it was filed lower,
             # the reviewer decides it; named once, never again each round.
@@ -307,7 +312,6 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
                 named[f.key] = (f"round {r.number}: a filed finding came back {f.severity} and is left open: "
                                 f"{f.category} at {f.path}:{f.line}")
             continue  # filed once, never filed again and never stuck (RVL-1)
-        in_scope = f.line in r.added.get(f.path, frozenset())
         if not in_scope:
             if blocking:
                 named[f.key] = (f"round {r.number}: a {f.severity} finding off the lines the change adds was "
@@ -525,11 +529,26 @@ def touched_lines(patch: str) -> dict[str, frozenset[int]]:
     return {path: frozenset(lines) for path, lines in out.items()}
 
 
-def hold_unfileable(v: Verdict, *, private: bool) -> Verdict:
-    """A stop when the verdict would have a security finding filed on a tracker not known to be private
-    (RVL-1, ADR 0107): filing it discloses it, and asking first would pause the loop, so neither happens. The
-    reason names no finding; nothing is listed to fix or file."""
-    if private or not any(_secret(f) for f in v.to_file):
+def secret_keys(rounds: Sequence[Round]) -> frozenset[str]:
+    """Every finding any pass's copy of reads as security: `_findings` keeps one copy, which may be another
+    pass's, so secrecy is decided over all of them, as the comment does."""
+    return frozenset(f.key for r in rounds for found in r.submitted.values() for f in found if _secret(f))
+
+
+def unfileable(v: Verdict, rounds: Sequence[Round]) -> bool:
+    """Whether a security finding is, or was, due to be filed: in this verdict's `file`, or in any replayed
+    round's, since a held round's findings are never filed and the hold must outlast the next round."""
+    secret = secret_keys(rounds)
+    state, _ = _replay(rounds, v.head) if rounds else (_Replay(), None)
+    due = [*v.to_file, *(f for _, _, file in state.outcomes for f in file)]
+    return any(f.key in secret or _secret(f) for f in due)
+
+
+def hold_unfileable(v: Verdict, rounds: Sequence[Round], *, private: bool) -> Verdict:
+    """A stop when a security finding is due to be filed on a tracker not known to be private (RVL-1, ADR
+    0107): filing it discloses it, and asking first would pause the loop, so neither happens. The reason names
+    no finding; nothing is listed to fix or file. It holds for every later verdict on the branch."""
+    if private or not unfileable(v, rounds):
         return v
     return Verdict("stop", v.round, v.head, code="security_unfileable", decisions=v.decisions,
                    reason="a security finding is due to be filed and the repository is not known to be private: "
@@ -599,6 +618,23 @@ _MARKUP = str.maketrans({"[": "&#91;", "]": "&#93;", "!": "&#33;", "`": "&#96;",
                          "\\": "&#92;", "|": "\\|", "@": "@\u200b", "*": "&#42;", "_": "&#95;",
                          "\r": " ", "\n": " "})
 _LOCATION = re.compile(r"\S+:[0-9]+")
+# A bare file path in prose: a word holding a slash, or a name with an extension (`app/db.py`, `Dockerfile.dev`).
+_PATH = re.compile(r"[\w.-]*/[\w./-]+|\b[\w-]+\.[A-Za-z][\w]{0,7}\b")
+
+
+def reads_as_security(text: str) -> bool:
+    """Whether prose reads as security, as a category would: the unambiguous stems anywhere, the short words
+    (`auth`, `token`, `keys`) as whole words of it, or a security rule ID in any case."""
+    lowered = text.lower()
+    return bool(SECURITY_STEMS.search(lowered) or re.search(r"\bsec-[0-9]", lowered)
+                or set(re.split(r"[^a-z0-9]+", lowered)) & SECURITY_WORDS)
+
+
+# The category list's short words that prose uses only for security. `session`, `access`, `race` and `eval` are
+# left out: a session writes "the session chose" about itself, and withholding every such line would empty the
+# section on a public repository.
+SECURITY_WORDS = frozenset({"auth", "authn", "authz", "rce", "token", "tokens", "key", "keys", "cors", "csp",
+                            "dos", "ddos", "cve", "jwt", "oauth", "acl", "rbac"})
 # What GitHub links without any markup: a URL scheme, `www.`, and a run of 7 to 40 hex digits (a commit). A zero
 # width space breaks each.
 _AUTOLINK = re.compile(r"(?<=:)(?=//)|(?i:(?<=\bwww)(?=\.))|(?<=\b[0-9a-fA-F]{6})(?=[0-9a-fA-F]+\b)")
@@ -720,9 +756,9 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict
         that reads as security is withheld whole, whatever the ledger holds, and every location is masked."""
         if private:
             return text
-        if SECURITY_STEMS.search(text.lower()) or "SEC-" in text or any(c in text for c in hidden):
+        if reads_as_security(text) or any(c in text for c in hidden):
             return WITHHELD
-        return _LOCATION.sub("(location withheld)", text)
+        return _PATH.sub("(location withheld)", _LOCATION.sub("(location withheld)", text))
 
     lines = [COMMENT_MARKER, "## Review loop", "", f"Head: `{head}`", ""]
     # Every point settled without the user (ADR 0107): the loop's own (each verdict's, the replayed rounds'
