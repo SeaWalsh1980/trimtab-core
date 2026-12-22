@@ -160,9 +160,10 @@ class Verdict:
     # Points the loop settled without the user, for the reviewer to decide on the PR (ADR 0107): outside a run,
     # a judgement point never stops the loop. Added within OUTPUT_VERSION 1.
     decisions: tuple[str, ...] = ()
-    # Round ten's fixes after its one fix commit, by key: "fixed (unreviewed)" where the commit changes the
-    # finding's line, "filed" where it does not (ADR 0107), so the comment never claims a fix `decide` did not.
-    round_ten: tuple[tuple[str, str], ...] = ()
+    # Round ten's fixes after its one fix commit, by (key, line), since a key holds no line: "fixed (unreviewed)"
+    # where the commit changes the finding's line, "filed" where it does not (ADR 0107), so the comment never
+    # claims a fix `decide` did not.
+    round_ten: tuple[tuple[str, int, str], ...] = ()
 
 
 @dataclass
@@ -456,15 +457,15 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
     if not rounds:
         return Verdict("review", 1, head, reason="no round yet: run /review-triage on the head", code="next_round")
     if run and state.points:  # a run keeps the judgement stops: the first point settled stops it
-        at, code, text = state.points[0]
-        return stop(f"a run stops on this judgement point: {text}", code, at)
+        at, code, _ = state.points[0]  # the point itself is in `decisions`, flagged there when it is security
+        return stop(f"a run stops on a judgement point in round {at} ({code}): see the decisions", code, at)
     if early is not None:
         return replace(early, decisions=decisions)
     r, fix, file = state.outcomes[-1]
     if run and fix and r.number >= MAX_ROUNDS:
         return stop(f"a CRITICAL or HIGH was found in round {MAX_ROUNDS}, the last", "round_ten_finding",
                     r.number)
-    round_ten: tuple[tuple[str, str], ...] = ()
+    round_ten: tuple[tuple[str, int, str], ...] = ()
     if head != r.head:
         if n < MAX_ROUNDS:
             return Verdict("review", n + 1, head, reason="the head moved since the last round: run the next round",
@@ -487,7 +488,7 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
             made = touched is not None and f.line in touched.get(f.path, frozenset())
             if not made:
                 unmade.append(f)
-            round_ten += ((f.key, "fixed (unreviewed)" if made else "filed"),)
+            round_ten += ((f.key, f.line, "fixed (unreviewed)" if made else "filed"),)
             decisions += ((f"round {MAX_ROUNDS}: a {f.severity} finding was fixed after the last round and stays "
                            f"unreviewed: {f.category} at {f.path}:{f.line}") if made else
                           (f"round {MAX_ROUNDS}: a {f.severity} finding listed to fix was filed, as the fix "
@@ -793,7 +794,7 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict
     if stopped is not None and stopped.submitted:
         shown.append((stopped, (), (), tuple(_findings(stopped))))
     hidden = {f.category for r in rounds for found in r.submitted.values() for f in found if _secret(f)}
-    ten = dict(verdict.round_ten) if verdict else {}
+    ten = {(k, line): outcome for k, line, outcome in verdict.round_ten} if verdict else {}
     # the hold (ADR 0107) means no security finding was filed: say so, never "filed"
     holding = verdict is not None and any(d.startswith("filing held:") for d in verdict.decisions)
 
@@ -856,7 +857,7 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict
             elif head == r.head:
                 outcome = "open"
             elif r.number >= MAX_ROUNDS:  # only what `decide` judged made is claimed (ADR 0107)
-                outcome = ten.get(f.key, "open (not judged)")
+                outcome = ten.get((f.key, f.line), "open (not judged)")
                 outcome = "held, not filed" if outcome == "filed" and hide and holding else outcome
             else:
                 outcome = "fixed (unreviewed)"

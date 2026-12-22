@@ -480,7 +480,24 @@ class LateRounds(unittest.TestCase):
     def test_unread_touched_lines_claim_no_round_ten_fix(self):
         v = self.after_ten(H3)
 
-        self.assertEqual([outcome for _, outcome in v.round_ten], ["filed"])
+        self.assertEqual([outcome for _, _, outcome in v.round_ten], ["filed"])
+
+    def test_two_round_ten_findings_sharing_a_key_are_judged_by_their_own_lines(self):
+        same = "s" * 64
+        rs = self.rounds([finding(severity="critical", line=2, key=same), finding(severity="critical", line=3,
+                                                                                  key=same)], n=10)
+        v = decide(rs, head=H3, authorship=mine(C1, HEAD, H3), touched={FILE: frozenset({3})})
+
+        text = rr.render_comment(H3, tuple(rs), private=True, verdict=v)
+
+        rows = {line.split("|")[2].strip(): line for line in text.splitlines() if line.startswith("| critical")}
+        self.assertEqual(("| filed |" in rows["`app/x.py:2`"], "fixed (unreviewed)" in rows["`app/x.py:3`"]),
+                         (True, True))
+
+    def test_a_run_stop_reason_names_no_finding(self):
+        v = decide([round_(found=[finding(severity="critical", line=4, category="injection")])], run=True)
+
+        self.assertNotIn("injection", v.reason)
 
     def test_a_round_ten_head_rewritten_away_stops(self):
         rs = self.rounds([finding(severity="critical")], n=10)

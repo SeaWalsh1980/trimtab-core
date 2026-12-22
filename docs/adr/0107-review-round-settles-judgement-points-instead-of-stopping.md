@@ -186,7 +186,13 @@ to this PR's merge commit itself (see Consequences).
 - The session's own decisions are only as complete as the session makes them. Nothing checks that every
   deviation is listed, or that the PR body withholds what the verdict JSON marks `security`.
 - Issue-run stops rest on the session passing `--run`, since no code fact identifies an issue run. Today no
-  issue run can start (AGW-1).
+  issue run can start (AGW-1). The review gate's own verdict call passes no `--run`, so for a run that only the
+  flag marks, the gate can see `done` where the session saw a stop.
+- The reader sees two of the three plan-run signals guard-github uses: `TRIMTAB_PLAN_RUN=1` and a `plan/*`
+  branch. It cannot see the third, a session recorded as autonomous earlier, because the ledger keeps only a hash
+  of the session id. Every autonomous run is launched with `TRIMTAB_PLAN_RUN=1`, so the gap is a run that has
+  lost its environment flag and left its `plan/*` branch. Closing it means recording `--run` in the ledger, which
+  needs a ledger version bump, so it is left for later.
 - **Landing order.** Until the instance's RVL-1 changes (ADR 0059), the installed rule still says to stop where
   this code settles. The instance PR stays a draft until this PR merges, then moves its pin to this PR's merge
   commit in the same PR before it is marked ready.
