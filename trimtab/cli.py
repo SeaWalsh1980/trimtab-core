@@ -28,6 +28,7 @@ from trimtab.capture.sources import (
     SourceError, changed_files, open_feedback_issues, real_day, staged_files,
 )
 from trimtab.enforcement import gate as enforcement_gate
+from trimtab.enforcement import guardgate as enforcement_guardgate
 from trimtab.capture.written import SETTLE_SECONDS, Readback, WrittenBodyError, verify_body
 from trimtab.lint import overrides, references, structure
 from trimtab.propose import render
@@ -1138,6 +1139,8 @@ def cmd_check_enforcement(args) -> int:
         # --server runs in a project's CI, which has no instance checkout (ADR 0015): the rows come from the lock.
         repo = Path(args.repo)
         if not args.server:
+            # A run told to wait for a recorder has only this command to wait with (ADR 0063 Amendment 5).
+            enforcement_guardgate.await_recorder(config)
             # The checkout the guards and the recorder judge, not the directory inside it the command ran in.
             git = enforcement_gate.tools.Git()
             repo = enforcement_gate.checkout_root(git, repo, enforcement_gate.tools.GIT_TIMEOUT_SECONDS)
@@ -1699,7 +1702,8 @@ def build_parser() -> argparse.ArgumentParser:
     ce = sub.add_parser("check-enforcement", parents=[common],
                         help="E20: whether every enforcement row E1-E23 is shown, reading the rows from the doctrine "
                              "record and their facts from git objects and job records (ADR 0063). Exits 0 if every row "
-                             "is shown, 1 if not, 2 on a failed read. Reports only: it never writes the pass the "
+                             "is shown, 1 if not, 2 on a failed read. Without --server it first waits, for up to a "
+                             "minute, while a recorder is running. Reports only: it never writes the pass the "
                              "guards read")
     ce.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the project the run is in")
     ce.add_argument("--repo", default=".", metavar="DIR", help="the project's checkout, fetched (default: .)")

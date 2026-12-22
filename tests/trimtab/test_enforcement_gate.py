@@ -3,6 +3,7 @@
 Real git in temporary repositories; gh, a true external system, faked (TST-2)."""
 
 import errno
+import fcntl
 import io
 import json
 import os
@@ -17,7 +18,7 @@ from enforcement_fixture import OWNERS, record_text, row_line
 from gh_fake import FakeGh, path_of, query_of
 from test_scrub import isolate_git
 from trimtab import cli, guardstate
-from trimtab.enforcement import gate, manifest, record, tools
+from trimtab.enforcement import gate, guardgate, manifest, record, tools
 from trimtab.enforcement.gate import Facts, GateError
 
 PROJECT = "owner/project"
@@ -839,7 +840,7 @@ class TheCommand(World):
         super().setUp()
         (self.inst / "rules").mkdir()
 
-    def main(self, fake, repo=None):
+    def main(self, fake, repo=None, *extra):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
                 mock.patch.object(tools, "Git", lambda **kw: self.git_for_the_command(**kw)), \
@@ -847,7 +848,7 @@ class TheCommand(World):
                 mock.patch.object(cli.roots, "code_root", lambda: self.code), \
                 redirect_stdout(out), redirect_stderr(err):
             code = cli.main(["check-enforcement", "--repository", PROJECT, "--repo", str(repo or self.proj),
-                             "--instance", str(self.inst)])
+                             "--instance", str(self.inst), *extra])
         self.said = err.getvalue()
         return code, out.getvalue()
 
@@ -863,6 +864,31 @@ class TheCommand(World):
     def test_exits_2_where_there_is_no_checkout(self):
         self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
         self.assertIn("names no checkout", self.said)
+
+    def test_waits_for_a_recorder_before_it_reads_anything(self):
+        self.a_recorder_at_work()
+
+        self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
+
+        self.assertIn("a recorder is running", self.said)
+        self.assertLess(self.said.index("a recorder is running"), self.said.index("names no checkout"))
+
+    def test_the_servers_form_waits_for_no_recorder(self):
+        self.a_recorder_at_work()
+
+        self.main(self.gh(), None, "--server")
+
+        self.assertNotIn("a recorder is running", self.said)
+
+    def a_recorder_at_work(self):
+        """The recorder's own lock, held for the test, with the wait for it cut short."""
+        directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
+        handle = os.open(directory / guardgate.RECORDER_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        short = mock.patch.object(guardgate, "WAIT_SECONDS", 0.1)
+        short.start()
+        self.addCleanup(short.stop)
 
     def test_says_why_git_cannot_be_trusted(self):
         with mock.patch.object(self, "git_for_the_command", side_effect=tools.ToolError("git is not root-owned")):

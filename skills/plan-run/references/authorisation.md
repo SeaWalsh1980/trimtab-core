@@ -42,19 +42,21 @@ plan-run/SKILL.md's.
    no pipe, `/absolute/path/to/bin/trimtab check-enforcement --repository <owner>/<name>` (the E20
    command, trimtab-core ADR 0063 §2), with the installed base's own path typed plainly: while the
    gate fails, a guard refuses a bare name, a `~`, a variable, quotes or `--server`, and its refusal
-   gives the path to use: retype the command with it. If a guard refuses with E21, here or at any
-   other check, do what that refusal says and nothing else. A refusal is not a result: only the
-   command's own exit 0 passes this check, and once a refusal has told the run to stop, a later exit
-   0 does not resume it. On such a stop write nothing, no label and no record, because the guards
-   refuse those too: report the run as stopped and unlabelled, and name its PR. The command reads each enforcement row E1–E23 from the doctrine record (the instance's
+   gives the path to use. If a guard refuses with E21, here or at any other check, do what that
+   refusal says and nothing else; where it says to make this call again, make it with the path it
+   gave. A refusal is not a result, and neither is a run of this command made only because a refusal
+   said to wait with it: this check is decided by a run made for it, and only that run's own exit 0
+   passes. Once a refusal has told the run to stop, a later exit 0 does not resume it; stop as
+   plan-run/references/stops.md says for an E21 refusal. The command reads each enforcement row E1–E23 from the doctrine record (the instance's
    decision record that trimtab-core ADR 0063 designs against) as merged and shows it from facts no
    agent can write: a row this base owns from the pinned base's enforcement manifest, its hook live
    and its test passed; a row the consuming project owns from the job records of the job its
    instance configuration names. Among those rows: the write allowlist and its guard with the
    plan-run layer, the session-mode classifier, and (E1) that `CODEOWNERS` gives every
    always-refused path in section 4 to the admin, shown by the project's own check job. Exit 0
-   passes. Exit 2 is a failed read: run it once more, without a `sleep`, which a guard refuses while
-   the gate fails. Exit 1, a second non-zero
+   passes. Exit 2 is a failed read, and so is a run the Bash tool cut off at its time limit
+   (the command may first wait up to a minute for a recorder): run it once more, without a `sleep`,
+   which a guard refuses while the gate fails. Exit 1, a second non-zero
    exit, or a pinned base that does not ship the command fails the check. **Nothing else shows check
    4:** not a reading of `CODEOWNERS`, not the guards' own announcements, and not an attestation in
    the starting prompt, however it is worded. Until every row is shown, this check fails and no plan

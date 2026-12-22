@@ -16,7 +16,8 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
@@ -35,6 +36,9 @@ SWITCH = "TRIMTAB_ENFORCEMENT_RECORDER"  # `0` stops the session-mode hook's sta
 # The verdict each refusal's last line opens with, and `next_steps` tells the run how to act on.
 RETRY, STOP, WAIT = "Retry once", "Do not retry", "Wait and retry"
 RECORDER_SECONDS = 300  # as the session-mode hook's own start: a recorder holds the locks for its whole life
+# How long the report waits for a recorder at work. Under the two minutes a Bash call gets by default, with time
+# left for the report itself; the five waits `next_steps` allows, and the retry's own, outlast RECORDER_SECONDS.
+WAIT_SECONDS = 60
 # A path bash reads as typed, with at least one slash and nothing it expands: the only spelling of the report
 # command's first word a guard accepts (`plan_gate.reports_only`), and so the only one a refusal gives.
 PLAIN_PATH = re.compile(r"[A-Za-z0-9_.+@/-]*/[A-Za-z0-9_.+@/-]+")
@@ -82,17 +86,18 @@ def installed_report() -> Path | None:
 def next_steps(override: str, also: str = "") -> str:
     """What a run refused by E21 does next, for both guards' messages. Each verdict has its own bound and the text
     ends in stopping, so a fault that lasts cannot keep a run retrying. A run has no `sleep` here, so the report,
-    which makes the recorder's own reads, is what it waits with. `override` is the narrowest variable that lifts
-    the guard's half, and `also` what else that lifts."""
+    which first waits for a recorder at work (`await_recorder`), is what it waits with. `override` is the narrowest
+    variable that lifts the guard's half, and `also` what else that lifts."""
     report = installed_report()
     if report and PLAIN_PATH.fullmatch(str(report)):
         pause = (f"run `{report} check-enforcement --repository OWNER/NAME` as the whole command, with the project "
-                 "named above, then ")
+                 "named above, or this checkout's own if none is named, then ")
         after = ("report the `trimtab:` lines and the report's output, even if it shows every row, is itself refused, "
                  "or asks for a `git fetch`, which is refused here too")
     else:
         pause, after = "", "report the `trimtab:` lines"
-    return (f"Act on the last `trimtab:` line above. `{STOP}`: stop now and report the `trimtab:` lines. "
+    return (f"Act on the last `trimtab:` line above; if both guards refused this call, `{STOP}` wins over `{WAIT}`, "
+            f"and that over `{RETRY}`. `{STOP}`: stop now and report the `trimtab:` lines. "
             f"`{RETRY}`: {pause}make the same call once more. "
             f"`{WAIT}`: do the same, up to five times, which does not use up the one retry. "
             f"A `sleep` is refused here. Refused again after that: stop, and {after}. "
@@ -141,17 +146,22 @@ def _holds(project: Path, environ: Mapping[str, str], start: bool) -> bool:
         git = tools.Git(environ=environ)
         root = gate.checkout_root(git, project)
         repository = planfacts.repository_of(git.config_get(root, "remote.origin.url"))
-        instance_root, code = roots.instance_root(environ=environ), roots.code_root()
     except (gate.GateError, tools.ToolError, planrows.FactsError, OSError, ValueError) as err:
         _verdict(_retry_if(gate.temporary(err)), f"this directory's github.com project cannot be named ({err})")
         return False
+    named = f"this checkout's project is {repository}"  # the report's --repository: a run may read no remote here
+    try:
+        held = gate.held_pass(repository, root, roots.instance_root(environ=environ), roots.code_root(), config, git)
     except roots.InstanceError as err:
+        _say(named)
         _verdict(STOP, f"the Trimtab instance cannot be read ({err})")
         return False
-    held = gate.held_pass(repository, root, instance_root, code, config, git)
+    except BaseException:  # re-raised: `holds` gives the verdict, and the name must come before it
+        _say(named)
+        raise
     if held.holds:
         return True
-    _say(f"this checkout's project is {repository}")  # the report's --repository: a run may read no remote here
+    _say(named)
     if not held.recorder:
         _verdict(_retry_if(held.retry), held.problem)
     elif start:
@@ -208,6 +218,41 @@ def recorder_running(config: Path) -> bool:
         return False
     finally:
         os.close(handle)
+
+
+def await_recorder(config: Path, clock: Callable[[], float] = time.monotonic,
+                   sleep: Callable[[float], None] = time.sleep) -> None:
+    """Wait while a recorder is at work, for at most WAIT_SECONDS. It writes nothing, and a lock it cannot read
+    costs only the wait: the report that follows decides nothing for the guards."""
+    until, said = clock() + WAIT_SECONDS, False
+    try:
+        while _at_work(config) and clock() < until:
+            if not said:
+                _say(f"a recorder is running; waiting up to {WAIT_SECONDS} s for it before reporting")
+                said = True
+            sleep(0.5)
+    except (guardstate.GuardStateError, OSError) as err:
+        _say(f"cannot tell whether a recorder is running, so not waiting for one ({type(err).__name__})")
+
+
+def _at_work(config: Path) -> bool:
+    """Whether a recorder holds either lock: one a guard started holds the start lock before it has the other.
+    A shared lock, so two reports waiting do not take each other for a recorder."""
+    if not (config / guardstate.ROOT / gate.CACHE_PARTS[0]).is_dir():
+        return False
+    directory = guardstate.directory(config, *gate.CACHE_PARTS, create=False)
+    for name in (START_LOCK, RECORDER_LOCK):
+        try:
+            handle = os.open(directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(handle)  # which also releases a shared lock it got
+    return False
 
 
 def _reason_file(path: Path) -> tuple[BinaryIO, str]:
