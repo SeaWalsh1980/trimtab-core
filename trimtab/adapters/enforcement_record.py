@@ -1,14 +1,16 @@
-"""The only writer of E20's pass cache: run by hooks/session-mode.sh in a run session (ADR 0063 §2-§3).
+"""The only writer of E20's pass cache: started by hooks/session-mode.sh in a run session, and by a guard that
+finds no pass (ADR 0063 §2-§3).
 
     python3 -I -B -X pycache_prefix=<none> hooks/run_module.py <root> trimtab.adapters.enforcement_record clear <dir>
     python3 -I -B -X pycache_prefix=<none> hooks/run_module.py <root> trimtab.adapters.enforcement_record record <dir> [<epoch>]
 
 The hook starts a new epoch, runs `clear` synchronously (bounded at 4 s; it removes every pass and
 reads no git), then starts `record` in the background with that epoch, both with the operator's
-launch environment, never the session's shell. With no epoch, or a malformed one, `record` reads
+launch environment, never the session's shell. With no epoch argument, `record` takes the one current
+when it starts (a guard's start). With a malformed one, or when there is no current epoch or it cannot be read, it reads
 nothing and writes no pass (it removes nothing either: a pass is only accepted under the current
 epoch, which such a recorder does not hold). Otherwise it holds one lock for its whole run, removes
-the project's cached pass before it reads anything, fetches the default branch into a fresh
+the project's cached pass once it knows which project it is for and before it reads anything else, fetches the default branch into a fresh
 repository, runs the gate, and writes a pass only when every row is shown and the epoch it was
 handed is still current, checked before and after the write (so a recorder an earlier session
 left running, or still waiting on the lock, cannot write after a later session's clear). It
@@ -16,8 +18,12 @@ writes its status line under the lock too. Every other way out leaves no pass: a
 SIGTERM from the hook's timeout (raised as an exit, so the cleanup runs), or a kill (the pass was
 already removed). A one-line status beside the cache names why.
 
+A guard starts `record` with no epoch (E21, `guardgate.start_recorder`). `<dir>` may be any directory of
+the checkout: `record` judges the checkout's top directory.
+
 `clear` exits 1 when it fails, so the hook removes every pass itself; `record` exits 0 whatever
-happens: a background step has no one to tell, and no pass is what guards refuse on.
+happens, since no pass is what guards refuse on. `record` says its outcome on stderr, and `clear` only
+a failure: the session-mode hook drops it, and a guard keeps it for its next refusal (Amendment 5).
 
 Residuals (ADR 0063 Consequences): a session can run this module, or any code, itself, and write
 the cache through a path guard-paths cannot read from the command text; and the project's
@@ -49,6 +55,7 @@ LOCK = ".lock"
 EPOCH = gate.EPOCH
 PASSED = "passed"
 CLEAR_LOCK_SECONDS = 1.0
+ROOT_SECONDS = 30.0  # no call waits on a recorder, so it can outwait a busy disk
 EPOCH_SHAPE = gate.EPOCH_SHAPE
 
 
@@ -86,7 +93,13 @@ def _locked(config: Path, wait: float | None = None):
         os.close(fd)
 
 
-_epoch = gate.current_epoch
+def _epoch_problem(config: Path, expected: str) -> str | None:
+    """Why a pass may not be written under `expected` now, or None. Unread is not said to have moved."""
+    try:
+        now = gate.read_epoch(config)
+    except (guardstate.GuardStateError, OSError) as err:
+        return f"the enforcement epoch cannot be read ({err})"
+    return None if now == expected else "a later session started a new epoch while this ran"
 
 
 def _status(config: Path, repository: str | None, line: str) -> None:
@@ -114,13 +127,17 @@ def record(project: Path, epoch: str | None = None) -> str:
     repository = None
     line = "not passed: the recorder did not finish"
     expected = epoch if epoch is None or EPOCH_SHAPE.fullmatch(epoch) else ""
+    none = "there is no epoch to write a pass under; only the start of a run session writes one"
     if expected is None:
         # A recorder a guard starts mid-session (E21) takes the epoch current when it starts, before it waits
         # on the lock: a later session that moves the epoch meanwhile then stops it from writing.
-        expected = _epoch(config) or ""
+        try:
+            expected = gate.read_epoch(config) or ""
+        except (guardstate.GuardStateError, OSError) as err:
+            expected, none = "", f"the enforcement epoch cannot be read ({err})"
     if not expected:
         # No epoch to write under: nothing it read could become a pass, so it reads nothing.
-        line = "not passed: there is no epoch to write a pass under"
+        line = f"not passed: {none}"
         _try_status(config, None, line)
         return line
     written = False
@@ -129,21 +146,28 @@ def record(project: Path, epoch: str | None = None) -> str:
             scratch = None
             try:
                 git = tools.Git()
+                # Whoever started it named the session's directory, which may be inside the checkout. A project
+                # that cannot be named costs every project its pass (below), so a slow git gets longer here.
+                project = gate.checkout_root(git, project, ROOT_SECONDS)
                 repository = repository_of(project, git)
                 gate.clear_pass(config, repository)  # before any read: an interrupted run leaves no pass
+                # And no "passed": a kill runs none of the cleanup below, so this is what it leaves.
+                _try_status(config, repository, "not passed: the recorder has not finished, or was stopped before "
+                                                "it could")
                 scratch = tools.private_tempdir()
                 facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config,
                                     git=git, fetch_into=scratch / "head.git")
                 failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
                 if failing:
                     line = "not passed: " + " | ".join(failing)
-                elif _epoch(config) != expected:
-                    line = "not passed: a later session started a new epoch while this ran"
+                elif moved := _epoch_problem(config, expected):
+                    line = f"not passed: {moved}"
                 else:
                     # The pass carries its epoch, so a guard refuses it the moment the epoch moves.
                     gate.record_pass(config, repository, facts.pinned, expected)
                     # Checked again after the write: an epoch that moved during it voids the pass.
-                    line = PASSED if _epoch(config) == expected else "not passed: the epoch moved as the pass was written"
+                    moved = _epoch_problem(config, expected)
+                    line = f"not passed: as the pass was written, {moved}" if moved else PASSED
             except (gate.GateError, tools.ToolError, roots.InstanceError, instance.InstanceFileError) as err:
                 line = f"not passed: {err}"
             finally:
@@ -174,6 +198,8 @@ def _terminate(signum, frame):
 def main(argv: list[str]) -> int:
     shapes = {"clear": (2,), "record": (2, 3)}
     if not argv or argv[0] not in shapes or len(argv) not in shapes[argv[0]]:
+        print("not passed: the recorder was started with arguments it does not take, so it did nothing",
+              file=sys.stderr)
         # A clear that did not run must not read as one that did: the hook then removes every pass itself.
         return 1 if argv and argv[0] == "clear" else 0
     signal.signal(signal.SIGTERM, _terminate)
@@ -181,8 +207,9 @@ def main(argv: list[str]) -> int:
         if argv[0] == "clear":
             clear(Path(argv[1]))
         else:
-            record(Path(argv[1]), argv[2] if len(argv) == 3 else None)
-    except Exception:  # noqa: BLE001 - reported by exit code only: the hook has no channel, and no pass is left
+            print(record(Path(argv[1]), argv[2] if len(argv) == 3 else None), file=sys.stderr)
+    except Exception as err:  # noqa: BLE001 - said on stderr, which a guard keeps (E21); no pass is left
+        print(f"not passed: {argv[0]} failed ({type(err).__name__}: {err})", file=sys.stderr)
         # A failed clear exits 1, so the hook removes every pass itself; a failed record has already removed its own.
         return 1 if argv[0] == "clear" else 0
     return 0

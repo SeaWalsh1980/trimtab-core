@@ -19,7 +19,9 @@
 #     .claude/hooks/ are guard-security's (ADR 0011);
 #   - an autonomous plan run: everything it refused before ADR 0097, the
 #     repository harness, the Bash control-plane scan and glob expansion
-#     included, plus the E21 gate, write allowlist and plan scope.
+#     included, plus the E21 gate, write allowlist and plan scope. One
+#     exception: the first word of E21's report command, the installed
+#     bin/trimtab, is not path-scanned (ADR 0063 Amendment 5).
 # An interactive session's Bash reads and writes of the control plane are left
 # to the kernel where the lock is visibly in place (gp_locked; elsewhere the
 # strict scan stays), and its harness writes to the repository's rulesets.
@@ -939,6 +941,9 @@ hl_on=1
 # The session's mode as the classifier decides it for the call's cwd, once per
 # call: autonomous or interactive, or "" until a check needs it (ADR 0097).
 gp_mode=""
+# 1 only when E21's adapter answered that this call is the report command, the
+# one command a run may make while the gate fails (ADR 0063 Amendment 5).
+gp_report=0
 
 # Spelt in two pieces so the base's citation test, which refuses any plans
 # directory path in a tracked file, does not read this as a citation.
@@ -963,8 +968,9 @@ hl_here="${BASH_SOURCE[0]%/*}"
 # every Bash command except the installed `trimtab check-enforcement` as the
 # whole command: a shell can write any file, so the only command left while the
 # gate fails is the one that reports on it. A guard that finds no pass starts
-# the recorder (at most one at a time), so a merge to the default branch
-# mid-run costs a short wait, not a stop. guard-github has the other half.
+# the recorder where one could help (at most one at a time), so a merge to the
+# default branch mid-run costs a short wait, not a stop. guard-github has the
+# other half.
 #
 # A Skill call is judged here too, ahead of the review recorder below: a run
 # whose gate has not passed mints no review round either. That is tighter than
@@ -1002,9 +1008,11 @@ case "$tool" in
       ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
         "$gp_runner" "$gp_real/.." trimtab.adapters.plan_gate <<<"$payload"
       gp_rc=$?
-      if (( gp_rc != 0 )); then
+      if (( gp_rc == 3 )) && [[ "$tool" == Bash ]]; then
+        gp_report=1  # plan_gate.REPORT: allowed, and still scanned below, all but its first word
+      elif (( gp_rc != 0 )); then
         # The adapter printed its reason; any other non-zero is a fault, and blocks.
-        (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3)" >&2
+        (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: E21: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3). Make the same call once more; if it is refused again, stop and report this line." >&2
         exit 2
       fi
     fi
@@ -1552,8 +1560,9 @@ dl_cd_bases() {
 # Don't basename a whole command line — that only ever inspects the last
 # token. Pull out every path-shaped argument and check each one.
 if [[ -n "$cmd" ]]; then
-  # An autonomous run keeps every Bash check it had (ADR 0097); an
-  # interactive session gets the deny lists and the guard-disabling scan.
+  # An autonomous run keeps every Bash check it had (ADR 0097), except on the
+  # first word of E21's report command (ADR 0063 Amendment 5); an interactive
+  # session gets the deny lists and the guard-disabling scan.
   # The mode is E21's when it ran; otherwise (HOOK_ALLOW_HARNESS=1) it is
   # classified here, and a missing classifier counts as a run.
   if [[ -z "$gp_mode" ]]; then
@@ -1608,10 +1617,19 @@ if [[ -n "$cmd" ]]; then
     # any protected path on the line.
   fi
 
-  gp_scan "$cmd"
+  # The report command (E21) names the installed bin/trimtab, which is live
+  # control plane, so the scans below would refuse the one command a blocked
+  # run has. The adapter has resolved the first word to that file and refused
+  # any chaining, so only that word is left out; its arguments are scanned like
+  # any other command's. Cut at any whitespace, not only a space: a tab must
+  # not carry the arguments out with it.
+  gp_seen="$cmd"
+  (( gp_report )) && gp_seen="${cmd#"${cmd%%[[:space:]]*}"}"
+
+  gp_scan "$gp_seen"
 
   # shellcheck disable=SC2086
-  for tok in $cmd; do
+  for tok in $gp_seen; do
     tok="${tok%[,;\"\')]}"
     tok="${tok#[\"\'(]}"
     [[ "$tok" == -* ]] && continue

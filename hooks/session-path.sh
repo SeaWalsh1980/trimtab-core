@@ -5,9 +5,10 @@
 # guard-paths refuses every Bash call whose text names the config directory's
 # bin/, which is every way a session could otherwise reach the CLI. A bare word
 # holds no / or ., so the guard's path scan never sees it, and the file that
-# runs is still the protected one: no exemption in the guard, and no executable
-# outside the protected set. The options rejected for this, and why, are in
-# docs/adr/0018-sessions-reach-the-cli-on-path.md.
+# runs is still the protected one: it needs no exemption in the guard, and no
+# executable outside the protected set. (The guard has one, for the enforcement
+# report in a plan run: ADR 0063 Amendment 5.) The options rejected for this, and
+# why, are in docs/adr/0018-sessions-reach-the-cli-on-path.md.
 #
 # The mechanism is CLAUDE_ENV_FILE: Claude Code runs that file's contents before
 # each Bash command of the session. The line written names the directory
@@ -31,7 +32,7 @@ cat >/dev/null 2>&1   # the payload carries nothing this hook needs
 warn() {
   local why="$1"
   why=${why//\\/\\\\}; why=${why//\"/\\\"}
-  printf '{"systemMessage":"trimtab is not on PATH: %s. The /trimtab-* commands, agents and routines cannot run it in this session.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"trimtab is not on PATH (%s). Any step that runs trimtab will fail: stop and tell the operator, never call it by its path."}}\n' "$why" "$why"
+  printf '{"systemMessage":"trimtab is not on PATH: %s. The /trimtab-* commands, agents and routines cannot run it in this session.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"trimtab is not on PATH (%s). Any step that runs trimtab will fail: stop and tell the operator, never call it by its path. The one exception is the check-enforcement command an E21 refusal gives in a plan run."}}\n' "$why" "$why"
   exit 0
 }
 

@@ -5,6 +5,10 @@
 Proposed. Becomes accepted once a guarded cloud routine runs its method end to
 end with `trimtab` resolved by this hook (see "Trial, still open" below).
 
+Narrowed by ADR 0063 Amendment 5: in a plan run, guard-paths passes exactly one
+command that names the CLI by its path, the installed `trimtab
+check-enforcement`. Every other call still goes by name.
+
 ## Context
 
 The commands, agents and routine prompts ran the installed CLI as

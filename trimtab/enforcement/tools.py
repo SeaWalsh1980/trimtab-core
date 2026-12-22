@@ -30,6 +30,7 @@ variables and put programs on PATH. So:
 from __future__ import annotations
 
 import atexit
+import errno
 import hashlib
 import os
 import re
@@ -135,6 +136,13 @@ def _stderr(done: subprocess.CompletedProcess) -> str:
     return f": {text[:STDERR_CHARS]}" if text else ""
 
 
+def killed(returncode: int | None) -> InterruptedError | None:
+    """The cause to chain where a signal ended the process: it gave no answer, so the same call may yet."""
+    if returncode is None or returncode >= 0:
+        return None
+    return InterruptedError(errno.EINTR, f"ended by signal {-returncode}")
+
+
 class GhAuth:
     """gh's token, taken once, and an empty config dir every later gh call uses instead of the user's."""
 
@@ -159,6 +167,8 @@ class GhAuth:
                                   text=True, timeout=GH_TIMEOUT_SECONDS, env=env)
         except (OSError, subprocess.TimeoutExpired) as err:
             raise ToolError(f"gh auth token failed ({type(err).__name__})") from err
+        if done.returncode < 0:
+            raise ToolError("gh auth token was ended before it could answer") from killed(done.returncode)
         if done.returncode != 0:
             raise ToolError("gh has no token for github.com")
         return done.stdout.strip()
@@ -209,7 +219,8 @@ class Git:
         except (OSError, subprocess.TimeoutExpired) as err:
             raise ToolError(f"git {args[0]} in {repo.name} failed ({type(err).__name__})") from err
         if done.returncode != 0:
-            raise ToolError(f"git {args[0]} in {repo.name} exited {done.returncode}{_stderr(done)}")
+            raise ToolError(f"git {args[0]} in {repo.name} exited {done.returncode}{_stderr(done)}") \
+                from killed(done.returncode)
         return done.stdout
 
     def _path(self, repo: Path, name: str) -> Path:
@@ -373,11 +384,19 @@ class Objects:
         fd = self._proc.stdout.fileno()
         left = until - time.monotonic()
         if left <= 0 or not select.select([fd], [], [], left)[0]:
-            raise ToolError(f"git cat-file in {self._repo.name} did not answer within {self._deadline} s")
+            raise ToolError(f"git cat-file in {self._repo.name} did not answer within {self._deadline} s") \
+                from TimeoutError()
         chunk = os.read(fd, min(max(65536, want), 1 << 20))
         if not chunk:
-            raise ToolError(f"git cat-file in {self._repo.name} ended early")
+            raise ToolError(f"git cat-file in {self._repo.name} ended early") from killed(self._ended())
         self._buffer += chunk  # a bytearray grows in place: linear in the object's size
+
+    def _ended(self) -> int | None:
+        """The exit code of a batch process that closed its output, or None where it is not there yet."""
+        try:
+            return self._proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return None
 
     def _take(self, n: int, until: float) -> bytes:
         """Exactly `n` bytes from the batch process."""

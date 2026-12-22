@@ -59,6 +59,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from trimtab import planacts, planguard, planrows
+from trimtab.adapters import plan_gate
 from trimtab.enforcement import guardgate
 
 ALLOW, BLOCK = 0, 2
@@ -1746,13 +1747,16 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     # E21: in a run session nothing reaches GitHub until the gate has passed for the current lock, base
     # and default-branch head. Every command here is one the prefilter read as touching GitHub or a
     # remote ref, so each is refused while the gate fails — guard-paths refuses the whole shell anyway,
-    # and this is the half that holds if only this hook is registered (ADR 0063 §3).
-    if support.in_run(where) and not guardgate.holds(where):
-        return BLOCK, ("guard-github: blocked: E21: the enforcement gate has not passed for this "
-                       "session's lock, base and default-branch head, so a plan run reaches GitHub with "
-                       "nothing (ADR 0063 §3, AGW-4). A recorder may have been started; the installed "
-                       "bin/trimtab with `check-enforcement` says which row is not shown. Only the "
-                       "operator lifts this, by exporting HOOK_ALLOW_GITHUB=1 before launching claude.")
+    # and this is the half that holds if only this hook is registered (ADR 0063 §3). The one command
+    # guard-paths leaves a run, the report on the gate, is not refused here either (Amendment 5): the prefilter
+    # sends most calls that carry a description. It is still judged below like any other command. As there, a
+    # call that names no directory has no exception: its relative path would be read against this process's own.
+    reports = isinstance(cwd, str) and cwd.startswith("/") and plan_gate.reports_only(command, where)
+    if support.in_run(where) and not reports and not guardgate.holds(where):
+        return BLOCK, ("guard-github: blocked: E21: no enforcement pass holds for this checkout's settings, "
+                       "install, default-branch head and session, so a plan run reaches GitHub with nothing "
+                       "(ADR 0063 §3, AGW-4). "
+                       + guardgate.next_steps("HOOK_ALLOW_GITHUB", "every other guard-github rule"))
     calls: list = []
     readies: list = []
     try:
@@ -1830,20 +1834,17 @@ def _sets_gh_target(parsed) -> bool:
     return False
 
 
-def _out_of_time(signum, frame):
-    raise TimeoutError("the deadline passed")
-
-
 def main() -> int:
-    signal.signal(signal.SIGALRM, _out_of_time)
+    signal.signal(signal.SIGALRM, guardgate.out_of_time)
     signal.alarm(DEADLINE)
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):
             raise ValueError("payload is not a JSON object")
         code, message = decide(payload)
-    except Exception as err:  # fail closed: a guard that cannot read the call blocks it (ADR 0001)
-        print(f"guard-github: blocked: the call could not be read ({type(err).__name__})", file=sys.stderr)
+    except (Exception, guardgate.OutOfTime) as err:  # fail closed: a call it cannot read is blocked (ADR 0001)
+        print(f"guard-github: blocked: the call could not be read ({type(err).__name__}). Make the same call once "
+              "more; if it is refused again, stop and report this line.", file=sys.stderr)
         return BLOCK
     if message:
         print(message, file=sys.stderr)

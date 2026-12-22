@@ -28,6 +28,7 @@ from trimtab.capture.sources import (
     SourceError, changed_files, open_feedback_issues, real_day, staged_files,
 )
 from trimtab.enforcement import gate as enforcement_gate
+from trimtab.enforcement import guardgate as enforcement_guardgate
 from trimtab.capture.written import SETTLE_SECONDS, Readback, WrittenBodyError, verify_body
 from trimtab.lint import overrides, references, structure
 from trimtab.propose import render
@@ -1136,11 +1137,18 @@ def cmd_check_enforcement(args) -> int:
     config = enforcement_gate.guardstate.config_dir()
     try:
         # --server runs in a project's CI, which has no instance checkout (ADR 0015): the rows come from the lock.
-        facts = enforcement_gate.gather(args.repository, Path(args.repo), None if args.server else _instance(args),
+        repo = Path(args.repo)
+        if not args.server:
+            # A run told to wait for a recorder has only this command to wait with (ADR 0063 Amendment 5).
+            enforcement_guardgate.await_recorder(config)
+            # The checkout the guards and the recorder judge, not the directory inside it the command ran in.
+            git = enforcement_gate.tools.Git()
+            repo = enforcement_gate.checkout_root(git, repo, enforcement_gate.tools.GIT_TIMEOUT_SECONDS)
+        facts = enforcement_gate.gather(args.repository, repo, None if args.server else _instance(args),
                                         roots.code_root(),
                                         config, server=args.server)
         results = enforcement_gate.decide(facts)
-    except enforcement_gate.GateError as err:
+    except (enforcement_gate.GateError, enforcement_gate.tools.ToolError) as err:
         print(f"error: {err}; nothing is vouched for", file=sys.stderr)
         return 2
     except roots.InstanceError:
@@ -1150,7 +1158,8 @@ def cmd_check_enforcement(args) -> int:
         return 2
     for r in results:
         print(f"{r.id} shown" if r.problem is None else f"{r.id} not shown: {r.problem}")
-    # Report only: the pass the guards read is written by the session-mode hook's recorder alone (ADR 0063 §2).
+    # Report only: the pass the guards read is written by the recorder alone, which the session-mode hook or a
+    # guard starts (ADR 0063 §2, Amendment 3).
     return 1 if any(r.problem for r in results) else 0
 
 
@@ -1693,7 +1702,8 @@ def build_parser() -> argparse.ArgumentParser:
     ce = sub.add_parser("check-enforcement", parents=[common],
                         help="E20: whether every enforcement row E1-E23 is shown, reading the rows from the doctrine "
                              "record and their facts from git objects and job records (ADR 0063). Exits 0 if every row "
-                             "is shown, 1 if not, 2 on a failed read. Reports only: it never writes the pass the "
+                             "is shown, 1 if not, 2 on a failed read. Without --server it first waits, for up to a "
+                             "minute, while a recorder is running. Reports only: it never writes the pass the "
                              "guards read")
     ce.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the project the run is in")
     ce.add_argument("--repo", default=".", metavar="DIR", help="the project's checkout, fetched (default: .)")

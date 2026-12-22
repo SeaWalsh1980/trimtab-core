@@ -3,10 +3,11 @@
 Unless the enforcement cache holds a pass for the current key, guard-paths refuses every Edit, Write,
 MultiEdit and NotebookEdit, and every Bash command except `trimtab check-enforcement` as the whole
 command — a shell can write any file, so the only command left while the gate fails is the one that
-reports on it. A guard that finds no pass starts the recorder (at most one), so a merge to the default
-branch mid-run costs a short wait rather than a stop.
+reports on it. A guard that finds no pass starts the recorder where one could help (at most one), so a
+merge to the default branch mid-run costs a short wait rather than a stop.
 
-guard-github has the other half (every GitHub write and every `git push`), in its own adapter.
+guard-github has the other half (every GitHub write and every `git push`), in its own adapter, which
+asks `reports_only` here which command is the report.
 
 Standard library only: the hook runs Python with `-I -S` (ENG-3). Fails closed (ADR 0001): a payload
 it cannot read in a run session blocks.
@@ -22,10 +23,14 @@ import signal
 import sys
 from pathlib import Path
 
-from trimtab import planacts, planguard, planledger, planrows, roots
+from trimtab import planacts, planguard, planledger, planrows
 from trimtab.enforcement import guardgate
 
 ALLOW, BLOCK = 0, 2
+# The call is the report command: allowed, and guard-paths leaves its first word, the installed
+# `bin/trimtab`, out of the path scans that would refuse it as live control plane (Amendment 5). Only
+# `reports_only` gives it, so the hook never decides for itself which command is the report.
+REPORT = 3
 DEADLINE = 8  # seconds, inside the hook's own 10: the ls-remote alone is bounded at 3 (ADR 0063 §3)
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # A Skill call writes no file, but a review round recorded while the gate fails would count for E10,
@@ -33,25 +38,19 @@ WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 GATED_TOOLS = (*WRITE_TOOLS, "Bash", "Skill")
 # The one command a run may make while the gate fails: `trimtab check-enforcement`, as the whole
 # command. Its own options are allowed; anything else in the command text is not. The first word must
-# name the installed `bin/trimtab` by a path that resolves to it — a bare name would take whatever the
-# session's PATH finds, and a basename match would run any file a run called `trimtab`.
+# name the installed `bin/trimtab` by a plain, unquoted path that resolves to it — a bare name would take
+# whatever the session's PATH finds, and a basename match would run any file a run called `trimtab`.
 REPORT_SUB = "check-enforcement"
-REPORT_VALUED = {"--repository", "--repo", "--instance"}  # the subcommand's options that take a value
-REPORT_OPTIONS = REPORT_VALUED | {"--server"}
-MESSAGE = ("E21: the enforcement gate has not passed for this session's lock, base and default-branch "
-           "head, so a plan run writes nothing (ADR 0063 §3, AGW-4). The only command left is the "
-           "installed bin/trimtab named by its path, with `check-enforcement`, which says which row is "
-           "not shown. Do not look for another route — only the operator lifts this, by exporting "
-           "HOOK_ALLOW_PATHS=1 before launching claude.")
-
-
-def installed_report(where: Path) -> Path | None:
-    """The `bin/trimtab` of the pinned base this checkout's guards run from, resolved, or None."""
-    try:
-        found = (roots.code_root() / "bin" / "trimtab").resolve()
-    except (roots.InstanceError, OSError):
-        return None
-    return found if found.is_file() else None
+# The options a run may give it, each with a value. Not `--server`: that form is CI's, and `bin/trimtab` takes
+# python3 from the caller's PATH for it.
+REPORT_OPTIONS = {"--repository", "--repo", "--instance"}
+# A word bash passes on exactly as typed: no brace, glob, tilde, quote or escape for it to turn into other words.
+LITERAL_WORD = re.compile(r"[A-Za-z0-9_.+@/=:-]+")
+MESSAGE = ("E21: no enforcement pass holds for this checkout's settings, install, default-branch head and "
+           "session, so a plan run writes nothing (ADR 0063 §3, AGW-4). ")
+OVERRIDE = "HOOK_ALLOW_HARNESS"  # HOOK_ALLOW_PATHS lifts it too, with every other layer of guard-paths
+ALSO_LIFTS = ("the write allowlist, the refusal to edit harness files, the plan's write scope, the resume check (E13) "
+              "and the Bash-write detector")
 
 
 def reports_only(command: str, where: Path | None = None) -> bool:
@@ -62,7 +61,11 @@ def reports_only(command: str, where: Path | None = None) -> bool:
         return False
     if len(words) < 2 or words[1] != REPORT_SUB:
         return False
-    installed = installed_report(where or Path.cwd())
+    # The file judged below must be the one bash runs, so the first word as typed is a plain path: a bare name
+    # is looked up on PATH, and `~`, a glob, a brace, a quote or an assignment is not read literally.
+    if not guardgate.PLAIN_PATH.fullmatch(words[0]) or re.split(r"[ \t]", command, maxsplit=1)[0] != words[0]:
+        return False
+    installed = guardgate.installed_report()
     if installed is None:
         return False  # nothing to compare the command against: no command is the report (fail closed)
     try:
@@ -73,8 +76,10 @@ def reports_only(command: str, where: Path | None = None) -> bool:
         return False
     # Only this subcommand's own options, and the value of each that takes one, may follow: a separator, a
     # word that could start another command or an option the subcommand does not have makes it more than
-    # a report.
-    if re.search(r"[;&|`$<>()\n]", command):
+    # a report. A carriage return splits words for shlex and not for bash, so the two would run different names.
+    # So every word is one bash reads literally, and the words judged are the words typed: bash turns
+    # `--repo {.,--server}` into an option this list leaves out.
+    if words != re.split(r"[ \t]+", command.rstrip(" \t")) or not all(LITERAL_WORD.fullmatch(w) for w in words):
         return False
     expecting_value = False
     for word in words[2:]:
@@ -82,7 +87,7 @@ def reports_only(command: str, where: Path | None = None) -> bool:
             name, has_value, _ = word.partition("=")
             if name not in REPORT_OPTIONS or expecting_value:
                 return False
-            expecting_value = name in REPORT_VALUED and not has_value
+            expecting_value = not has_value
         elif expecting_value:
             expecting_value = False
         else:
@@ -110,12 +115,17 @@ def decide(payload: dict, holds=None, resume=planacts.resume_ok) -> tuple[int, s
         if not isinstance(command, str):
             return BLOCK, "guard-paths: blocked: a Bash command that is not a string, in a plan run"
         if reports_only(command, where):
-            return ALLOW, ""
+            return REPORT, ""
     if not holds(where):
-        return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}"
+        return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}{guardgate.next_steps(OVERRIDE, ALSO_LIFTS)}"
     if tool == "Skill":
         return ALLOW, ""  # it writes no file, so E13's resume check has nothing to judge for it
-    return _resume(_checkout_of(payload, where), resume)
+    try:
+        return _resume(_checkout_of(payload, where), resume)
+    except guardgate.OutOfTime:
+        return BLOCK, ("BLOCKED by guard-paths: E13: the branch's resume check did not finish before the guard's "
+                       "deadline; refusing (ADR 0063 §5). Make the same call once more; if it is refused again, stop "
+                       "and report this line.")
 
 
 def _checkout_of(payload: dict, where: Path) -> Path:
@@ -167,21 +177,18 @@ def _resume(where: Path, resume) -> tuple[int, str]:
     return ALLOW, ""
 
 
-def _out_of_time(signum, frame):
-    raise TimeoutError("the deadline passed")
-
-
 def main() -> int:
-    signal.signal(signal.SIGALRM, _out_of_time)
+    signal.signal(signal.SIGALRM, guardgate.out_of_time)
     signal.alarm(DEADLINE)
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):
             raise ValueError("payload is not a JSON object")
         code, message = decide(payload)
-    except Exception as err:  # fail closed: a gate check that cannot run blocks the call (ADR 0001)
-        print(f"BLOCKED by guard-paths: the enforcement gate could not be read ({type(err).__name__}); "
-              "a plan run writes nothing until it passes (ADR 0063 §3)", file=sys.stderr)
+    except (Exception, guardgate.OutOfTime) as err:  # fail closed: a check that cannot run blocks (ADR 0001)
+        print(f"BLOCKED by guard-paths: E21: the enforcement gate could not be read ({type(err).__name__}); "
+              "a plan run writes nothing until it passes (ADR 0063 §3). Make the same call once more; if it is "
+              "refused again, stop and report this line.", file=sys.stderr)
         return BLOCK
     if message:
         print(message, file=sys.stderr)

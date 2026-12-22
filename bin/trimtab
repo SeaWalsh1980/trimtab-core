@@ -1,11 +1,25 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Trimtab's command line: `trimtab <command> --help` for each command.
 #
 # Resolves through the ~/.claude/bin symlink to the checkout that holds the
 # `trimtab` package, so it runs the same code from anywhere. Standard library
 # plus PyYAML only.
+#
+# The local `check-enforcement` is the one command a plan run may make while no
+# enforcement pass holds (ADR 0063 Amendment 5), so no program in it comes from
+# the session's PATH, where a run could have left its own: bash is named by its
+# path, -p ignores BASH_ENV and exported functions, and PATH is reset below.
+# Every other command, and CI's `--server`, which no run may name, keeps the
+# caller's PATH: CI's python3 is the one it installed PyYAML into.
 set -euo pipefail
-here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+here=$(/usr/bin/dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")
+if [[ "${1:-}" == check-enforcement ]]; then
+  server=0
+  for arg in "$@"; do
+    if [[ "$arg" == --server ]]; then server=1; fi
+  done
+  if (( ! server )); then export PATH=/usr/bin:/bin; fi
+fi
 # -I: isolated, as the hooks run it (ADR 0035). No working directory or script
 # directory on sys.path, no user site-packages (a .pth there runs at start up),
 # no PYTHON* variables. run_module.py loads trimtab from this checkout without

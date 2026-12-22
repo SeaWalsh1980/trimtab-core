@@ -15,20 +15,23 @@ a SHA that only an admin's merge sets, re-hashed as it is read; a GitHub job rec
   files and where each hook link points.
 
 Every read that fails, or returns the wrong shape, raises GateError: nothing is vouched for. Only
-the session-mode hook's recorder writes the pass cache (`trimtab.adapters.enforcement_record`); a
-command run in a session only reports.
+the recorder (`trimtab.adapters.enforcement_record`), started by the session-mode hook or by a guard,
+writes the pass cache; a command run in a session only reports.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
 import stat
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote
 
 from trimtab import actions, guardstate, instance
@@ -57,8 +60,45 @@ MAX_SETTINGS_BYTES = 1 << 20
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
 
+class HeldPass(NamedTuple):
+    """Whether a pass holds, and if not, why and what can change that. A recorder removes the pass before it
+    reads anything, so `recorder` is False where one could not help: a read failed that says nothing against
+    the pass, or no recorder could write one. `retry` then says whether the same call may pass later."""
+    holds: bool
+    problem: str = ""
+    recorder: bool = True
+    retry: bool = True
+
+
 class GateError(Exception):
     """A fact cannot be read, so no row is vouched for."""
+
+
+class HeadUnreadable(GateError):
+    """The server did not say where the default branch is. `retry` is False where gh has no usable token, unless
+    the read, or gh's own, failed only for now."""
+
+    def __init__(self, message: str, retry: bool = True):
+        super().__init__(message)
+        self.retry = retry
+
+
+# What the operating system says about a path rather than about the moment: the same read fails the same way.
+LASTING = frozenset({errno.ELOOP, errno.EACCES, errno.EPERM, errno.ENOENT, errno.ENOTDIR, errno.EISDIR,
+                     errno.ENAMETOOLONG, errno.EROFS, errno.ENOEXEC})
+
+
+def temporary(err: BaseException | None) -> bool:
+    """Whether a failure came from a timeout or a passing fault of the operating system, by its chain of causes,
+    so that the same read may work later. Everything else is an answer, which waiting does not change (REL-5):
+    so is an OSError with no errno, which is this package's own word on a file (`snapshot`)."""
+    while err is not None:
+        if isinstance(err, (TimeoutError, subprocess.TimeoutExpired)):
+            return True
+        if isinstance(err, OSError) and err.errno is not None and err.errno not in LASTING:
+            return True
+        err = err.__cause__
+    return False
 
 
 @dataclass(frozen=True)
@@ -141,6 +181,11 @@ class Install:
     roots: tuple[str, str] = field(default=("", ""))  # the code and instance roots, resolved
 
 
+def _vanished(what: str) -> OSError:
+    """Something listed a moment ago is gone: the tree is changing under us, which is no word on the checkout."""
+    return OSError(errno.EAGAIN, f"{what} vanished while the checkout was read")
+
+
 def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
     """Every regular file under the checked dirs with its bytes, or why the tree cannot be judged."""
     out: dict[str, tuple[bool, bytes]] = {}
@@ -152,7 +197,10 @@ def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
         for directory, dirs, files in os.walk(root, onerror=failed.append, followlinks=False):
             for name in dirs + files:
                 full = Path(directory) / name
-                st = os.lstat(full)
+                try:
+                    st = os.lstat(full)
+                except FileNotFoundError as err:
+                    raise _vanished(name) from err
                 if stat.S_ISLNK(st.st_mode):
                     return "this checkout holds a symlink under hooks/ or trimtab/"
                 if stat.S_ISREG(st.st_mode):
@@ -162,11 +210,16 @@ def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
                     except UnicodeEncodeError:
                         return "this checkout holds a file name under hooks/ or trimtab/ that is not UTF-8"
                     body = _read_regular(full, 1 << 24)
-                    if body is None:  # gone between the listing and the read: the tree is changing under us
-                        raise OSError(f"{rel} vanished while the checkout was read")
+                    if body is None:
+                        raise _vanished(rel)
                     out[rel] = (bool(st.st_mode & stat.S_IXUSR), body)
                 elif not stat.S_ISDIR(st.st_mode):
                     return "this checkout holds a special file under hooks/ or trimtab/"
+    for err in failed:
+        if isinstance(err, FileNotFoundError):
+            raise _vanished("a directory") from err
+        if temporary(err):
+            raise err  # no word on the checkout: sealed as one, it would read as another install
     if failed:  # a directory it cannot list could hold anything a module would load
         return "this checkout holds a directory under hooks/ or trimtab/ that cannot be listed"
     return out
@@ -711,12 +764,23 @@ def cache_name(repository: str) -> str:
 
 def current_epoch(config: Path) -> str | None:
     """The cache's current epoch, or None when there is none or it cannot be read as a private file of the
-    right shape (a planted link, another owner): never a value a pass or a recorder could match."""
+    right shape (a planted link, another owner): never a value a pass or a recorder could match. No guard or
+    recorder asks this: they use `read_epoch`, which tells the two apart."""
+    try:
+        return read_epoch(config)
+    except (guardstate.GuardStateError, OSError):
+        return None
+
+
+def read_epoch(config: Path) -> str | None:
+    """The cache's current epoch, or None where there is none of the right shape. One that cannot be read raises."""
     try:
         directory = guardstate.directory(config, *CACHE_PARTS, create=False)
-        text = guardstate.read(directory / EPOCH)
-    except guardstate.GuardStateError:
-        return None
+    except guardstate.GuardStateError as err:
+        if isinstance(err.__cause__, FileNotFoundError):
+            return None  # no cache was ever made here
+        raise
+    text = guardstate.read(directory / EPOCH)
     return text if text and EPOCH_SHAPE.fullmatch(text) else None
 
 
@@ -726,7 +790,7 @@ def _body(repository: str, key: tuple[str, str, str, str], epoch: str) -> dict:
 
 
 def record_pass(config: Path, repository: str, key: tuple[str, str, str, str], epoch: str) -> None:
-    """Cache a pass under `epoch`. Called only by the session-mode hook's recorder, and only on a pass."""
+    """Cache a pass under `epoch`. Called only by the recorder, and only on a pass."""
     if not EPOCH_SHAPE.fullmatch(epoch):
         raise GateError("a pass is written only under an epoch")
     directory = guardstate.directory(config, *CACHE_PARTS, create=True)
@@ -752,15 +816,41 @@ def clear_pass(config: Path, repository: str | None = None) -> None:
 
 
 LS_REMOTE_SECONDS = 3  # the default-branch head's bound on every guarded call (ADR 0063 §3)
+ROOT_SECONDS = 2  # the checkout root's, a local read, on the same call
 
 
-def _auth():
-    """The gh authentication the clean fetch uses, or None where it cannot be built (an anonymous read
-    then fails closed on a private repository)."""
+def checkout_root(git: tools.Git, where: Path, seconds: float = ROOT_SECONDS) -> Path:
+    """The top directory of the checkout `where` is in. The project's settings are read there, so a pass is
+    judged and sealed on the same files whichever directory of the checkout a call names.
+
+    git and the nearest `.git` at or above `where` must name one directory: `core.worktree` can point git at
+    a directory with none of the project's settings, and an empty `.git` can make a subdirectory look like a
+    root (Amendment 5)."""
+    argv = git.argv(where, "rev-parse", "--show-toplevel")
     try:
-        return tools.GhAuth()
-    except tools.ToolError:
-        return None
+        done = subprocess.run(argv, capture_output=True, timeout=seconds, env=git.env)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise GateError(f"the checkout's top directory could not be read ({type(err).__name__})") from err
+    named = os.fsdecode(done.stdout).removesuffix("\n")
+    if done.returncode != 0 or not named:
+        # git's own words: no repository, one another user owns and a broken config all end here.
+        why = " ".join(done.stderr.decode("utf-8", "replace").split())[:tools.STDERR_CHARS]
+        raise GateError(f"git names no checkout here: {why or f'exit {done.returncode}'}") \
+            from tools.killed(done.returncode)
+    here = Path(os.path.realpath(where))
+    nearest = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+    if nearest is None or Path(os.path.realpath(named)) != nearest:
+        raise GateError("git and the directory disagree on the checkout's top directory")
+    return nearest
+
+
+def _auth() -> tuple[tools.GhAuth | None, tools.ToolError | None]:
+    """The gh authentication the clean fetch uses, or None and why it cannot be built (an anonymous read
+    then answers for a public repository and fails closed on a private one)."""
+    try:
+        return tools.GhAuth(), None
+    except tools.ToolError as err:
+        return None, err
 
 
 def _no_gh(argv, stdin=None):
@@ -775,9 +865,22 @@ def remote_head(git: tools.Git, repository: str, auth=None) -> str:
         return git.ls_remote(scratch, f"https://github.com/{repository}.git", "HEAD", LS_REMOTE_SECONDS,
                              auth)
     except tools.ToolError as err:
-        raise GateError(f"the default-branch head could not be read ({err})") from err
+        raise HeadUnreadable(f"the default-branch head could not be read ({err})") from err
     finally:
         tools.remove_tree(scratch)
+
+
+def _head_or_why(git: tools.Git, repository: str) -> str:
+    """`remote_head` with gh's token, and, where the read fails without one, what was wrong with the token."""
+    auth, no_auth = _auth()
+    try:
+        return remote_head(git, repository, auth)
+    except HeadUnreadable as err:
+        if no_auth is None:
+            raise
+        # A public repository answers without a token, so a read that timed out may work without one next time.
+        retry = temporary(no_auth) or temporary(err)
+        raise HeadUnreadable(f"{err}, read without a token because {no_auth}", retry) from err
 
 
 def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
@@ -786,8 +889,8 @@ def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, 
     """The key a pass must carry to be this session's (ADR 0063 §3): the lock's `trimtab_sha`, the base the
     instance pins at it, the default-branch head, and the install digest.
 
-    With `pinned` given — the `(trimtab_sha, base_sha)` the pass carries, which a guard has — the lock and the instance are
-    not read as objects at all: both are files of the default branch, so they can only change when its
+    With `pinned` given — the `(trimtab_sha, base_sha)` the pass carries, which a guard has — the lock and the
+    instance are not read as objects at all: both are files of the default branch, so they can only change when its
     head does, and that head is read here. A guard needs that, because the objects at a head the server
     has just moved to are not in the project's checkout until something fetches, and while the gate fails
     a run may run no command that could (E21)."""
@@ -795,7 +898,7 @@ def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, 
         raise GateError(f"{repository!r} is not owner/name")
     reads = _Reads(_no_gh, git)
     try:
-        found = head or remote_head(reads.git, repository, _auth())
+        found = head or _head_or_why(reads.git, repository)
         if pinned is None:
             lock = _lock(reads, project, found, False)
             trimtab_sha, base = lock.trimtab_sha, _instance(reads, instance_root, lock.trimtab_sha).base_sha
@@ -809,38 +912,71 @@ def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, 
         reads.close()
 
 
-def cached_body(config: Path, repository: str) -> dict | None:
-    """The pass as it was written, or None where there is none this guard can read."""
-    try:
-        directory = guardstate.directory(config, *CACHE_PARTS, create=False)
-        text = guardstate.read(directory / cache_name(repository))
-        body = json.loads(text) if text is not None else None
-    except (guardstate.GuardStateError, ValueError):
+def _read_body(config: Path, repository: str) -> dict | None:
+    """The pass as it was written, or None where there is none. One that cannot be read raises."""
+    directory = guardstate.directory(config, *CACHE_PARTS, create=False)
+    text = guardstate.read(directory / cache_name(repository))
+    if text is None:
         return None
-    return body if isinstance(body, dict) else None
+    body = json.loads(text)
+    if not isinstance(body, dict) or not all(isinstance(body.get(k), str) for k in ("trimtab_sha", "base_sha")):
+        raise ValueError("it is not a pass")
+    return body
+
+
+def held_pass(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
+              git: tools.Git | None = None) -> HeldPass:
+    """Whether the cache holds a pass for the current key, and why not. Anything unreadable is no pass (E21
+    refuses).
+
+    The lock and base come from the pass, and the key is then rebuilt and compared whole, so a pass is
+    accepted only for the default-branch head `ls-remote` reports now and for this install's digest."""
+    try:
+        if read_epoch(config) is None:
+            return HeldPass(False, "there is no enforcement epoch to write a pass under, and only the start of a run "
+                                   "session writes one", recorder=False, retry=False)
+    except (guardstate.GuardStateError, OSError) as err:
+        return HeldPass(False, f"the enforcement epoch cannot be read ({err})", recorder=False, retry=temporary(err))
+    try:
+        body = _read_body(config, repository)
+    except (guardstate.GuardStateError, OSError, ValueError) as err:
+        # Kept where the read may work later. A planted link or a file that is no pass is a recorder's to replace.
+        return HeldPass(False, f"the cached pass cannot be read ({err})", recorder=not temporary(err))
+    if body is None:
+        return HeldPass(False, "no pass is cached")
+    try:
+        key = pinned_key(repository, project, instance_root, code, config, git,
+                         pinned=(body["trimtab_sha"], body["base_sha"]))
+        # Read again: the epoch may have moved, or the pass gone, while the server was asked.
+        if _cached(config, repository, key):
+            return HeldPass(True)
+        return HeldPass(False, "the cached pass is for other settings, another install, default-branch head or session")
+    except HeadUnreadable as err:
+        return HeldPass(False, f"{err}; the cached pass was kept", recorder=False, retry=err.retry)
+    except (GateError, tools.ToolError, guardstate.GuardStateError, OSError, ValueError) as err:
+        why = f"the cached pass could not be checked ({type(err).__name__}: {err})"
+        if temporary(err):
+            return HeldPass(False, f"{why}; it was kept", recorder=False)
+        return HeldPass(False, why)
 
 
 def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, config: Path,
                git: tools.Git | None = None) -> bool:
-    """Whether the cache holds a pass for the current key. Anything unreadable is no pass (E21 refuses).
-
-    The lock and base come from the pass, and the key is then rebuilt and compared whole, so a pass is
-    accepted only for the default-branch head `ls-remote` reports now and for this install's digest."""
-    body = cached_body(config, repository)
-    if body is None or not all(isinstance(body.get(k), str) for k in ("trimtab_sha", "base_sha")):
-        return False
-    try:
-        key = pinned_key(repository, project, instance_root, code, config, git,
-                         pinned=(body["trimtab_sha"], body["base_sha"]))
-        return cached_pass(config, repository, key)
-    except (GateError, tools.ToolError, OSError, ValueError):
-        return False
+    """Whether the cache holds a pass for the current key (`held_pass`, without the reason)."""
+    return held_pass(repository, project, instance_root, code, config, git).holds
 
 
 def cached_pass(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:
     """Whether a pass is cached for exactly this key under the current epoch. A missing, planted or malformed
-    cache, a pass from an earlier epoch, or no epoch at all is no pass."""
-    epoch = current_epoch(config)
-    if epoch is None:
+    cache, a pass from an earlier epoch, or no epoch at all is no pass. No guard asks this: `held_pass` uses
+    `_cached`, because a cache that cannot be read for now is no reason to replace the pass."""
+    try:
+        return _cached(config, repository, key)
+    except (guardstate.GuardStateError, OSError, ValueError):
         return False
-    return cached_body(config, repository) == _body(repository, key, epoch)
+
+
+def _cached(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:
+    """`cached_pass`, but a cache that cannot be read raises: that is no word on the pass."""
+    epoch = read_epoch(config)
+    return epoch is not None and _read_body(config, repository) == _body(repository, key, epoch)
