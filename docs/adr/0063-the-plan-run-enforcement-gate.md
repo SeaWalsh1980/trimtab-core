@@ -1402,3 +1402,58 @@ ControlTower); registering E11's recorder in `settings.base.json`; Amendment 3's
   otherwise forbids; the case is rare and the removal passes the local check.
 - **`COMMIT_SHA` still accepts a trailing newline.** It reaches git only as an argument, so it fails closed.
 - **`_plan_ready_server` exits 1, not 2, on an exception outside the four it names**; the job fails either way.
+
+## Amendment 5: a guard-started recorder runs, and the report command passes the path scan (2026-12-22)
+
+Status: proposed; accepted when the PR that adds it merges. Amendments 1 to 4 are unchanged, and so is every row.
+
+**Context.** Two faults in E21's wiring (§3, Amendment 3) stopped a consuming project's plan run on 2026-12-21. The
+run started in the main checkout and moved into a new worktree. The worktree has no `settings.local.json`, which git
+ignores, so its install digest differs from the one the session's pass was written for.
+
+- **No guard-started recorder ever ran.** `guardgate.start_recorder` gave the recorder module the project and not the
+  `record` subcommand. The module's `main` exits 0 on arguments it does not take, and its output went to `/dev/null`,
+  so the guard said "a recorder was started" on every call while the old pass and a status of `passed` stayed. The
+  test beside it checked only that the module was named in the command. The other differences from the session-mode
+  hook's start (`-S`, the working directory, no epoch) are not causes: given `record`, the real child runs with all three.
+- **The one permitted command was refused.** `plan_gate` allowed `bin/trimtab check-enforcement`, then guard-paths'
+  strict scan (ADR 0097) refused its path, because the installed `bin/` is live control plane. The hook test ran with
+  a config directory that linked no `bin`, so the scan had nothing to match.
+
+**Decision.**
+
+- `start_recorder` passes `record`. No epoch is passed: the recorder takes the one current when it starts, as
+  its code already said.
+- **A dead recorder leaves a reason.** The guard writes `guard-started.status` ("died before it could say why") beside
+  the cache and points the child's stderr at it. The recorder says its outcome there, and the next refusal that starts
+  a recorder prints the last line, with the project's status line, control characters removed and cut at 1000
+  characters. The recorder also replaces the status line before its first read, so a killed one no longer leaves
+  `passed`. These files are read for the message only, never for the decision. The `.status` suffix means both of the
+  session start's clears already remove them.
+- **The report command is named by exit code.** `plan_gate` exits 3 for exactly the command `reports_only` accepts.
+  guard-paths then leaves out the first word, which the adapter resolved to the installed file, and scans the rest as
+  before. `reports_only` also refuses a carriage return, which splits words for `shlex` and not for bash.
+
+**Options rejected.**
+
+- *Exit 0 from the hook for the report command.* Its arguments would go unscanned.
+- *Match the command again in bash.* Amendment 3 rejected a second copy of the rule, which could drift.
+- *Take `bin/trimtab` out of the control-plane roots.* Every command naming it would pass, writes included.
+- *Make the recorder treat a bare project as `record`.* It hides the next wrong call as this one was hidden.
+- *Key the cache by checkout as well as repository.* See the first residual: a change to the cache's contract, which the
+  fault did not need.
+
+**Residuals.**
+
+- **One cache slot per repository.** Checkouts of one repository whose project settings differ evict each other's pass.
+  Each eviction costs a refusal and a recorder run, and it fails closed, but two checkouts used in turn may keep
+  doing it. Worktrees with the same settings share a digest and do not.
+- **That the hook runner does not kill the child is not tested against Claude Code itself.** The child has its own
+  session (`start_new_session`), as the session-mode hook's has through `setsid`.
+- **A guard-started recorder has no overall time limit**, where the session-mode hook's has 300 s. Its git and gh calls
+  each have their own.
+- **With `HOOK_ALLOW_HARNESS=1` the adapter does not run**, so the strict scan still refuses the report command there.
+
+**Tests.** `test_enforcement_recorder.GuardStarted` (a pass that holds for a worktree without the local settings),
+`test_plan_gate.TheRecorderProcess` (the real child, a raise, a kill, a planted link) and
+`test_plan_gate.TheReportOnAnInstalledBase` (the whole hook, with chaining and arguments still refused).

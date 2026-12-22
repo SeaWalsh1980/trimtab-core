@@ -26,6 +26,10 @@ from trimtab import planacts, planguard, planledger, planrows, roots
 from trimtab.enforcement import guardgate
 
 ALLOW, BLOCK = 0, 2
+# The call is the report command: allowed, and guard-paths leaves its first word, the installed
+# `bin/trimtab`, out of the path scans that would refuse it as live control plane (Amendment 5). Only
+# `reports_only` gives it, so the hook never decides for itself which command is the report.
+REPORT = 3
 DEADLINE = 8  # seconds, inside the hook's own 10: the ls-remote alone is bounded at 3 (ADR 0063 §3)
 WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # A Skill call writes no file, but a review round recorded while the gate fails would count for E10,
@@ -73,8 +77,8 @@ def reports_only(command: str, where: Path | None = None) -> bool:
         return False
     # Only this subcommand's own options, and the value of each that takes one, may follow: a separator, a
     # word that could start another command or an option the subcommand does not have makes it more than
-    # a report.
-    if re.search(r"[;&|`$<>()\n]", command):
+    # a report. A carriage return splits words for shlex and not for bash, so the two would run different names.
+    if re.search(r"[;&|`$<>()\n\r]", command):
         return False
     expecting_value = False
     for word in words[2:]:
@@ -110,7 +114,7 @@ def decide(payload: dict, holds=None, resume=planacts.resume_ok) -> tuple[int, s
         if not isinstance(command, str):
             return BLOCK, "guard-paths: blocked: a Bash command that is not a string, in a plan run"
         if reports_only(command, where):
-            return ALLOW, ""
+            return REPORT, ""
     if not holds(where):
         return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}"
     if tool == "Skill":

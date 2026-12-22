@@ -10,7 +10,10 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -167,7 +170,7 @@ class GuardPathsHalf(unittest.TestCase):
 
         report = f"{(roots.code_root() / 'bin' / 'trimtab').resolve()} check-enforcement"
         self.assertEqual(self.decide(payload(tool="Bash", command=report,
-                                             cwd=str(roots.code_root())))[0], ALLOW)
+                                             cwd=str(roots.code_root())))[0], plan_gate.REPORT)
 
     def test_a_passing_gate_allows_the_call(self):
         self.assertEqual(self.decide(payload(), holds=True)[0], ALLOW)
@@ -461,6 +464,104 @@ class TheRecorderStart(unittest.TestCase):
         self.assertFalse(guardgate.holds(self.tmp, start=False))
 
 
+class TheRecorderProcess(unittest.TestCase):
+    """The child a guard really spawns: the interpreter, flags, arguments and lock are the shipped ones."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        self.project = self.tmp / "project"
+        self.config = self.tmp / "config"
+        self.config.mkdir(mode=0o700)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.origin("https://github.com/owner/proj.git")
+        patcher = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config),
+                                               "TRIMTAB_INSTANCE": str(make_instance(self.tmp))})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cache = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
+        guardstate.write(self.cache / gate.EPOCH, "f" * 32)
+
+    def origin(self, url):
+        subprocess.run(["git", "-C", str(self.project), "config", "remote.origin.url", url], check=True)
+
+    def finished(self):
+        """Wait for the child: it holds the start lock for its whole life."""
+        import fcntl
+        fd = os.open(self.cache / guardgate.START_LOCK, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        for _ in range(600):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.fail("the recorder did not finish")
+
+    def base(self, module):
+        """A base whose recorder module is `module`, started by the shipped runner."""
+        code = self.tmp / "code"
+        (code / "hooks").mkdir(parents=True)
+        (code / "trimtab" / "adapters").mkdir(parents=True)
+        for init in ("trimtab/__init__.py", "trimtab/adapters/__init__.py"):
+            (code / init).write_text("")
+        (code / "hooks" / guardgate.RUNNER).write_text((roots.code_root() / "hooks" / guardgate.RUNNER).read_text())
+        (code / "trimtab" / "adapters" / "enforcement_record.py").write_text(module)
+        return mock.patch.object(guardgate.roots, "code_root", lambda: code)
+
+    def refusal(self):
+        with redirect_stderr(StringIO()) as said:
+            self.assertFalse(guardgate.holds(self.project))
+        return said.getvalue()
+
+    def test_the_child_runs_the_recorder(self):
+        self.origin("https://example.invalid/owner/proj.git")  # it stops here, before any network read
+
+        self.assertTrue(guardgate.start_recorder(self.project))
+        self.finished()
+
+        status = guardstate.read(self.cache / "unknown-repository.status")
+        self.assertIn("origin is not a github.com repository", status or "no status: the recorder never ran")
+
+    def test_a_child_that_raises_leaves_its_reason_in_the_next_refusal(self):
+        with self.base("raise RuntimeError('the recorder broke here')\n"):
+            self.refusal()
+            self.finished()
+
+            self.assertIn("the recorder broke here", self.refusal())
+            self.finished()
+
+    def test_a_child_that_is_killed_is_said_to_have_died(self):
+        with self.base("import os\nos.kill(os.getpid(), 9)\n"):
+            self.refusal()
+            self.finished()
+
+            self.assertIn("died before it could say why", self.refusal())
+            self.finished()
+
+    def test_a_reason_is_shown_without_control_characters_and_cut_short(self):
+        with self.base("raise RuntimeError('\\x1b[31m' + 'x' * 9000)\n"):
+            self.refusal()
+            self.finished()
+            said = self.refusal()
+            self.finished()
+
+        self.assertNotIn("\x1b", said)
+        self.assertIn("xxx", said)
+        self.assertLess(len(said), 2000)
+
+    def test_a_planted_link_at_the_reason_file_is_not_followed(self):
+        target = self.tmp / "target"
+        target.write_text("untouched")
+        (self.cache / guardgate.STARTED_STATUS).symlink_to(target)
+        with self.base("raise RuntimeError('boom')\n"):
+            guardgate.start_recorder(self.project)
+            self.finished()
+
+        self.assertEqual(target.read_text(), "untouched")
+
+
 class TheAdaptersEntryPoints(unittest.TestCase):
     """Both adapters block on a payload they cannot read (ADR 0001, SEC-2.5)."""
 
@@ -736,6 +837,56 @@ class TheHookBranch(unittest.TestCase):
                              {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": tmp})
 
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class TheReportOnAnInstalledBase(unittest.TestCase):
+    """The report command through the whole hook where this base is the installed one, so `bin/trimtab` is
+    itself live control plane and the strict scan would refuse its path (ADR 0063 Amendment 5)."""
+
+    hook = TheHookBranch.hook
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        self.config = self.tmp / "config"
+        self.config.mkdir(mode=0o700)
+        self.code = roots.code_root()
+        for name in ("hooks", "bin"):
+            (self.config / name).symlink_to(self.code / name)
+        (self.config / "settings.json").write_text("{}")
+        self.installed = (self.code / "bin" / "trimtab").resolve()
+
+    def run_bash(self, command):
+        return self.hook({"tool_name": "Bash", "cwd": str(self.tmp), "tool_input": {"command": command}},
+                         {"TRIMTAB_PLAN_RUN": "1", "CLAUDE_CONFIG_DIR": str(self.config)})
+
+    def test_the_report_named_by_its_path_is_allowed(self):
+        for command in (f"{self.installed} check-enforcement", f"{self.config}/bin/trimtab check-enforcement",
+                        f"{self.installed} check-enforcement --repo . --server"):
+            with self.subTest(command):
+                done = self.run_bash(command)
+
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_anything_more_than_the_report_is_refused(self):
+        report = f"{self.installed} check-enforcement"
+        for command in (f"{report}; ls", f"{report} && ls", f"{report} | cat", f"{report} > out",
+                        f"{report}\nls", f"{report} $(ls)", f"{report} & ls", f"x=1 {report}",
+                        f"{self.installed} registry", f"cat {self.installed}",
+                        f"{self.code}/bin/other check-enforcement", f"{self.installed}\rcheck-enforcement"):
+            with self.subTest(command):
+                self.assertEqual(self.run_bash(command).returncode, 2)
+
+    def test_the_reports_arguments_are_still_scanned(self):
+        for separator in (" ", "\t"):
+            for value in (f"{self.config}/hooks", f"{self.code}/trimtab", f"{self.config}/guard-state"):
+                with self.subTest(value=value, separator=separator):
+                    command = separator.join((str(self.installed), "check-enforcement", "--repo", value))
+
+                    done = self.run_bash(command)
+
+                    self.assertEqual(done.returncode, 2)
+                    self.assertNotIn("E21", done.stderr)  # refused by the path scan, not by the gate
 
 
 if __name__ == "__main__":

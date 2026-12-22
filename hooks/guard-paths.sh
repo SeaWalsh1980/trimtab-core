@@ -939,6 +939,9 @@ hl_on=1
 # The session's mode as the classifier decides it for the call's cwd, once per
 # call: autonomous or interactive, or "" until a check needs it (ADR 0097).
 gp_mode=""
+# 1 only when E21's adapter answered that this call is the report command, the
+# one command a run may make while the gate fails (ADR 0063 Amendment 5).
+gp_report=0
 
 # Spelt in two pieces so the base's citation test, which refuses any plans
 # directory path in a tracked file, does not read this as a citation.
@@ -1002,7 +1005,9 @@ case "$tool" in
       ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
         "$gp_runner" "$gp_real/.." trimtab.adapters.plan_gate <<<"$payload"
       gp_rc=$?
-      if (( gp_rc != 0 )); then
+      if (( gp_rc == 3 )) && [[ "$tool" == Bash ]]; then
+        gp_report=1  # plan_gate.REPORT: allowed, and still scanned below, all but its first word
+      elif (( gp_rc != 0 )); then
         # The adapter printed its reason; any other non-zero is a fault, and blocks.
         (( gp_rc == 2 )) || echo "BLOCKED by guard-paths: the enforcement gate check failed (exit $gp_rc); a plan run writes nothing until it passes (ADR 0063 §3)" >&2
         exit 2
@@ -1608,10 +1613,19 @@ if [[ -n "$cmd" ]]; then
     # any protected path on the line.
   fi
 
-  gp_scan "$cmd"
+  # The report command (E21) names the installed bin/trimtab, which is live
+  # control plane, so the scans below would refuse the one command a blocked
+  # run has. The adapter has resolved the first word to that file and refused
+  # any chaining, so only that word is left out; its arguments are scanned like
+  # any other command's. Cut at any whitespace, not only a space: a tab must
+  # not carry the arguments out with it.
+  gp_seen="$cmd"
+  (( gp_report )) && gp_seen="${cmd#"${cmd%%[[:space:]]*}"}"
+
+  gp_scan "$gp_seen"
 
   # shellcheck disable=SC2086
-  for tok in $cmd; do
+  for tok in $gp_seen; do
     tok="${tok%[,;\"\')]}"
     tok="${tok#[\"\'(]}"
     [[ "$tok" == -* ]] && continue

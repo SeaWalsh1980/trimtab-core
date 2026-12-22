@@ -14,16 +14,20 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager, redirect_stderr
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from test_enforcement_gate import PINNED, PROJECT, World, git, pass_file, plant_pass
+from test_enforcement_gate import PINNED, PROJECT, World, commit_all, git, pass_file, plant_pass
 from trimtab import guardstate
 from trimtab.adapters import enforcement_record
-from trimtab.enforcement import gate, tools
+from trimtab.enforcement import gate, guardgate, tools
 
 
-class Records(World):
+class RecorderWorld(World):
+    """World, plus an origin the faked clean fetch reads, and the recorder run against both."""
+
     def setUp(self):
         super().setUp()
         self.bare = self.tmp / "origin.git"
@@ -40,15 +44,21 @@ class Records(World):
 
         self.git.fetch_clean = fetch_clean
 
+    @contextmanager
+    def installed(self, fake):
+        """This world as the installed one: its config dir, roots and git, with GitHub answered by `fake`."""
+        with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
+                mock.patch.object(tools, "Git", lambda **kw: self.git), \
+                mock.patch.object(enforcement_record.roots, "instance_root", lambda **kw: self.inst), \
+                mock.patch.object(enforcement_record.roots, "code_root", lambda: self.code), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}):
+            yield
+
     def record(self, fake, epoch="current"):
         """Run the recorder as the hook does: under the epoch the hook just wrote, unless told otherwise."""
         if epoch == "current":
             epoch = self.new_epoch()
-        with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
-                mock.patch.object(tools, "Git", lambda **kw: self.git), \
-                mock.patch.object(enforcement_record.roots, "instance_root", lambda: self.inst), \
-                mock.patch.object(enforcement_record.roots, "code_root", lambda: self.code), \
-                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}):
+        with self.installed(fake):
             return enforcement_record.record(self.proj, epoch)
 
     def new_epoch(self):
@@ -64,6 +74,8 @@ class Records(World):
         directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=False)
         return guardstate.read(directory / ((name or gate.cache_name(PROJECT)) + enforcement_record.STATUS_SUFFIX))
 
+
+class Records(RecorderWorld):
     def test_caches_a_pass_when_every_row_is_shown(self):
         self.record(self.gh())
 
@@ -242,6 +254,22 @@ class Records(World):
 
         self.assertEqual(seen, [False])  # the pass a SIGKILL would otherwise leave was gone before any read
 
+    def test_a_kill_mid_run_leaves_a_status_that_does_not_say_passed(self):
+        # SIGKILL runs no cleanup, so what is on disk while it reads is what a killed recorder leaves.
+        self.record(self.gh())
+        seen = []
+        real = gate.gather
+
+        def gather(*args, **kwargs):
+            seen.append(self.status())
+            return real(*args, **kwargs)
+
+        with mock.patch.object(gate, "gather", gather):
+            self.record(self.gh())
+
+        self.assertEqual(len(seen), 1)
+        self.assertIn("not passed", seen[0])
+
     def test_waits_for_a_recorder_already_running(self):
         held = threading.Event()
         release = threading.Event()
@@ -264,6 +292,67 @@ class Records(World):
         runner.join(10)
 
         self.assertEqual((fetched_while_held, done), ([], [enforcement_record.PASSED]))
+
+
+class GuardStarted(RecorderWorld):
+    """A recorder a guard starts, as a run meets it after EnterWorktree: the session's pass is for the main
+    checkout, whose git-ignored settings.local.json the new worktree does not have, so the digests differ."""
+
+    def setUp(self):
+        super().setUp()
+        (self.code / "hooks" / guardgate.RUNNER).write_text("# never run: the child is run in this process\n")
+        self.base_sha = commit_all(self.code, "runner")
+        self.trimtab_sha = self.commit_instance()
+        self.head = self.commit_lock(self.trimtab_sha)
+        git(self.proj, "push", "-q", str(self.bare), "main")
+        self.worktree = self.tmp / "worktree"
+        git(self.proj, "worktree", "add", "-q", "-b", "plan/0010-item-1", str(self.worktree))
+        (self.proj / ".claude" / "settings.local.json").write_text('{"permissions": {}}')
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+    @contextmanager
+    def guard(self, failing=None):
+        """The guard's world. The child's arguments are handed to the recorder's own `main`, in this process,
+        so what is tested is the command line the guard really builds; GitHub alone is faked."""
+        real = subprocess.Popen
+
+        def child(argv, *args, **kw):
+            if guardgate.MODULE not in argv:
+                return real(argv, *args, **kw)  # git's own: the patch reaches the shared module
+            with redirect_stderr(StringIO()) as own:  # the child's stderr goes where the guard pointed it
+                enforcement_record.main(argv[argv.index(guardgate.MODULE) + 1:])
+            kw["stderr"].write(own.getvalue().encode())
+            kw["stderr"].flush()
+
+        with self.installed(self.gh(failing=failing)), mock.patch.object(guardgate.subprocess, "Popen", child), \
+                mock.patch.object(gate, "remote_head", lambda git, repo, auth=None: self.head), \
+                redirect_stderr(StringIO()) as self.said:
+            yield
+
+    def test_writes_a_pass_that_holds_for_a_worktree_without_the_local_settings(self):
+        self.record(self.gh())
+        with self.guard():
+            self.assertTrue(guardgate.holds(self.proj, start=False))
+
+            first = guardgate.holds(self.worktree)
+            second = guardgate.holds(self.worktree, start=False)
+
+        self.assertEqual((first, second), (False, True), self.said.getvalue())
+
+    def test_writes_no_pass_when_there_is_no_epoch(self):
+        with self.guard():
+            guardgate.holds(self.worktree)
+
+            self.assertFalse(guardgate.holds(self.worktree, start=False))
+
+    def test_a_row_not_shown_leaves_no_pass_and_the_next_refusal_names_it(self):
+        self.record(self.gh())
+        with self.guard(failing="E2"):
+            guardgate.holds(self.worktree)
+            held = guardgate.holds(self.worktree)
+
+        self.assertFalse(held)
+        self.assertIn("E2:", self.said.getvalue())
 
 
 class Clears(World):

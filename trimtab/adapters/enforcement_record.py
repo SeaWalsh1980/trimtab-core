@@ -16,8 +16,11 @@ writes its status line under the lock too. Every other way out leaves no pass: a
 SIGTERM from the hook's timeout (raised as an exit, so the cleanup runs), or a kill (the pass was
 already removed). A one-line status beside the cache names why.
 
+A guard that finds no pass starts `record` too, with no epoch (E21, `guardgate.start_recorder`).
+
 `clear` exits 1 when it fails, so the hook removes every pass itself; `record` exits 0 whatever
-happens: a background step has no one to tell, and no pass is what guards refuse on.
+happens, since no pass is what guards refuse on. Both say the outcome on stderr: the session-mode
+hook drops it, and a guard keeps it for its next refusal (Amendment 5).
 
 Residuals (ADR 0063 Consequences): a session can run this module, or any code, itself, and write
 the cache through a path guard-paths cannot read from the command text; and the project's
@@ -131,6 +134,8 @@ def record(project: Path, epoch: str | None = None) -> str:
                 git = tools.Git()
                 repository = repository_of(project, git)
                 gate.clear_pass(config, repository)  # before any read: an interrupted run leaves no pass
+                # And no "passed": a kill runs none of the cleanup below, so this is what it leaves.
+                _try_status(config, repository, "not passed: a recorder is running, or was killed before it finished")
                 scratch = tools.private_tempdir()
                 facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config,
                                     git=git, fetch_into=scratch / "head.git")
@@ -174,6 +179,8 @@ def _terminate(signum, frame):
 def main(argv: list[str]) -> int:
     shapes = {"clear": (2,), "record": (2, 3)}
     if not argv or argv[0] not in shapes or len(argv) not in shapes[argv[0]]:
+        print("not passed: the recorder was started with arguments it does not take, so it did nothing",
+              file=sys.stderr)
         # A clear that did not run must not read as one that did: the hook then removes every pass itself.
         return 1 if argv and argv[0] == "clear" else 0
     signal.signal(signal.SIGTERM, _terminate)
@@ -181,8 +188,9 @@ def main(argv: list[str]) -> int:
         if argv[0] == "clear":
             clear(Path(argv[1]))
         else:
-            record(Path(argv[1]), argv[2] if len(argv) == 3 else None)
-    except Exception:  # noqa: BLE001 - reported by exit code only: the hook has no channel, and no pass is left
+            print(record(Path(argv[1]), argv[2] if len(argv) == 3 else None), file=sys.stderr)
+    except Exception as err:  # noqa: BLE001 - said on stderr, which a guard keeps (E21); no pass is left
+        print(f"not passed: {argv[0]} failed ({type(err).__name__}: {err})", file=sys.stderr)
         # A failed clear exits 1, so the hook removes every pass itself; a failed record has already removed its own.
         return 1 if argv[0] == "clear" else 0
     return 0
