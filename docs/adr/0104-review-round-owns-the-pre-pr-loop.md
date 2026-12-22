@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions.
+Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Amendment 2 points to ADR 0107, which settles the judgement stops.
 Designed with the operator in an interactive session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
 selection and for session binding. It rewrites no record. It is the "sibling design" ADR 0088 line 19 depends on,
 and the trimtab-core record for the command that instance ADR 0055 decisions 6 and 7 require.
@@ -217,3 +217,15 @@ trimtab-core the only one. ADR 0105 records those, the answers to the questions 
 submit action, the agent's commit identity, the repository the gate uses, the marker, issue runs, the secret scan),
 the options rejected, and how PR B closes this record's "Not yet" list. Nothing above is rewritten but the Status line, which points here; where 0105
 decides something this record left open, 0105 governs.
+
+## Amendment 2: the judgement stops are settled, not stopped (ADR 0107)
+
+On 2026-12-22 the operator decided that a review loop never pauses for a judgement point. ADR 0107 amends
+decision 7: a failed or empty triage, a CRITICAL or HIGH off the added lines, a filed finding back as one, a stuck
+finding and one in round 10 are settled and listed as decisions for the reviewer, and the loop goes on. A security
+finding due to be filed on a repository not known to be private becomes a stop (`security_unfileable`). It also
+amends decision 10: six codes are no longer emitted (`triage_failed`, `no_pass`, `off_scope_blocker`,
+`filed_blocker`, `stuck`, `round_ten_finding`), a round-10 blocker is a `fix` (`fix_final`) and no longer a `stop`,
+and `decisions` and `comment --decision` are added, within `OUTPUT_VERSION` 1 for the reasons 0107 gives. Nothing
+above is rewritten but the Status line, which points here; where 0107 decides something this record decided, 0107
+governs.

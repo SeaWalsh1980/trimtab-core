@@ -813,6 +813,50 @@ class Verdicts(Command):
 
         self.assertEqual((code, out, "printable ASCII" in err), (2, "", True))
 
+    def test_a_blank_decision_decides_nothing(self):
+        self.assertEqual(self.run_cli("comment", "--decision", "  ")[0], 2)
+
+    def test_a_decision_over_its_length_decides_nothing(self):
+        self.assertEqual(self.run_cli("comment", "--decision", "x" * 501)[0], 2)
+
+    def test_too_many_decisions_decide_nothing(self):
+        many = [a for _ in range(201) for a in ("--decision", "x")]
+
+        code, _, err = self.run_cli("comment", *many)
+
+        self.assertEqual((code, "at most 200" in err), (2, True))
+
+    def test_decisions_at_their_limits_are_accepted(self):
+        self.bind()
+        many = [a for _ in range(200) for a in ("--decision", "x" * 500)]
+
+        with mock.patch("trimtab.reviewround_reader._private", return_value=True):
+            code, _, err = self.run_cli("comment", *many)
+
+        self.assertEqual(code, 0, err)
+
+    def test_a_security_finding_to_file_on_a_public_repository_stops_the_loop(self):
+        self.bind()
+        self.full_round(self.head, findings={"security-review": [
+            {"severity": "medium", "path": "app/base.py", "line": 1, "category": "injection",
+             "rule": "SEC-2", "key": "5" * 64, "text": "Query built by hand.", "fix": "Bind it."}]})
+
+        with mock.patch("trimtab.reviewround_reader._private", return_value=False):
+            v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["code"], v["file"]), ("stop", "security_unfileable", []))
+
+    def test_a_settled_point_is_in_the_verdict_json(self):
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [
+            {"severity": "critical", "path": "app/base.py", "line": 1, "category": "error-handling",
+             "rule": "ENG-2", "key": "e" * 64, "text": "Swallowed.", "fix": "Raise."}]})
+
+        decisions = self.verdict()["decisions"]
+
+        self.assertEqual(len(decisions), 1)
+        self.assertIn("off the lines the change adds was filed", decisions[0])
+
     def test_a_repository_name_out_of_shape_decides_nothing(self):
         code, out, err = self.run_cli("verdict", repo="owner/../x")
 

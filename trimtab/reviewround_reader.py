@@ -116,11 +116,17 @@ class Facts:
             raise ReadError(f"the change holds more than {MAX_COMMITS} commits")
         return tuple(reversed(out))
 
+    def _patch(self, base: str, head: str) -> str:
+        return self._git(*review_triage.GIT_DIFF_CONFIG, "diff", "-U0", "--no-color", "--no-ext-diff",
+                         "--no-textconv", "--no-renames",
+                         "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, head)
+
     def added(self, base: str, head: str) -> dict[str, frozenset[int]]:
-        patch = self._git(*review_triage.GIT_DIFF_CONFIG, "diff", "-U0", "--no-color", "--no-ext-diff",
-                          "--no-textconv", "--no-renames",
-                          "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, head)
-        return reviewround.added_lines(patch)
+        return reviewround.added_lines(self._patch(base, head))
+
+    def touched(self, old: str, new: str) -> dict[str, frozenset[int]]:
+        """The lines of `old` that `old..new` changes: what a round-ten fix commit touched (ADR 0107)."""
+        return reviewround.touched_lines(self._patch(old, new))
 
     def changes(self, base: str, head: str) -> tuple[Change, ...]:
         if (base, head) not in self._changes:
@@ -305,15 +311,17 @@ class Facts:
             report = review_triage.triage(args, edges)
         except (review_triage.TriageError, OSError, ValueError) as err:
             return frozenset(), str(err)
-        if report.get("fail_closed"):
-            return frozenset(), f"fail_closed: {report.get('error') or 'no reason given'}"
+        # A failed triage still requires every row it did resolve (ADR 0107): `decide` adds the fixed passes to
+        # them, so a failure never asks for less review than a clean run would.
+        failed = f"fail_closed: {report.get('error') or 'no reason given'}" if report.get("fail_closed") else ""
         out: set[reviewround.Requirement] = set()
         for entry in report.get("selected", []):
             if not entry.get("skills"):
-                return frozenset(), f"row {entry.get('row')} has no skill configured"
+                failed = failed or f"row {entry.get('row')} has no skill configured"
+                continue
             rt = review_triage.effective_type(entry["row"], config)
             out.add(reviewround.Requirement(tuple(rt.recommended), review_triage.substitutes(rt)))
-        return frozenset(out), ""
+        return frozenset(out), failed
 
 
 def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
@@ -737,12 +745,19 @@ def main(argv: list[str], environ=os.environ) -> int:
             _emit("check-fixes", {"head": head, "breaches": list(breaches)})
             return 1 if breaches else 0  # a caller gating on the exit code alone still refuses a breach
         who = _authorship(facts, base, head, rounds, found)
-        v = reviewround.decide(head, rounds, who, breaches, scan="")
+        # read only after round ten, the one place a fix commit is judged without a round (ADR 0107)
+        touched = (facts.touched(rounds[-1].head, head)
+                   if len(rounds) == reviewround.MAX_ROUNDS and rounds[-1].head != head else None)
+        v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched)
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
-            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found))
+            v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found), touched=touched)
+        private = None
+        if any(reviewround.is_security(f) for f in v.to_file):  # asked only when a security finding is to be filed
+            private = _private(args.repo)
+            v = reviewround.hold_unfileable(v, private=private)
         if args.action == "comment":
-            print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v,
-                                             decisions=args.decision), end="")
+            print(reviewround.render_comment(head, rounds, private=_private(args.repo) if private is None else private,
+                                             verdict=v, decisions=args.decision), end="")
             return 0
     except (ReadError, ToolError, FactsError, LedgerError) as err:
         print(f"review-round: {err}; nothing is decided", file=sys.stderr)
