@@ -93,7 +93,13 @@ def _locked(config: Path, wait: float | None = None):
         os.close(fd)
 
 
-_epoch = gate.current_epoch
+def _epoch_problem(config: Path, expected: str) -> str | None:
+    """Why a pass may not be written under `expected` now, or None. Unread is not said to have moved."""
+    try:
+        now = gate.read_epoch(config)
+    except (guardstate.GuardStateError, OSError) as err:
+        return f"the enforcement epoch cannot be read ({err})"
+    return None if now == expected else "a later session started a new epoch while this ran"
 
 
 def _status(config: Path, repository: str | None, line: str) -> None:
@@ -121,13 +127,17 @@ def record(project: Path, epoch: str | None = None) -> str:
     repository = None
     line = "not passed: the recorder did not finish"
     expected = epoch if epoch is None or EPOCH_SHAPE.fullmatch(epoch) else ""
+    none = "there is no epoch to write a pass under; only the start of a run session writes one"
     if expected is None:
         # A recorder a guard starts mid-session (E21) takes the epoch current when it starts, before it waits
         # on the lock: a later session that moves the epoch meanwhile then stops it from writing.
-        expected = _epoch(config) or ""
+        try:
+            expected = gate.read_epoch(config) or ""
+        except (guardstate.GuardStateError, OSError) as err:
+            expected, none = "", f"the enforcement epoch cannot be read ({err})"
     if not expected:
         # No epoch to write under: nothing it read could become a pass, so it reads nothing.
-        line = "not passed: there is no epoch to write a pass under; only the start of a run session writes one"
+        line = f"not passed: {none}"
         _try_status(config, None, line)
         return line
     written = False
@@ -150,13 +160,14 @@ def record(project: Path, epoch: str | None = None) -> str:
                 failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
                 if failing:
                     line = "not passed: " + " | ".join(failing)
-                elif _epoch(config) != expected:
-                    line = "not passed: a later session started a new epoch while this ran"
+                elif moved := _epoch_problem(config, expected):
+                    line = f"not passed: {moved}"
                 else:
                     # The pass carries its epoch, so a guard refuses it the moment the epoch moves.
                     gate.record_pass(config, repository, facts.pinned, expected)
                     # Checked again after the write: an epoch that moved during it voids the pass.
-                    line = PASSED if _epoch(config) == expected else "not passed: the epoch moved as the pass was written"
+                    moved = _epoch_problem(config, expected)
+                    line = f"not passed: as the pass was written, {moved}" if moved else PASSED
             except (gate.GateError, tools.ToolError, roots.InstanceError, instance.InstanceFileError) as err:
                 line = f"not passed: {err}"
             finally:

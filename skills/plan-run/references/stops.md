@@ -14,6 +14,7 @@ reviewed PR). Then, by where the part is; take the first row that applies:
 | Where the part is | Record | Labels |
 |---|---|---|
 | The merge was not confirmed (section 1) | No file write. | None: that stop reports only. |
+| A guard's E21 refusal told the run to stop, at any point | No file write. | None: E21 refuses label writes too, so do not try. Report loudly that the run is stopped but unlabelled, name the PR the rows below would label, and ask the operator to put `plan:blocked` on it and take `plan:continue` off. |
 | One of the "Stops with no write" | No file write. | `plan:blocked` on the open item PR if it is this plan's own (head in this repository, authored by the agent or admin account), including one this session took over without a ledger; otherwise (no PR, or a fork or foreign PR) on the record PR; remove `plan:continue` from it. |
 | No branch pushed yet: any stop before the part's first push (sections 2–4, or plan-item step 1) | No file write. | `plan:blocked` on the record PR (below), through `gh api` if `gh pr` is blocked; remove `plan:continue` from it. |
 | Work began on a `plan/…` branch, its draft has not opened, and this session may write to it | Commit the progress record on the branch, with `## Status` saying whether this part finished (`stopped unfinished` if not) and `## Next` reading `blocked: <reason>`, and push it, within the limits of "Stops with a limited write" where one applies. | The same merged PR as the row above: `plan:blocked` on, `plan:continue` off. |
@@ -36,7 +37,7 @@ These take the table's second row: no file write at all, not even the record; th
 
 - **Launched without `TRIMTAB_PLAN_RUN=1`** (check 0).
 - **The authorisation check (checks 1–4) or the gate failed**, in any session, whatever is in
-  flight: the run has no authority to write.
+  flight: the run has no authority to write. A stop an E21 refusal ordered takes its own row above.
 - **In-flight work the run may not build on** (plan-run/references/in-flight.md): a fork head, a
   foreign author, a push the run cannot vouch for, or a read that failed.
 - **No round ledger for the part** (plan-pr/SKILL.md, "Who owns the PR"), whether the PR is ready

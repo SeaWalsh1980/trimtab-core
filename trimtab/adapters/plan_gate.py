@@ -49,7 +49,8 @@ LITERAL_WORD = re.compile(r"[A-Za-z0-9_.+@/=:-]+")
 MESSAGE = ("E21: no enforcement pass holds for this checkout's settings, install, default-branch head and "
            "session, so a plan run writes nothing (ADR 0063 §3, AGW-4). ")
 OVERRIDE = "HOOK_ALLOW_HARNESS"  # HOOK_ALLOW_PATHS lifts it too, with every other layer of guard-paths
-ALSO_LIFTS = "the write allowlist and the plan's write scope"
+ALSO_LIFTS = ("the write allowlist, the refusal to edit harness files, the plan's write scope, the resume check (E13) "
+              "and the Bash-write detector")
 
 
 def reports_only(command: str, where: Path | None = None) -> bool:
@@ -119,7 +120,12 @@ def decide(payload: dict, holds=None, resume=planacts.resume_ok) -> tuple[int, s
         return BLOCK, f"BLOCKED by guard-paths: {MESSAGE}{guardgate.next_steps(OVERRIDE, ALSO_LIFTS)}"
     if tool == "Skill":
         return ALLOW, ""  # it writes no file, so E13's resume check has nothing to judge for it
-    return _resume(_checkout_of(payload, where), resume)
+    try:
+        return _resume(_checkout_of(payload, where), resume)
+    except guardgate.OutOfTime:
+        return BLOCK, ("BLOCKED by guard-paths: E13: the branch's resume check did not finish before the guard's "
+                       "deadline; refusing (ADR 0063 §5). Make the same call once more; if it is refused again, stop "
+                       "and report this line.")
 
 
 def _checkout_of(payload: dict, where: Path) -> Path:

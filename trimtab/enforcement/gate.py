@@ -75,7 +75,8 @@ class GateError(Exception):
 
 
 class HeadUnreadable(GateError):
-    """The server did not say where the default branch is. `retry` is False where gh has no usable token."""
+    """The server did not say where the default branch is. `retry` is False where gh has no usable token, unless
+    the read, or gh's own, failed only for now."""
 
     def __init__(self, message: str, retry: bool = True):
         super().__init__(message)
@@ -202,10 +203,13 @@ def _walk(code: Path) -> dict[str, tuple[bool, bytes]] | str:
                         return "this checkout holds a file name under hooks/ or trimtab/ that is not UTF-8"
                     body = _read_regular(full, 1 << 24)
                     if body is None:  # gone between the listing and the read: the tree is changing under us
-                        raise OSError(f"{rel} vanished while the checkout was read")
+                        raise OSError(errno.EAGAIN, f"{rel} vanished while the checkout was read")
                     out[rel] = (bool(st.st_mode & stat.S_IXUSR), body)
                 elif not stat.S_ISDIR(st.st_mode):
                     return "this checkout holds a special file under hooks/ or trimtab/"
+    for err in failed:
+        if temporary(err):
+            raise err  # no word on the checkout: sealed as one, it would read as another install
     if failed:  # a directory it cannot list could hold anything a module would load
         return "this checkout holds a directory under hooks/ or trimtab/ that cannot be listed"
     return out
@@ -752,12 +756,12 @@ def current_epoch(config: Path) -> str | None:
     """The cache's current epoch, or None when there is none or it cannot be read as a private file of the
     right shape (a planted link, another owner): never a value a pass or a recorder could match."""
     try:
-        return _read_epoch(config)
+        return read_epoch(config)
     except (guardstate.GuardStateError, OSError):
         return None
 
 
-def _read_epoch(config: Path) -> str | None:
+def read_epoch(config: Path) -> str | None:
     """The cache's current epoch, or None where there is none of the right shape. One that cannot be read raises."""
     try:
         directory = guardstate.directory(config, *CACHE_PARTS, create=False)
@@ -820,7 +824,8 @@ def checkout_root(git: tools.Git, where: Path, seconds: float = ROOT_SECONDS) ->
     if done.returncode != 0 or not named:
         # git's own words: no repository, one another user owns and a broken config all end here.
         why = " ".join(done.stderr.decode("utf-8", "replace").split())[:tools.STDERR_CHARS]
-        raise GateError(f"git names no checkout here: {why or f'exit {done.returncode}'}") from tools.killed(done)
+        raise GateError(f"git names no checkout here: {why or f'exit {done.returncode}'}") \
+            from tools.killed(done.returncode)
     here = Path(os.path.realpath(where))
     nearest = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
     if nearest is None or Path(os.path.realpath(named)) != nearest:
@@ -896,14 +901,6 @@ def pinned_key(repository: str, project: Path, instance_root: Path, code: Path, 
         reads.close()
 
 
-def cached_body(config: Path, repository: str) -> dict | None:
-    """The pass as it was written, or None where there is none this guard can read."""
-    try:
-        return _read_body(config, repository)
-    except (guardstate.GuardStateError, OSError, ValueError):
-        return None
-
-
 def _read_body(config: Path, repository: str) -> dict | None:
     """The pass as it was written, or None where there is none. One that cannot be read raises."""
     directory = guardstate.directory(config, *CACHE_PARTS, create=False)
@@ -924,7 +921,7 @@ def held_pass(repository: str, project: Path, instance_root: Path, code: Path, c
     The lock and base come from the pass, and the key is then rebuilt and compared whole, so a pass is
     accepted only for the default-branch head `ls-remote` reports now and for this install's digest."""
     try:
-        if _read_epoch(config) is None:
+        if read_epoch(config) is None:
             return HeldPass(False, "there is no enforcement epoch to write a pass under, and only the start of a run "
                                    "session writes one", recorder=False, retry=False)
     except (guardstate.GuardStateError, OSError) as err:
@@ -939,12 +936,13 @@ def held_pass(repository: str, project: Path, instance_root: Path, code: Path, c
     try:
         key = pinned_key(repository, project, instance_root, code, config, git,
                          pinned=(body["trimtab_sha"], body["base_sha"]))
-        if cached_pass(config, repository, key):
+        # Read again: the epoch may have moved, or the pass gone, while the server was asked.
+        if _cached(config, repository, key):
             return HeldPass(True)
         return HeldPass(False, "the cached pass is for other settings, another install, default-branch head or session")
     except HeadUnreadable as err:
         return HeldPass(False, f"{err}; the cached pass was kept", recorder=False, retry=err.retry)
-    except (GateError, tools.ToolError, OSError, ValueError) as err:
+    except (GateError, tools.ToolError, guardstate.GuardStateError, OSError, ValueError) as err:
         why = f"the cached pass could not be checked ({type(err).__name__}: {err})"
         if temporary(err):
             return HeldPass(False, f"{why}; it was kept", recorder=False)
@@ -960,7 +958,13 @@ def pass_holds(repository: str, project: Path, instance_root: Path, code: Path, 
 def cached_pass(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:
     """Whether a pass is cached for exactly this key under the current epoch. A missing, planted or malformed
     cache, a pass from an earlier epoch, or no epoch at all is no pass."""
-    epoch = current_epoch(config)
-    if epoch is None:
+    try:
+        return _cached(config, repository, key)
+    except (guardstate.GuardStateError, OSError, ValueError):
         return False
-    return cached_body(config, repository) == _body(repository, key, epoch)
+
+
+def _cached(config: Path, repository: str, key: tuple[str, str, str, str]) -> bool:
+    """`cached_pass`, but a cache that cannot be read raises: that is no word on the pass."""
+    epoch = read_epoch(config)
+    return epoch is not None and _read_body(config, repository) == _body(repository, key, epoch)

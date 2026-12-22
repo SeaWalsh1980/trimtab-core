@@ -1208,7 +1208,7 @@ right:
 - **Smaller:** the `ls-remote` probe directory is made exclusively, so one planted before the read fails
   closed (a same-uid process can still write into it after, which ADR 0028 already accepts); the recorder
   child inherits the start lock and holds it for its life, so a second refused call finds it taken;
-  `reports_only` allows only the subcommand's own options and their values; E21's guard-paths half resolves
+  `reports_only` allows only the subcommand's own options and their values (not `--server`: Amendment 5); E21's guard-paths half resolves
   the package root with `readlink -f`, as the other branches do; guard-github falls back to the process's
   directory rather than `/` when the payload has none; `session_id` wiring, `BRANCH_TIP` in the CLI, bundled
   dry-run shapes and the record's edge cases have tests.
@@ -1447,20 +1447,23 @@ ignores, so its install digest differs from the one the session's pass was writt
   where it cannot. `--server` runs in CI on a directory it is given, and is unchanged. Each guarded call pays one
   more `git rev-parse` for this, bounded at 2 s.
 - **A read that failed for now keeps the pass.** When the `ls-remote` of the default-branch head fails, or reading or
-  checking the pass or the epoch runs into a timeout, a git killed by a signal or a passing operating-system error, the
+  checking the pass, the epoch or the install runs into a timeout, a killed git or a passing operating-system error, the
   call is refused and no recorder is started: a recorder removes the pass first, and says nothing the failed read did
-  not. A cached file that is no pass, or a link planted there, is a recorder's to replace.
+  not. The pass and epoch are read again after the head, and a failure there is no mismatch either. A cached file that
+  is no pass, or a link planted there, is a recorder's to replace.
 - **No epoch starts no recorder.** Only a session that is already a run when it starts writes one, so a recorder could
-  write no pass. An epoch that cannot be read is said to be that, and starts none either.
+  write no pass. An epoch that cannot be read is said to be that, by the guard and by the recorder, and starts none
+  either.
 - **Every refusal `guardgate.holds` gives ends in one verdict.** The last `trimtab:` line opens with one of three, then
-  the cause. `Retry once`: a recorder was started, or the cause, anywhere in its chain, is a timeout or a passing
-  operating-system error. `Wait and retry`: a recorder is still running, often for another checkout, so waiting it out
+  the cause. `Retry once`: a recorder was started, the head could not be read although gh has a token, or the cause,
+  anywhere in its chain, is a timeout, a killed process or a passing operating-system error. `Wait and retry`: a recorder is still running, often for another checkout, so waiting it out
   must not use up the retry this checkout's own recorder needs. `Do not retry`: an answer, which waiting does not
   change: no checkout, roots that disagree, an origin that is not a github.com repository, an unreadable instance, no
   epoch, a path the system refuses (permission, a link, missing), a recorder switched off or missing, or, where a pass
   is cached and the head could not be read, gh without a token. git's own words are kept, and so is what was wrong with
-  gh's token. A refusal from outside `holds` has no verdict: an adapter that could not read the call, or one that died
-  under guard-paths, says to make the call once more and then stop. One that died under guard-github blocks without that
+  gh's token. A refusal from outside `holds` has no verdict. An adapter that failed on the call, one that died under
+  guard-paths, and E13's resume check out of time, which is named as E13's, say to make the call once more and then
+  stop. One that died under guard-github, and a call with no directory or whose command is not text, block without that
   instruction.
 - **The deadline cannot be taken for a read's own failure.** The adapters' alarm raised a `TimeoutError`, which the
   reads it interrupts catch: a slow gh became "no token", the check went on with no alarm left, and the hook's `timeout`
@@ -1468,17 +1471,23 @@ ignores, so its install digest differs from the one the session's pass was writt
   and any fault nobody expected, into a refusal with a verdict.
 - **The next step ends in stopping, and passes time without `sleep`.** E21 refuses `sleep`, so telling a run to wait a
   minute told it to do what it could not. Both guards now give the report command, by its installed path with
-  `--repository`, as the way to wait: it makes the recorder's own reads. `Retry once` allows one more call and
-  `Wait and retry` five; then the run stops and reports, even where the report shows every row or is itself refused.
-  The project's name is printed above the verdict, because a run may read no remote to find it. A merge can leave the
+  `--repository`, as the way to wait: it first waits, for at most 60 s, while a recorder is at work. `Retry once`
+  allows one more call and `Wait and retry` five, so the waits outlast a recorder's 300 s; then the run stops and
+  reports, even where the report shows every row or is itself refused. Where both guards refuse one call, `Do not
+  retry` wins, then `Wait and retry`. The project's name is printed above the verdict once it is known, because a run
+  may read no remote to find it. A merge can leave the
   checkout's origin ref behind, and the report then asks for a `git fetch`. E21 refuses that too, so it is a reason to
   stop and not a step.
 - **Each guard names the narrowest override of its own half, and what else it lifts.** guard-paths names
-  `HOOK_ALLOW_HARNESS`, not `HOOK_ALLOW_PATHS`, which also lifts its deny lists; it still lifts the write allowlist and
-  the plan's write scope. guard-github has only `HOOK_ALLOW_GITHUB`, which lifts all of it.
+  `HOOK_ALLOW_HARNESS`, not `HOOK_ALLOW_PATHS`, which also lifts its deny lists; it still lifts the write allowlist, the
+  refusal to edit harness files, the plan's write scope, E13's resume check and the Bash-write detector. guard-github has only `HOOK_ALLOW_GITHUB`, which lifts all of it.
 - **guard-github lets the report command past E21.** It asks the same `reports_only`, and then judges the command as
   it judges any other. This loosens that guard for exactly the command guard-paths already allowed. As there, a call
   that names no absolute directory has no exception.
+- **ADR 0018's objections to an exemption are met.** It rejected one for the installed CLI because the CLI has many
+  subcommands, some of which write, because metacharacters would need refusing, and because every spelling of the path
+  would need matching. This one covers one subcommand that writes nothing, in a run only, accepts only literal words,
+  and compares the resolved file, not its spelling. Everything else still calls `trimtab` by name.
 - **The report runs no program from the session's PATH.** `bin/trimtab` started through `/usr/bin/env bash` and took
   `python3` and its helpers from PATH. A run that could write while a pass held could leave a `bash` in a directory
   PATH names first (`~/.local/bin` often is), and the one command allowed with no pass would run it. The launcher now
@@ -1514,7 +1523,9 @@ ignores, so its install digest differs from the one the session's pass was writt
 - *Name `/usr/bin/python3` for every command.* CI installs PyYAML into the Python its setup step puts on PATH, so
   `plan-scope`, `plan-gate` and `--server` would fail there.
 - *Have the guard refuse a call whose PATH looks planted.* The hook sees its own PATH, not the one the shell will use.
-- *Allow `sleep` while the gate fails.* It is a second permitted command, and the report already takes the time.
+- *Allow `sleep` while the gate fails.* It is a second permitted command, and the report can do the waiting.
+- *Let the report's own reads be the wait.* After a merge the checkout's origin ref is behind, so the report stopped
+  after two reads, and a run used up its waits while its recorder was still working.
 - *Count a running recorder's wait as the retry.* A run that moved into a worktree spent its one retry on the main
   checkout's recorder and stopped before its own could write a pass.
 - *Shorten gh's token read inside a guard.* It moves the race and leaves the swallowed deadline.
@@ -1532,7 +1543,12 @@ ignores, so its install digest differs from the one the session's pass was writt
   status line it replaced at the start says it did not finish.
 - **Every other `trimtab` command still takes `python3` from PATH.** E21 refuses them all while no pass holds. While one
   does, a run can already run any program it can write, so a planted `python3` gives it nothing new.
-- **The report trusts the system's directories and the installed base**, as the guards themselves do.
+- **The report trusts the system's directories and the installed base**, as the guards themselves do. It also trusts
+  the shell that starts it: Claude Code's Bash tool loads the user's own shell files first, and a function defined
+  there under the command's path would run instead. A session that can write those files while a pass holds can
+  already forge the gate (§2).
+- **Where there is no report command to give, waiting is five calls in a row.** That needs an installed base whose path
+  is missing or not plain.
 - **With `HOOK_ALLOW_HARNESS=1` the adapter does not run**, so the strict scan still refuses the report command there.
 - **A session started below the checkout's root reads settings nobody judges.** Claude Code takes the launch
   directory's `.claude/settings.json`, hooks included, as project settings (ADR 0061). E21 judges the checkout's root.
@@ -1559,4 +1575,5 @@ from a subdirectory, an unread head), `test_enforcement_gate.FindsTheCheckoutsRo
 one verdict each cause gives), `test_plan_gate.TheRefusalsNextStep` (the command given is one the gate allows, and every
 path ends in stopping), `test_enforcement_gate.TheCommand` (the report judges the checkout's root),
 `test_plan_gate.TheReportOnAnInstalledBase` (both whole hooks, with chaining and arguments still refused, and programs
-planted first on PATH that must not run) and `test_plan_gate.TheAdaptersEntryPoints` (the deadline).
+planted first on PATH that must not run), `test_plan_gate.TheReportsWait` (the wait and its limit) and
+`test_plan_gate.TheAdaptersEntryPoints` (the deadline).

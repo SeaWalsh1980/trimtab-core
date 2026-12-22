@@ -2,6 +2,7 @@
 
 GitHub, a true external system, is faked: gh by FakeGh, and the clean fetch by a local depth-1 clone."""
 
+import errno
 import json
 import os
 import py_compile
@@ -232,13 +233,32 @@ class Records(RecorderWorld):
     def test_writes_no_pass_with_no_epoch(self):
         self.assertIn("no epoch", self.record(self.gh(), epoch=None))
 
+    def test_an_epoch_it_cannot_read_is_not_said_to_be_missing_or_moved(self):
+        epoch = self.new_epoch()
+        real = guardstate.read
+        for given, nth in ((None, 1), (epoch, 1), (epoch, 2)):  # taking it, before the write, after the write
+            seen = []
+
+            def read(path):
+                if path.name == enforcement_record.EPOCH:
+                    seen.append(path)
+                    if len(seen) == nth:
+                        raise OSError(errno.EIO, "input/output error")
+                return real(path)
+
+            with self.subTest(given=given, nth=nth), mock.patch.object(gate.guardstate, "read", read):
+                said = self.record(self.gh(), epoch=given)
+
+            self.assertIn("epoch cannot be read", said)
+            self.assertFalse(gate.cached_pass(self.config, PROJECT, self.key()))
+
     def test_writes_no_pass_when_the_epoch_is_a_planted_link(self):
         directory = guardstate.directory(self.config, *gate.CACHE_PARTS, create=True)
         target = self.tmp / "planted"
         target.write_text("0" * 32)
         os.symlink(target, directory / enforcement_record.EPOCH)
 
-        self.assertIn("no epoch", self.record(self.gh(), epoch=None))
+        self.assertIn("epoch cannot be read", self.record(self.gh(), epoch=None))
 
     def test_a_session_started_in_a_subdirectory_records_the_checkouts_pass(self):
         (self.proj / ".claude" / "settings.local.json").write_text('{"permissions": {}}')  # what the digests differ by
@@ -529,7 +549,7 @@ class TheHookClearsFirst(unittest.TestCase):
         self.run_hook(TRIMTAB_PLAN_RUN="1")
 
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}):
-            self.assertIsNotNone(enforcement_record._epoch(self.config))
+            self.assertIsNotNone(gate.current_epoch(self.config))
 
     def test_the_epoch_replaces_a_planted_link_rather_than_following_it(self):
         target = self.tmp / "planted"

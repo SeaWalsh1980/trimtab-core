@@ -17,7 +17,7 @@ from enforcement_fixture import OWNERS, record_text, row_line
 from gh_fake import FakeGh, path_of, query_of
 from test_scrub import isolate_git
 from trimtab import cli, guardstate
-from trimtab.enforcement import gate, manifest, record, tools
+from trimtab.enforcement import gate, guardgate, manifest, record, tools
 from trimtab.enforcement.gate import Facts, GateError
 
 PROJECT = "owner/project"
@@ -803,6 +803,12 @@ class TheCommand(World):
     def test_exits_2_where_there_is_no_checkout(self):
         self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
         self.assertIn("names no checkout", self.said)
+
+    def test_waits_for_a_recorder_before_it_reads_anything(self):
+        with mock.patch.object(guardgate, "await_recorder", side_effect=GateError("waited first")):
+            self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
+
+        self.assertIn("waited first", self.said)
 
     def test_says_why_git_cannot_be_trusted(self):
         with mock.patch.object(self, "git_for_the_command", side_effect=tools.ToolError("git is not root-owned")):
