@@ -18,7 +18,7 @@ import os
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from trimtab.planreview import TEST_FILE, check_e18, thread_key
 from trimtab.planrows import Change, FactsError, Refusal
@@ -37,6 +37,9 @@ HEADER = ("| severity | path | line | category | rule | finding | fix |", "|---|
 COMMENT_MARKER = f"<!-- trimtab-review-round v{COMMENT_VERSION} -->"
 BLOCKING = ("critical", "high")
 FIX_ALL_ROUNDS = 3  # rounds 1-3 fix every in-scope finding; 4-10 only CRITICAL and HIGH (RVL-1)
+# The passes a round runs when triage fails or selects none (ADR 0107): the plan run's fixed three
+# (`planledger.PASSES`), repeated here because this module imports no storage; a test holds the two equal.
+FALLBACK_PASSES = frozenset({"trimtab-review", "security-review", "code-review"})
 LINE = re.compile(r"[1-9][0-9]{0,6}")
 # A finding is withheld from a comment on a repository not known to be private when any pass that raised it is
 # a security pass (matched on the skill's own name, any plugin prefix dropped) or its category reads as one.
@@ -149,6 +152,9 @@ class Verdict:
     # A stable name for the reason, for a consumer that must branch on it (the gate, a plan run); the reason is
     # prose for people. Additive within OUTPUT_VERSION 1: a new code may appear, none is renamed.
     code: str = ""
+    # Points the loop settled without the user, for the reviewer to decide on the PR (ADR 0107): a judgement
+    # point never stops the loop. Additive within OUTPUT_VERSION 1.
+    decisions: tuple[str, ...] = ()
 
 
 @dataclass
@@ -159,6 +165,7 @@ class _Replay:
     # changes the key, so a finding that comes back is matched on these too
     last_fix_kind: set[tuple[str, int, str, str]] = field(default_factory=set)
     outcomes: list[tuple[Round, tuple[Finding, ...], tuple[Finding, ...]]] = field(default_factory=list)
+    decisions: list[str] = field(default_factory=list)
 
 
 # ---- the findings block --------------------------------------------------------------------------------------
@@ -260,35 +267,40 @@ def _findings(r: Round) -> list[Finding]:
     return sorted(out.values(), key=lambda f: (SEVERITIES.index(f.severity), f.path, f.line, f.category))
 
 
-def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Finding, ...], tuple[str, str]]:
-    """(to fix, to file, (stop code, stop reason)) for one complete round, given the rounds before it."""
+def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Finding, ...], tuple[str, ...]]:
+    """(to fix, to file, decisions for the reviewer) for one complete round, given the rounds before it.
+
+    None of these is a stop (ADR 0107): a point no fix can settle is filed or left open and named as a
+    decision for the reviewer, and the loop goes on."""
     fix: list[Finding] = []
     file: list[Finding] = []
+    decisions: list[str] = []
     for f in _findings(r):
         blocking = f.severity in BLOCKING
         if f.key in state.filed:
-            if not blocking:
-                continue  # filed once, never filed again and never stuck (RVL-1)
-            # RVL-1 prohibits fixing a filed finding and filing it again; back as a blocker, it can only stop
-            return (), (), ("filed_blocker", f"a filed finding came back {f.severity}: {f.category} at "
-                                             f"{f.path}:{f.line}")
+            if blocking:  # RVL-1: a filed finding is neither fixed nor filed again, so the reviewer decides it
+                decisions.append(f"round {r.number}: a filed finding came back {f.severity} and is left open: "
+                                 f"{f.category} at {f.path}:{f.line}")
+            continue  # filed once, never filed again and never stuck (RVL-1)
         in_scope = f.line in r.added.get(f.path, frozenset())
         if not in_scope:
             if blocking:
-                return (), (), ("off_scope_blocker",
-                                f"a {f.severity} finding off the lines the change adds: {f.path}:{f.line}")
+                decisions.append(f"round {r.number}: a {f.severity} finding off the lines the change adds was "
+                                 f"filed, not fixed: {f.category} at {f.path}:{f.line}")
             file.append(f)
         elif blocking or r.number <= FIX_ALL_ROUNDS:
             fix.append(f)
         else:
             file.append(f)
-    # a finding listed to fix last round that comes back, at any severity, is stuck
+    # a finding listed to fix last round that comes back, at any severity, is stuck: filed, never fixed again
     stuck = [f for f in (*fix, *file)
              if f.key in state.last_fix or (f.path, f.line, f.category, f.rule) in state.last_fix_kind]
-    if stuck:
-        return (), (), ("stuck", f"stuck finding: {stuck[0].category} at {stuck[0].path}:{stuck[0].line} came "
-                                 "back after its fix")
-    return tuple(fix), tuple(file), ("", "")
+    for f in stuck:
+        decisions.append(f"round {r.number}: a {f.severity} finding came back after its fix (stuck) and was "
+                         f"filed: {f.category} at {f.path}:{f.line}")
+    fix = [f for f in fix if f not in stuck]
+    file = [f for f in file if f not in stuck] + stuck
+    return tuple(fix), tuple(file), tuple(decisions)
 
 
 def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None]:
@@ -300,11 +312,11 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
         if r.number != i + 1 or (i and r.head == rounds[i - 1].head):
             return state, Verdict("stop", r.number, r.head, reason="the ledger's rounds are out of order",
                                   code="ledger_order")
-        if r.triage_failed:
-            return state, Verdict("stop", r.number, r.head, reason=f"triage failed: {r.triage_failed}",
-                                  code="triage_failed")
-        if not r.required:
-            return state, Verdict("stop", r.number, r.head, reason="triage selected no pass", code="no_pass")
+        if r.triage_failed or not r.required:  # never a stop (ADR 0107): the fixed passes run instead
+            why = f"triage failed ({r.triage_failed})" if r.triage_failed else "triage selected no pass"
+            state.decisions.append(f"round {r.number}: {why}; the fixed passes ran instead: "
+                                   + ", ".join(sorted(FALLBACK_PASSES)))
+            r = replace(r, required=FALLBACK_PASSES)
         missing = _missing(r)
         if missing:
             if last and head != r.head:
@@ -312,12 +324,12 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
                                                                      "was incomplete", code="head_moved_incomplete")
             if last:
                 return state, Verdict("review", r.number, r.head, missing=missing, code="passes_missing",
-                                      reason="the round's selected passes have not all run and returned")
+                                      reason="the round's selected passes have not all run and returned",
+                                      decisions=tuple(state.decisions))
             return state, Verdict("stop", r.number, r.head, reason=f"round {r.number} was left incomplete",
                                   code="incomplete_round")
-        fix, file, (code, why) = _classify(r, state)
-        if why:
-            return state, Verdict("stop", r.number, r.head, reason=why, code=code)
+        fix, file, decisions = _classify(r, state)
+        state.decisions += decisions
         state.outcomes.append((r, fix, file))
         state.filed.update(f.key for f in file)
         state.last_fix = {f.key for f in fix}
@@ -385,20 +397,27 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
     if early is not None:
         return early
     r, fix, file = state.outcomes[-1]
+    decisions = tuple(state.decisions)
     if head != r.head:
-        if n >= MAX_ROUNDS:
+        if n < MAX_ROUNDS:
+            return Verdict("review", n + 1, head, reason="the head moved since the last round: run the next round",
+                           code="next_round", decisions=decisions)
+        if not fix:  # the loop had ended on round ten; a change after it is no fix of the loop's
             return Verdict("stop", n, head, reason=f"round {MAX_ROUNDS} was the last; the head moved after it",
-                           code="round_ten_moved")
-        return Verdict("review", n + 1, head, reason="the head moved since the last round: run the next round",
-                       code="next_round")
+                           code="round_ten_moved", decisions=decisions)
+        # round ten's fixes are made and never reviewed: the reviewer decides them (ADR 0107)
+        decisions += tuple(f"round {MAX_ROUNDS}: a {f.severity} finding was fixed after the last round and "
+                           f"stays unreviewed: {f.category} at {f.path}:{f.line}" for f in fix)
+        fix = ()
     if not fix:
         if scan:  # `done` is the one verdict that lets a PR open, so the scan is checked on it
-            return Verdict("stop", r.number, head, to_file=file, reason=f"secret scan: {scan}", code="secret_scan")
-        return Verdict("done", r.number, head, to_file=file, code="done")
+            return Verdict("stop", r.number, head, to_file=file, reason=f"secret scan: {scan}", code="secret_scan",
+                           decisions=decisions)
+        return Verdict("done", r.number, head, to_file=file, code="done", decisions=decisions)
     if r.number >= MAX_ROUNDS:
-        return Verdict("stop", r.number, head, to_fix=fix, to_file=file, code="round_ten_finding",
-                       reason=f"a {fix[0].severity} finding in round {MAX_ROUNDS}: fixed it stays unreviewed")
-    return Verdict("fix", r.number, head, to_fix=fix, to_file=file, code="fix")
+        return Verdict("fix", r.number, head, to_fix=fix, to_file=file, code="fix_final", decisions=decisions,
+                       reason=f"round {MAX_ROUNDS} is the last: fix these and the loop ends, the fixes unreviewed")
+    return Verdict("fix", r.number, head, to_fix=fix, to_file=file, code="fix", decisions=decisions)
 
 
 # ---- scope ---------------------------------------------------------------------------------------------------
@@ -586,10 +605,12 @@ def enforcement_problems(*, recorders_built: bool, ledger_error: str, settings: 
     return problems
 
 
-def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict: Verdict | None = None) -> str:
+def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict: Verdict | None = None,
+                   decisions: Sequence[str] = ()) -> str:
     """The loop's one PR comment (RVL-1): the head, each round's passes, the rule IDs, each finding with
-    whether it was fixed, filed or is open and how, and the verdict with its reason. Security detail (the
-    finding, its fix, where it is and its rule) stays out unless the repository is known to be private."""
+    whether it was fixed, filed or is open and how, the decisions for the reviewer (the verdict's, then the
+    session's own `decisions`), and the verdict with its reason. Security detail (the finding, its fix, where
+    it is and its rule) stays out unless the repository is known to be private."""
     state, _ = _replay(rounds, head)
     # Withheld when any pass's copy is secret, whichever copy `_findings` kept.
     secret = {f.key for r in rounds for found in r.submitted.values() for f in found if _secret(f)}
@@ -637,12 +658,32 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict
     if left_out:
         lines += [f"{left_out} findings were left out to keep this comment within GitHub's size limit; the "
                   "command's `verdict` output lists them all.", ""]
+    hidden = {f.category for r in rounds for found in r.submitted.values() for f in found if _secret(f)}
+
+    def withheld(text: str) -> str:
+        if not secret or private:
+            return text
+        if any(c in text for c in hidden):
+            return "a security finding: detail withheld (repository not known to be private)"
+        return _LOCATION.sub("(location withheld)", text)
+
+    # Every point settled without the user (ADR 0107): the loop's own, then the session's (a spec or plan
+    # deviation, a choice it thinks needs sign-off). The reviewer decides each on the PR.
+    settled = [*(verdict.decisions if verdict is not None else ()), *decisions]
+    if settled:
+        lines += ["### Decisions for the reviewer", ""]
+        cut = 0
+        for d in settled:
+            item = f"- {_cell(withheld(d))}"
+            if used + len(item) + 1 > MAX_COMMENT_CHARS - 1_000:  # room kept for the result
+                cut += 1
+                continue
+            lines.append(item)
+            used += len(item) + 1
+        if cut:
+            lines.append(f"- {cut} more decisions were left out to keep this comment within GitHub's size limit.")
+        lines.append("")
     if verdict is not None:
-        reason = verdict.reason
-        if secret and not private:
-            hidden = {f.category for r in rounds for found in r.submitted.values() for f in found if _secret(f)}
-            if any(c in reason for c in hidden):
-                reason = "a security finding: detail withheld (repository not known to be private)"
-            reason = _LOCATION.sub("(location withheld)", reason)
+        reason = withheld(verdict.reason)
         lines += [f"**Result:** {verdict.kind}" + (f": {_cell(reason)}" if reason else ""), ""]
     return "\n".join(lines).rstrip() + "\n"

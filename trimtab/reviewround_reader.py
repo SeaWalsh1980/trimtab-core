@@ -706,9 +706,16 @@ def main(argv: list[str], environ=os.environ) -> int:
     parser.add_argument("--branch", help="the branch (default: the checkout's)")
     parser.add_argument("--head", default="HEAD", help="the head to judge (default: HEAD)")
     parser.add_argument("--base", default="origin/main", help="the ref the change is measured from")
+    parser.add_argument("--decision", action="append", default=[],
+                        help="comment: a point the session settled without the user (a spec or plan deviation, a "
+                             "choice it thinks needs sign-off), listed for the reviewer; repeatable (ADR 0107)")
     args = parser.parse_args(argv)
     if args.repo is not None and (not REPO.fullmatch(args.repo) or args.repo.split("/")[1] in (".", "..")):
         print("review-round: --repo must be owner/name; nothing is decided", file=sys.stderr)
+        return 2
+    bad = _decisions_refused(args.action, args.decision)
+    if bad:
+        print(f"review-round: {bad}; nothing is decided", file=sys.stderr)
         return 2
     root, config = Path.cwd(), guardstate.config_dir()
     try:
@@ -734,7 +741,8 @@ def main(argv: list[str], environ=os.environ) -> int:
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
             v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found))
         if args.action == "comment":
-            print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v), end="")
+            print(reviewround.render_comment(head, rounds, private=_private(args.repo), verdict=v,
+                                             decisions=args.decision), end="")
             return 0
     except (ReadError, ToolError, FactsError, LedgerError) as err:
         print(f"review-round: {err}; nothing is decided", file=sys.stderr)
@@ -744,8 +752,23 @@ def main(argv: list[str], environ=os.environ) -> int:
         return 2
     _emit("verdict", {"verdict": v.kind, "code": v.code, "round": v.round, "head": v.head, "reason": v.reason,
                       "missing": list(v.missing), "fix": [_finding(f) for f in v.to_fix],
-                      "file": [_finding(f) for f in v.to_file]})
+                      "file": [_finding(f) for f in v.to_file], "decisions": list(v.decisions)})
     return 0
+
+
+def _decisions_refused(action: str, decisions: list[str]) -> str:
+    """Why the session's `--decision` values are refused, or "": only on `comment`, at most as many as a pass's
+    rows, each 1 to MAX_TEXT printable ASCII characters (the comment escapes them as it does a finding)."""
+    if not decisions:
+        return ""
+    if action != "comment":
+        return "--decision is for comment only"
+    if len(decisions) > reviewround.MAX_ROWS:
+        return f"at most {reviewround.MAX_ROWS} --decision values"
+    for d in decisions:
+        if not d.strip() or len(d) > reviewround.MAX_TEXT or not reviewround.PRINTABLE.fullmatch(d):
+            return f"a --decision must hold 1 to {reviewround.MAX_TEXT} printable ASCII characters"
+    return ""
 
 
 if __name__ == "__main__":  # the review gate runs the installed reader this way (ADR 0105 decision 9)

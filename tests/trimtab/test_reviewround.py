@@ -329,13 +329,27 @@ class Completeness(unittest.TestCase):
 
         self.assertEqual((v.kind, v.missing), ("review", (CODE,)))
 
-    def test_a_selection_of_no_pass_stops(self):
-        self.assertEqual(decide([round_(required=())]).kind, "stop")
+    def test_a_selection_of_no_pass_runs_the_fixed_passes_and_goes_on(self):
+        v = decide([round_(required=())])
 
-    def test_a_failed_triage_stops(self):
+        self.assertEqual((v.kind, len(v.decisions)), ("done", 1))
+
+    def test_a_failed_triage_runs_the_fixed_passes_and_names_the_decision(self):
         v = decide([round_(triage_failed="fail_closed")])
 
-        self.assertEqual((v.kind, v.reason), ("stop", "triage failed: fail_closed"))
+        self.assertEqual((v.kind, v.decisions),
+                         ("done", ("round 1: triage failed (fail_closed); the fixed passes ran instead: "
+                                   "code-review, security-review, trimtab-review",)))
+
+    def test_a_failed_triage_still_needs_every_fixed_pass(self):
+        v = decide([round_(triage_failed="fail_closed", recorded={CODE}, submitted={CODE})])
+
+        self.assertEqual((v.kind, v.missing), ("review", (SECURITY, TESTS)))
+
+    def test_the_fixed_passes_are_the_plan_runs_three(self):
+        from trimtab.planledger import PASSES
+
+        self.assertEqual(rr.FALLBACK_PASSES, frozenset(PASSES))
 
     def test_a_rows_alternative_meets_it_when_the_recommended_skill_did_not_run(self):
         need = rr.Requirement(all_of=("codebase-design",), any_of=("code-review-and-quality",))
@@ -386,10 +400,15 @@ class EarlyRounds(unittest.TestCase):
 
         self.assertEqual((v.kind, [f.line for f in v.to_file], v.to_fix), ("done", [4], ()))
 
-    def test_a_critical_off_the_added_lines_stops(self):
+    def test_a_critical_off_the_added_lines_is_filed_and_named_for_the_reviewer(self):
         v = decide([round_(found=[finding(severity="critical", line=4)])])
 
-        self.assertEqual(v.kind, "stop")
+        self.assertEqual((v.kind, [f.line for f in v.to_file], len(v.decisions)), ("done", [4], 1))
+
+    def test_a_round_with_a_critical_off_the_lines_still_fixes_the_rest(self):
+        v = decide([round_(found=[finding(severity="critical", line=4), finding(severity="high", line=2)])])
+
+        self.assertEqual((v.kind, [f.line for f in v.to_fix]), ("fix", [2]))
 
     def test_the_same_finding_from_two_passes_is_one_finding(self):
         v = decide([round_(found=[finding(skill=CODE), finding(skill=SECURITY)])])
@@ -423,10 +442,21 @@ class LateRounds(unittest.TestCase):
 
         self.assertEqual((v.kind, v.to_file), ("done", ()))
 
-    def test_a_critical_in_round_ten_stops_even_when_on_added_lines(self):
+    def test_a_critical_in_round_ten_is_fixed_as_the_last_fix(self):
         v = decide(self.rounds([finding(severity="critical")], n=10))
 
-        self.assertEqual((v.kind, len(v.to_fix)), ("stop", 1))
+        self.assertEqual((v.kind, v.code, len(v.to_fix)), ("fix", "fix_final", 1))
+
+    def test_round_tens_fixes_end_the_loop_unreviewed_and_named_for_the_reviewer(self):
+        v = decide(self.rounds([finding(severity="critical")], n=10), head=H3)
+
+        self.assertEqual((v.kind, v.round), ("done", 10))
+        self.assertIn("stays unreviewed", v.decisions[-1])
+
+    def test_round_tens_fixes_still_need_the_secret_scan(self):
+        v = decide(self.rounds([finding(severity="critical")], n=10), head=H3, scan="a credential")
+
+        self.assertEqual(v.code, "secret_scan")
 
     def test_more_than_ten_rounds_stop(self):
         rs = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(key=f"k{i}".ljust(64, "0"))])
@@ -447,28 +477,37 @@ class LateRounds(unittest.TestCase):
         self.assertEqual(v.reason, "round 10 was the last; the head moved after it")
 
 
-    def test_a_filed_finding_that_comes_back_blocking_stops_as_it_may_be_neither_fixed_nor_refiled(self):
+    def test_a_filed_finding_that_comes_back_blocking_is_left_open_for_the_reviewer(self):
         filed = finding(severity="low", line=4, key="l" * 64)
         rs = [round_(found=[filed]), round_(number=2, head=H2, found=[finding(severity="critical", line=4, key="l" * 64)])]
 
         v = decide(rs)
 
-        self.assertEqual((v.kind, v.code), ("stop", "filed_blocker"))
+        self.assertEqual((v.kind, v.to_fix, v.to_file), ("done", (), ()))
+        self.assertIn("left open", v.decisions[-1])
 
 
 class Stuck(unittest.TestCase):
-    def test_a_finding_listed_to_fix_that_comes_back_is_stuck(self):
+    def test_a_stuck_finding_is_filed_not_fixed_again_and_the_loop_goes_on(self):
         rs = [round_(found=[finding()]), round_(number=2, head=H2, found=[finding()])]
 
         v = decide(rs)
 
-        self.assertEqual(v.kind, "stop")
-        self.assertIn("stuck", v.reason)
+        self.assertEqual((v.kind, len(v.to_file), v.to_fix), ("done", 1, ()))
+        self.assertIn("stuck", v.decisions[-1])
 
     def test_a_finding_that_comes_back_after_its_line_was_edited_is_stuck(self):
         rs = [round_(found=[finding(key="a" * 64)]), round_(number=2, head=H2, found=[finding(key="b" * 64)])]
 
-        self.assertIn("stuck", decide(rs).reason)
+        self.assertIn("stuck", decide(rs).decisions[-1])
+
+    def test_a_stuck_finding_that_comes_back_again_is_not_filed_twice(self):
+        rs = [round_(found=[finding()]), round_(number=2, head=H2, found=[finding(), finding(line=1, key="n" * 64)]),
+              round_(number=3, head=H3, found=[finding()])]
+
+        v = decide(rs)
+
+        self.assertEqual((v.kind, v.to_file, v.to_fix), ("done", (), ()))
 
     def test_a_finding_fixed_in_round_three_that_comes_back_medium_in_round_four_is_stuck(self):
         rs = [round_(number=i + 1, head=f"{i + 5:040x}", found=[finding(severity="low", line=3, category=f"c{i}",
@@ -477,7 +516,7 @@ class Stuck(unittest.TestCase):
         rs.append(round_(number=3, head=H1, found=[finding(severity="medium")]))
         rs.append(round_(number=4, head=H2, found=[finding(severity="medium")]))
 
-        self.assertEqual(decide(rs).code, "stuck")
+        self.assertIn("stuck", decide(rs).decisions[-1])
 
     def test_a_different_finding_in_the_next_round_is_not_stuck(self):
         rs = [round_(found=[finding()]), round_(number=2, head=H2, found=[finding(category="naming")])]
@@ -691,6 +730,29 @@ class Comment(unittest.TestCase):
         text = rr.render_comment(H2, hist, private=True)
 
         self.assertIn("a \\| b @\u200bsomeone", text)
+
+    def test_the_comment_lists_the_decisions_for_the_reviewer_the_loops_then_the_sessions(self):
+        verdict = rr.Verdict(kind="done", round=1, head=H2, decisions=("round 1: a high finding was filed",))
+
+        text = rr.render_comment(H2, self.history(), private=True, verdict=verdict,
+                                 decisions=("kept digest-pinned images out, as the plan's spec deviation",))
+
+        section = text.split("### Decisions for the reviewer", 1)[1]
+        self.assertLess(section.index("round 1: a high"), section.index("kept digest-pinned"))
+
+    def test_a_comment_with_no_decisions_has_no_decisions_section(self):
+        text = rr.render_comment(H2, self.history(), private=True, verdict=rr.Verdict("done", 1, H2))
+
+        self.assertNotIn("Decisions for the reviewer", text)
+
+    def test_a_decision_on_a_security_finding_is_withheld_on_a_public_repository(self):
+        hist = (round_(found=[finding(skill=SECURITY, category="injection", path="app/db.py", line=4)]),
+                round_(number=2, head=H2))
+        verdict = decide(hist)
+
+        text = rr.render_comment(H2, hist, private=False, verdict=verdict)
+
+        self.assertNotIn("app/db.py", text)
 
     def test_the_comment_ends_with_the_verdict_and_its_reason(self):
         verdict = rr.Verdict(kind="stop", round=1, head=H2, reason="stuck finding: x")

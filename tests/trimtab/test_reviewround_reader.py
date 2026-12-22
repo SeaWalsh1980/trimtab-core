@@ -788,6 +788,31 @@ class Verdicts(Command):
     def test_the_verdict_carries_its_version(self):
         self.assertEqual(self.verdict()["v"], 1)
 
+    def test_the_verdict_lists_the_decisions_for_the_reviewer(self):
+        self.bind()
+
+        self.assertEqual(self.verdict()["decisions"], [])
+
+    def test_a_sessions_decision_is_in_the_comment(self):
+        self.bind()
+        self.full_round(self.head)
+
+        with mock.patch("trimtab.reviewround_reader._private", return_value=True):
+            code, out, err = self.run_cli("comment", "--decision", "kept the plan's spec deviation out")
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("- kept the plan's spec deviation out", out.split("### Decisions for the reviewer")[1])
+
+    def test_a_decision_on_the_verdict_decides_nothing(self):
+        code, out, err = self.run_cli("verdict", "--decision", "x")
+
+        self.assertEqual((code, out, "comment only" in err), (2, "", True))
+
+    def test_a_decision_out_of_shape_decides_nothing(self):
+        code, out, err = self.run_cli("comment", "--decision", "line\nbreak")
+
+        self.assertEqual((code, out, "printable ASCII" in err), (2, "", True))
+
     def test_a_repository_name_out_of_shape_decides_nothing(self):
         code, out, err = self.run_cli("verdict", repo="owner/../x")
 
