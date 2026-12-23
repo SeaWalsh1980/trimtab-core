@@ -31,7 +31,7 @@
 # payload and prints the deny messages (missing, the payload is empty, which
 # blocks); jq or python3 parses the payload; and `readlink`, run only when
 # ~/.claude/CLAUDE.md is a link (bootstrap always makes it one), without which
-# every call blocks. `timeout` bounds the whole check (ADR 0110); missing,
+# every call blocks. `/usr/bin/timeout` bounds the whole check (ADR 0110); missing,
 # every call blocks. The harness layer (ADR 0039) adds `stat`, run once per
 # write to an existing file inside a repository to read its link count; a
 # missing `stat` blocks that write. `sed` was dropped for bash expansions after a missing one
@@ -103,7 +103,6 @@ fi
 # only the first would survive the line-2 extraction below.
 # `split | join`, not `gsub`: jq's gsub is quadratic in the number of matches
 # (ADR 0110).
-#
 #
 # tool_name is LAST on purpose. Lines 1 and 2 keep their meaning even if one
 # branch were left stale, so skew between the jq and python3 arms degrades to
