@@ -29,10 +29,10 @@
 # Fails CLOSED: if it cannot parse the payload, or the payload is empty, it
 # blocks rather than waving the call through. Its externals: `cat` reads the
 # payload and prints the deny messages (missing, the payload is empty, which
-# blocks); jq or python3 parses the payload; and `readlink`, run only when
+# blocks); jq or python3 parses the payload; `readlink`, run only when
 # ~/.claude/CLAUDE.md is a link (bootstrap always makes it one), without which
-# every call blocks. `/usr/bin/timeout` bounds the whole check (ADR 0110); missing,
-# every call blocks. The harness layer (ADR 0039) adds `stat`, run once per
+# every call blocks; and `/usr/bin/timeout`, which bounds the whole check
+# (ADR 0110) and without which every call blocks. The harness layer (ADR 0039) adds `stat`, run once per
 # write to an existing file inside a repository to read its link count; a
 # missing `stat` blocks that write. `sed` was dropped for bash expansions after a missing one
 # was found to empty both the path and the command and allow everything. See
@@ -55,6 +55,8 @@ set -uo pipefail   # deliberately not -e: an unexpected non-zero must not
 # with a refusal before the hook's registered timeout (10 s) instead of being
 # cut off by it. Any child status but 0 or 2 refuses. See
 # docs/adr/0110-guards-answer-before-the-hook-timeout.md.
+# `--bounded` marks that child. It is not an option: the hook is registered with
+# no arguments, and nothing a tool call holds becomes one.
 if [[ "${1:-}" != --bounded ]]; then
   if [[ ! -x /usr/bin/timeout ]]; then
     echo "guard-paths: /usr/bin/timeout is not available, so the check cannot be bounded. Blocking (fail closed)." >&2
@@ -1021,8 +1023,9 @@ case "$tool" in
       # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
       # One budget for the whole invocation: the gate stage and the E11 recorder below run in sequence inside
       # the hook's 10 s timeout, and a hook killed there does not block (ADR 0103). $SECONDS is this shell's
-      # age, so each stage gets 9 s less what has been used, never less than 1 s.
-      gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+      # age, so each stage gets 8 s less what has been used, never less than 1 s. 8, not 9: each inner
+      # `timeout` is its own process group, which the deadline above does not kill (ADR 0110).
+      gp_left=$(( 8 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
       gp_bound=()
       command -v timeout >/dev/null 2>&1 && gp_bound=(timeout -k 1 "$gp_left")
       ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
@@ -1065,10 +1068,10 @@ if [[ "$tool" == "Skill" && ( "$event" == "PreToolUse" || "$event" == "PostToolU
   # -I -S -B as guard-github runs its adapter: no working directory, no
   # site-packages, no PYTHON* variables, no bytecode beside the package.
   # A hook that outlives its 10 s timeout fails open, so the adapter stops
-  # itself at 6 s and `timeout` kills it if that did not happen: at 9 s less
+  # itself at 6 s and `timeout` kills it if that did not happen: at 8 s less
   # what the gate stage above used (ADR 0103), never less than 1 s. A kill
   # exits non-zero, which blocks below, so a slow gate fails closed.
-  gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+  gp_left=$(( 8 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
   gp_deadline=()
   command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 "$gp_left")
   # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
@@ -1078,8 +1081,8 @@ if [[ "$tool" == "Skill" && ( "$event" == "PreToolUse" || "$event" == "PostToolU
   if [[ $gp_rc -eq 0 ]]; then
     # Then the review loop's recorder outside plan runs (ADR 0104, ADR 0105 B2): review-triage opens a
     # round, and a skill completing on that round's head records a pass. Same interpreter flags, and the
-    # same budget: what is left of 9 s, never less than 1 s.
-    gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+    # same budget: what is left of 8 s, never less than 1 s.
+    gp_left=$(( 8 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
     gp_deadline=()
     command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 "$gp_left")
     ${gp_deadline[@]+"${gp_deadline[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \

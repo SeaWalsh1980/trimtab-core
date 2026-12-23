@@ -4040,7 +4040,9 @@ echo "== guards answer before the hook timeout (ADR 0110) =="
 # each guard must give its verdict first. Inputs are synthetic.
 dl_case() { # dl_case <guard> <expected-exit> <under-seconds> <label> <hooks dir> <payload file>
   local start=$SECONDS rc=0
-  HOME="$GUARD_HOME" bash "$5/$1" < "$6" >/dev/null 2>&1 || rc=$?
+  # Through a pipe: a leftover child holding it open would delay the answer.
+  HOME="$GUARD_HOME" bash "$5/$1" < "$6" 2>&1 | cat >/dev/null
+  rc=${PIPESTATUS[0]}
   if [[ $rc -eq $2 && $((SECONDS - start)) -lt $3 ]]; then
     echo "PASS  $1 exit=$rc  $4"
   else
@@ -4059,7 +4061,7 @@ dl_payload 'x = {"a.b": 1}' 13000 'cat .env' > "$DL/large-env.json"
 dl_case guard-paths.sh 0 8 'a large command is judged in time' "$HOOKS" "$DL/large.json"
 dl_case guard-paths.sh 2 8 'a protected read ending a large command is refused' "$HOOKS" "$DL/large-env.json"
 # A dependency that never returns stands in for any slow check.
-printf '#!/bin/sh\nexec sleep 30\n' > "$DL/stub/jq"
+printf '#!/bin/sh\nsleep 30 &\nwait\n' > "$DL/stub/jq"
 chmod +x "$DL/stub/jq"
 DL_HOOKS=$(path_hooks "$HOOKS" "$DL/stub:/usr/bin:/bin")
 dl_payload 'true' 1 > "$DL/small.json"

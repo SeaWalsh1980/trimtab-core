@@ -33,6 +33,8 @@ set -uo pipefail   # deliberately not -e: an unexpected non-zero must not
 # with a refusal before the hook's registered timeout (10 s) instead of being
 # cut off by it. Any child status but 0 or 2 refuses. See
 # docs/adr/0110-guards-answer-before-the-hook-timeout.md.
+# `--bounded` marks that child. It is not an option: the hook is registered with
+# no arguments, and nothing a tool call holds becomes one.
 if [[ "${1:-}" != --bounded ]]; then
   if [[ ! -x /usr/bin/timeout ]]; then
     echo "guard-security: /usr/bin/timeout is not available, so the check cannot be bounded. Blocking (fail closed)." >&2

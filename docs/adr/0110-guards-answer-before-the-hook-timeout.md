@@ -27,7 +27,12 @@ quadratic: splitting the parsed fields with bash pattern expansions, and jq's
    `split | join`, and judges each distinct word of a command once.
 
 `guard-bash` and `guard-github` take under 1.5 s on the inputs measured and
-get item 1 only. `guard-mcp` was not measured and gets item 1 only.
+get item 1 only. `guard-mcp` was not measured and gets item 1 only. On a Claude Code
+older than 2.1.295 those three have no protection from this decision: one that
+overruns its timeout does not block. Nothing checks the installed version.
+
+The inner `timeout` calls in `guard-paths` start their own process groups, which
+the deadline does not kill, so their shared budget ends a second before it.
 
 ## Alternatives
 
