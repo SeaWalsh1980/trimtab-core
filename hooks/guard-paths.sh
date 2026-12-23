@@ -100,6 +100,10 @@ gd_launch_re='(^|[^A-Za-z0-9_.-])claude(-code)?([^A-Za-z0-9_.-].*)?--setting(s|-
 # MultiEdit or NotebookEdit would write names CLAUDE_CONFIG_DIR or holds such a
 # launch, else 0. Emitting the flag rather than the content keeps a large
 # Write out of bash's string matching, which is slow on big strings.
+#
+# The eighth line is a flag too: 1 when the command holds a newline or carriage
+# return, which the second line no longer shows, else 0. Only the env-names.sh
+# exemption reads it (ADR 0108).
 parse() {
   if command -v jq >/dev/null 2>&1; then
     jq -r --arg ln "$gd_launch_re" '(([.tool_input.file_path, .tool_input.notebook_path, .tool_input.path]
@@ -115,7 +119,8 @@ parse() {
            ((.tool_input // {}) | [.content, .new_string, .new_source,
                ((.edits // []) | if type == "array" then .[] | objects | .new_string else empty end)]
              | map(select(type == "string")) | join("\n")
-             | if test("CLAUDE_CONFIG_DIR") or test($ln) then "1" else "0" end)'
+             | if test("CLAUDE_CONFIG_DIR") or test($ln) then "1" else "0" end),
+           (if ((.tool_input.command // "") | test("[\n\r]")) then "1" else "0" end)'
   elif command -v python3 >/dev/null 2>&1; then
     # -I: isolated, so a json.py in the working directory (the repository
     # under work) or a PYTHON* variable cannot stand in for the standard library.
@@ -143,6 +148,8 @@ body = [ti.get("content"), ti.get("new_string"), ti.get("new_source")]
 body += [e.get("new_string") for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
 body = "\n".join(b for b in body if isinstance(b, str))
 print("1" if "CLAUDE_CONFIG_DIR" in body or re.search(sys.argv[1], body) else "0")
+cmd = ti.get("command") or ""
+print("1" if "\n" in cmd or "\r" in cmd else "0")
 ' "$gd_launch_re"
   else
     return 1
@@ -172,6 +179,7 @@ sid=""
 event=""
 cwd=""
 wflag=""
+cmd_multiline=1   # until the parse says otherwise: no exemption
 if [[ "$parsed" == *$'\n'* ]]; then
   rest=${parsed#*$'\n'}
   cmd=${rest%%$'\n'*}
@@ -186,9 +194,11 @@ if [[ "$parsed" == *$'\n'* ]]; then
         event=${sid#*$'\n'}
         if [[ "$event" == *$'\n'* ]]; then
           cwd=${event#*$'\n'}
-          # The write-content flag, read only by the launch check, is last.
+          # The write-content flag, read only by the launch check, follows, and
+          # the multi-line-command flag is last.
           if [[ "$cwd" == *$'\n'* ]]; then
             wflag=${cwd#*$'\n'}
+            if [[ "$wflag" == *$'\n'0 ]]; then cmd_multiline=0; fi
             wflag=${wflag%%$'\n'*}
           fi
           cwd=${cwd%%$'\n'*}
@@ -211,7 +221,7 @@ Do not attempt another route to this file — the shell, the file reader, a
 subagent, and an editor are all guarded, and retrying wastes turns.
 
 If the question is what configuration exists rather than what the values are,
-run:  $HOME/.claude/bin/env-names.sh <path>
+run, as the whole command:  $HOME/.claude/bin/env-names.sh <env file>
 which prints variable names and value shapes with the values redacted, and is
 not blocked.
 
@@ -1597,24 +1607,53 @@ if [[ -n "$cmd" ]]; then
 
   # The redacting inspector is the sanctioned way to answer "what config
   # exists" without exposing values, so its own invocation must not be
-  # blocked by the path scan below. Only exempt a BARE invocation: no shell
-  # metacharacters, so this cannot be used as a bypass by chaining
-  # (`env-names.sh x && cat .env`) or substitution.
+  # blocked by the path scan below. The exemption is an allow list of one
+  # shape, not a list of refused characters (ADR 0108): a single line; a first
+  # word that is a literal path to env-names.sh, cut at a space; and arguments
+  # that are literal env-file paths. Whatever else mentions it is scanned like
+  # any command. Testing only how the first word ends let an assignment, a tab,
+  # or ${IFS} run another program, and a second line ran anything.
+  gp_home_re='((~|\$HOME|\$\{HOME\})/)?'
+  gp_inspector_re="^${gp_home_re}([A-Za-z0-9_.+@-]*/)*env-names\\.sh\$"
+  gp_arg_re="^${gp_home_re}[A-Za-z0-9_.+@/-]+\$"
+  # 0 only when every word after the inspector is --compare or an env file (or,
+  # for --compare, a template), and at least one is. A key or credential file
+  # is not an env file, so it meets the deny lists.
+  gp_env_args() {
+    local w n=0
+    local -a words=()
+    IFS=$' \t' read -r -a words <<<"$1"
+    for w in ${words[@]+"${words[@]}"}; do
+      [[ "$w" == --compare ]] && continue
+      [[ "$w" == \"*\" || "$w" == \'*\' ]] && w=${w:1:${#w}-2}
+      [[ "$w" =~ $gp_arg_re ]] || return 1
+      case "${w##*/}" in
+        .env|.env.*|*.env|*.env.*|*.example|*.sample|*.template) ;;
+        *) return 1 ;;
+      esac
+      n=$((n + 1))
+    done
+    (( n > 0 ))
+  }
+
+  gp_inspector=0
   if [[ "$cmd" == *env-names.sh* ]]; then
     if [[ "$cmd" =~ [\;\|\&\>\<\`] || "$cmd" == *'$('* ]]; then
       deny "shell metacharacters alongside env-names.sh (possible bypass)" "$cmd"
     fi
     first="${cmd%% *}"
-    if [[ "${first##*/}" == "env-names.sh" ]]; then
-      # Exempt the invocation, not its arguments: the inspector must not become
-      # a reading channel into the control plane.
-      gp_scan "${cmd#"$first"}"
-      exit 0
+    if [[ "$cmd_multiline" == 0 && "$first" =~ $gp_inspector_re ]]; then
+      if gp_env_args "${cmd#"$first"}"; then
+        # Exempt the invocation, not its arguments: the inspector must not
+        # become a reading channel into the control plane.
+        gp_scan "${cmd#"$first"}"
+        exit 0
+      fi
+      gp_inspector=1
     fi
-    # Mentioned but not invoked bare (e.g. `git add bin/env-names.sh`,
-    # `chmod +x bin/env-names.sh`): not an exemption, but not a denial
-    # either — fall through to the normal token scan, which still blocks
-    # any protected path on the line.
+    # Otherwise not an exemption, but not a denial either (`git add
+    # bin/env-names.sh`): the normal scan below still blocks any protected
+    # path on the line.
   fi
 
   # The report command (E21) names the installed bin/trimtab, which is live
@@ -1624,6 +1663,9 @@ if [[ -n "$cmd" ]]; then
   # any other command's. Cut at any whitespace, not only a space: a tab must
   # not carry the arguments out with it.
   gp_seen="$cmd"
+  # The installed inspector is live control plane too: on another file, a run's
+  # scan judges its arguments, not its own path.
+  (( gp_inspector )) && gp_seen="${cmd#"$first"}"
   (( gp_report )) && gp_seen="${cmd#"${cmd%%[[:space:]]*}"}"
 
   gp_scan "$gp_seen"
