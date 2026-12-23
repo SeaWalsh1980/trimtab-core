@@ -1670,18 +1670,114 @@ if [[ -n "$cmd" ]]; then
 
   gp_scan "$gp_seen"
 
-  # shellcheck disable=SC2086
-  for tok in $gp_seen; do
-    tok="${tok%[,;\"\')]}"
-    tok="${tok#[\"\'(]}"
-    [[ "$tok" == -* ]] && continue
-    [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || continue
+  # Split into words as the shell does (ADR 0109). Split on whitespace alone,
+  # a path glued to an operator (`cat x;ls`, `<x>y`), to ${IFS} or inside a
+  # brace list was one long word whose last component matched nothing. Quotes
+  # are not tracked: a quoted `a|.env` is split too, which can only add a word
+  # to check. `${IFS%?}` and the like leave a `...}` tail, cut at the brace.
+  gp_ops='[;|&<>()`]'   # in a variable: written inline, bash reads `>()` as a substitution
+  gp_words="${gp_seen//$gp_ops/ }"
+  gp_words="${gp_words//\$\{IFS\}/ }"
+  gp_words="${gp_words//\$\{IFS/ \}}"
+  gp_words="${gp_words//\$IFS/ }"
+  gp_braces=0
+  [[ "$gp_words" == *[{}]* ]] && gp_braces=1
+
+  # Sets gp_alts to what the shell's brace expansion could make of word $1. A
+  # list gives each alternative, a sequence `{a..c}` becomes `*`, and a group
+  # with neither loses its braces (`${HOME}` and `$HOME` read the same below).
+  # The work is bounded per command, since a hook killed at its timeout does
+  # not block. A word past the bound is refused, unless it holds a quote:
+  # compact JSON is such a word, and is then only cut at its punctuation.
+  gp_budget=2000
+  gp_expand() {
+    local w a pre body post i=0
+    local re='^(.*)\{([^{}]*)\}(.*)$'
+    local -a work=( "$1" )
+    gp_alts=()
+    while (( i < ${#work[@]} )); do
+      w="${work[i]}"
+      i=$((i + 1))
+      if (( ${#w} > 4096 || gp_budget <= 0 )); then
+        [[ "$1" == *[\"\']* ]] \
+          || deny "shell command with a brace list too large to check against the protected files; spell the paths out" "${1:0:200}"
+        gp_alts=( "$1" )
+        return 0
+      fi
+      if [[ "$w" =~ $re ]]; then
+        gp_budget=$((gp_budget - 1))
+        pre="${BASH_REMATCH[1]}"; body="${BASH_REMATCH[2]}"; post="${BASH_REMATCH[3]}"
+        if [[ "$body" == *,* ]]; then
+          body+=,
+          while [[ -n "$body" ]]; do
+            a="${body%%,*}"
+            body="${body#*,}"
+            work+=( "$pre$a$post" )
+          done
+        elif [[ "$body" == *..* ]]; then
+          work+=( "$pre*$post" )
+        else
+          work+=( "$pre$body$post" )
+        fi
+      else
+        gp_alts+=( "$w" )
+      fi
+    done
+    return 0
+  }
+
+  gp_split() {   # sets gp_pieces to $1 cut at braces and commas, unglobbed
+    local reset_f=1 IFS='{},'
+    [[ -o noglob ]] && reset_f=0
+    set -f
+    # shellcheck disable=SC2206
+    gp_pieces=( $1 )
+    (( reset_f )) && set +f
+    return 0
+  }
+
+  declare -A gp_done=()
+  gp_check_word() {   # $1 = one word as the shell would make it
+    # The shell joins quoted pieces: `.e""nv` is `.env`.
+    local tok="${1//[\"\']/}"
+    tok="${tok%[,;)]}"
+    [[ "$tok" == -* ]] && return 0
+    [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || return 0
+    [[ -n "${gp_done["k:$tok"]:-}" ]] && return 0   # a repeat costs the same check again
+    gp_done["k:$tok"]=1
     check_path "$tok" "shell command referencing"
     [[ "$tok" == *[\*\?\[]* ]] && dl_glob_check "$tok"
-    (( gp_strict )) || continue
+    (( gp_strict )) || return 0
     # Relative tokens resolve against the hook's cwd, which the whole-string
     # scan above cannot do.
     cp_check "$tok" "shell command referencing"
+    return 0
+  }
+
+  # Unquoted on purpose: a glob word is also expanded in the hook's cwd.
+  # shellcheck disable=SC2086
+  for gp_w in $gp_words; do
+    gp_check_word "$gp_w"
+    (( gp_braces )) && [[ "$gp_w" == *[{},]* && "$gp_w" == *[/.\*\?\[]* ]] || continue
+    gp_expand "$gp_w"
+    for gp_a in "${gp_alts[@]}"; do
+      # What is left of a list that quoted whitespace cut in two, or of a word
+      # too large to expand: check the pieces.
+      if [[ "$gp_a" == *[{},]* ]]; then
+        gp_split "$gp_a"
+        for gp_p in ${gp_pieces[@]+"${gp_pieces[@]}"}; do gp_check_word "$gp_p"; done
+        continue
+      fi
+      [[ "$gp_a" == "$gp_w" ]] && continue
+      gp_check_word "$gp_a"
+      # gd_scan_cmd splits at braces, so it never sees the joined name.
+      gp_n="${gp_a//[\"\']/}"
+      gp_n="${gp_n//\$HOME/${HOME:-}}"
+      gp_n="${gp_n//\$CLAUDE_CONFIG_DIR/$cp_home}"
+      [[ "$gp_n" == *[/.]* ]] || continue
+      cp_norm "$gp_n"
+      gd_hit "$cp_n" && gd_deny "shell command with a brace list naming the config dir itself, its settings.local.json or its guard-state/" "$gp_w"
+    done
   done
 fi
 

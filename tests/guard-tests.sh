@@ -429,6 +429,37 @@ t guard-paths.sh 0 "env-names via ~, quoted target" "$(j Bash '{"command":"~/.cl
 t guard-paths.sh 0 "env-names via \$HOME"           "$(j Bash '{"command":"$HOME/.claude/bin/env-names.sh /app/.env.local --compare /app/env.template"}')"
 t guard-paths.sh 0 "multi-line mention, no protected path" "$(j Bash '{"command":"git commit -m \"env-names.sh\n\nbody\""}')"
 
+# The word scan splits as the shell does (ADR 0109). Each block case below read
+# a protected file before: the path was glued to its neighbours in one word.
+t guard-paths.sh 2 "word split: path then ;"        "$(j Bash '{"command":"cat /app/.env;ls"}')"
+t guard-paths.sh 2 "word split: path then |"        "$(j Bash '{"command":"cat /app/.env|head"}')"
+t guard-paths.sh 2 "word split: path then &&"       "$(j Bash '{"command":"cat /app/.env&&ls"}')"
+t guard-paths.sh 2 "word split: redirects, no space" "$(j Bash '{"command":"cat</app/.env>/tmp/x"}')"
+t guard-paths.sh 2 "word split: command substitution" "$(j Bash '{"command":"echo $(cat /app/.env)x"}')"
+t guard-paths.sh 2 "word split: backticks"          "$(j Bash '{"command":"echo `cat /app/.env`x"}')"
+t guard-paths.sh 2 "word split: call in python -c"  "$(j Bash '{"command":"python3 -c \"print(open('\''/app/.env'\'').read())\""}')"
+t guard-paths.sh 2 "word split: quotes inside a name" "$(j Bash '{"command":"cat /app/.e\"\"nv"}')"
+t guard-paths.sh 2 "word split: \${IFS}"            "$(j Bash '{"command":"cat${IFS}/app/.env${IFS}/tmp/x"}')"
+t guard-paths.sh 2 "word split: \$IFS"              "$(j Bash '{"command":"cat$IFS/app/.env$IFS/tmp/x"}')"
+t guard-paths.sh 2 "word split: \${IFS} with an operator" "$(j Bash '{"command":"cat${IFS%?}.env${IFS%?}/tmp/x"}')"
+t guard-paths.sh 2 "word split: brace list as the command" "$(j Bash '{"command":"{cat,/app/.env,/tmp/x}"}')"
+t guard-paths.sh 2 "word split: brace list of names" "$(j Bash '{"command":"cat /app/{.env,x}"}')"
+t guard-paths.sh 2 "word split: brace list inside a name" "$(j Bash '{"command":"cat /app/.e{nv,x}"}')"
+t guard-paths.sh 2 "word split: nested brace list"  "$(j Bash '{"command":"cat /app/{a,{b,.env}}"}')"
+t guard-paths.sh 2 "word split: brace list cut by a quoted space" "$(j Bash '{"command":"{cat,\"a b\",/app/.env,/tmp/x}"}')"
+t guard-paths.sh 2 "word split: brace list joining settings.local.json" "$(j Bash "{\"command\":\"ls $CP_HOME/settings.{local,x}.json\"}")"
+t guard-paths.sh 2 "word split: brace list too large to check" "$(j Bash "{\"command\":\"cat $(printf '{a.x,b.y}%.0s' {1..20})\"}")"
+WS_SEQ=$(mktemp -d); : > "$WS_SEQ/.env"
+t guard-paths.sh 2 "word split: brace sequence onto a real file" "$(j Bash "{\"command\":\"cat $WS_SEQ/.en{u..w}\"}")"
+rm -rf "$WS_SEQ"
+# ...and ordinary commands with the same punctuation still pass.
+t guard-paths.sh 0 "word split: brace lists of ordinary files" "$(j Bash '{"command":"mkdir -p src/{a,b}/{c,d} && cp a.{py,txt} /tmp;ls {1..3}.txt"}')"
+t guard-paths.sh 0 "word split: \${VAR} and defaults" "$(j Bash '{"command":"echo ${HOME}/x ${A:-b,c.d}|cat>/tmp/x"}')"
+t guard-paths.sh 0 "word split: awk and jq programs" "$(j Bash '{"command":"awk '\''{print $1,$2}'\'' f.txt|jq '\''{k:.name,v:.value}'\''"}')"
+t guard-paths.sh 0 "word split: IFS= read loop"     "$(j Bash '{"command":"while IFS= read -r l; do echo \"$l\"; done < f.txt"}')"
+t guard-paths.sh 0 "word split: a template in a brace list" "$(j Bash '{"command":"cat /app/{.env.example,README.md};ls"}')"
+t guard-paths.sh 0 "word split: compact JSON past the bound" "$(j Bash "{\"command\":\"curl -d '{$(printf '\\"k%s\\":{\\"a\\":1.5,\\"b\\":2},' {1..40})\\\"z\\\":0}' http://x/y\"}")"
+
 # The inspector prints names, so a line of a multi-line value must never be
 # read as one. Synthetic values; the PEM marker is assembled, never literal.
 ENVN="$HOOKS/../bin/env-names.sh"
