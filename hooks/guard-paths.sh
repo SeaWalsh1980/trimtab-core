@@ -32,7 +32,8 @@
 # blocks); jq or python3 parses the payload; `readlink`, run only when
 # ~/.claude/CLAUDE.md is a link (bootstrap always makes it one), without which
 # every call blocks; and `/usr/bin/timeout`, which bounds the whole check
-# (ADR 0110) and without which every call blocks. The harness layer (ADR 0039) adds `stat`, run once per
+# (ADR 0110) and without which every call blocks. The harness layer (ADR 0039)
+# adds `stat`, run once per
 # write to an existing file inside a repository to read its link count; a
 # missing `stat` blocks that write. `sed` was dropped for bash expansions after a missing one
 # was found to empty both the path and the command and allow everything. See
