@@ -48,6 +48,12 @@ KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
 # A quoted value up to its closing quote; a double-quoted one may escape it.
 CLOSING = {'"': re.compile(r'(?:\\.|[^"\\])*"', re.S), "'": re.compile(r"[^']*'")}
 
+def looks_like_base64(name, value):
+    """Whether NAME=value is more likely the padded last line of a broken key."""
+    if value:
+        return set(value) == {"="}
+    return "_" not in name and all(any(map(kind, name)) for kind in (str.isupper, str.islower, str.isdigit))
+
 def parse_env(p):
     """Parse dotenv format: NAME=value, optional 'export ', # comments.
 
@@ -86,6 +92,8 @@ def parse_env(p):
         if not equals or not KEY_RE.fullmatch(name):
             refuse(number, "not a NAME=value line")
         value = value.strip()
+        if looks_like_base64(name, value):
+            refuse(number, "looks like a piece of an encoded value")
         if value[:1] in CLOSING:
             closing, body = CLOSING[value[0]], value[1:]
             while not (end := closing.match(body)):

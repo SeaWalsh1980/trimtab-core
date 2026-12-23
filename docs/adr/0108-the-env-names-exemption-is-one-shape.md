@@ -32,13 +32,17 @@ holding `=` (the padding of a key's last line) was printed as a NAME.
    env file, and has no variable names to report.
 3. The inspector consumes quoted values, PEM blocks and backslash
    continuations. A file with any line it cannot place is refused whole, naming
-   the line number only.
+   the line number only. So is an assignment that looks like the padded end of
+   an encoded value: a value of only `=`, or an empty value under a name with
+   upper case, lower case and a digit and no `_`.
 
 ## Consequences
 
 - An env file under another name is inspected only if the deny lists allow the
   path. A quoted path with a space in it is no longer exempt.
 - An env file holding shell code, or a broken value, now exits 1.
+- Not covered: a broken value's line with one `=` whose text lacks one of
+  those three character classes still prints as a name.
 - Not covered: the Bash token scan does not split on `${IFS}` or brace lists,
   so `cat${IFS}<protected file>${IFS}x` passes it whether or not the inspector
   is named. This predates the decision and needs its own.
