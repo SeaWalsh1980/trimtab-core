@@ -7,16 +7,16 @@ result; it does not choose. Standard library only (ENG-3). Read-only: it runs
 nothing: no file, no log. The evaluation record is a comment on the PR, which
 the operator asks for and the skill posts.
 
-What the package owns: the AGW-2 floor, the review types, the signals and the
+What the package owns: the default rows (the former AGW-2 floor), the review types, the signals and the
 fail-closed rules. What the instance owns, in `review-triage.json`
 (`trimtab.review_triage_config`): the skills that answer each non-floor row and
-the harness-item-to-row map. The file can add rows; it cannot lower the floor.
+the harness-item-to-row map. The file cannot name a default row's skill.
 
 Fail closed (SEC-2.5): an unrecognised path, an item ID with no mapping, a
 package checkout inside the tree under review, an invalid config, or any error
 selects code correctness, test, harness and security review (rows 1a, 2, 3, 6),
-plus the AGW-2 floor while it applies. An instance with no config file runs the
-floor only, and that is not an error.
+plus the default rows. The floor itself is off (ADR 0109). An instance with no
+config file runs the default rows only, and that is not an error.
 
 The code must come from the installed snapshot, never from the tree under
 review (AGW-2 prohibits executing reviewed code); it refuses when its own file
@@ -41,13 +41,13 @@ from trimtab.review_triage_config import TriageConfig, TriageConfigError
 
 FAIL_CLOSED_ROWS = ("1a", "2", "3", "6")
 
-# AGW-2 still REQUIRES /code-review (1a), /trimtab-review (rows 2, 3, 4) and
-# /security-review (6) on every review. Triage only adds to that floor until
-# AGW-2 delegates the choice (ADR 0085).
+# AGW-2 delegates the choice to triage (the instance's ADR 0054), so the floor
+# is off: diff signals and harness items choose (ADR 0109). The floor rows still
+# run where triage cannot choose: a failed run, or an instance with no config.
 AGW2_FLOOR_ROWS = triage_config.FLOOR_ROWS
 # A constant, on purpose: a setting the agent could reach (a flag, the
 # environment, a policy file) would let it loosen a REQUIRE (ADR 0085).
-AGW2_FLOOR = True
+AGW2_FLOOR = False
 
 COMMENT_MARKER = "<!-- review-triage-log -->"
 
@@ -766,7 +766,9 @@ def select(
         why = (
             "unmapped: " + ", ".join(sel.unmapped) if sel.unmapped else "empty diff"
         )
-        for row in FAIL_CLOSED_ROWS:
+        # The floor rows too, though the floor is off: a run that could not judge
+        # the change never asks for less than it did with the floor on.
+        for row in FAIL_CLOSED_ROWS + AGW2_FLOOR_ROWS:
             sel.add(row, f"fail closed ({why})")
     return sel
 
@@ -1287,8 +1289,8 @@ def _render(report: dict, json_mode: str) -> str:
         + (" (floor only: no other review type or signal was considered, --spec was "
            "ignored, and /code-review effort comes from the line count only)"
            if report.get("config") == "absent" else ""),
-        *(["- config read from the checkout under review: a change to it shapes the optional "
-           "rows of this review (the floor is unaffected)"]
+        *(["- config read from the checkout under review: a change to it shapes which rows "
+           "this review selects (diff signals are unaffected)"]
           if report.get("config_in_reviewed_tree") else []),
         *([f"- items: {int(report['items_not_mapped'])} given, none mapped to a row (no config)"]
           if report.get("items_not_mapped") else []),
@@ -1509,9 +1511,8 @@ def triage(args: argparse.Namespace, edges: Edges, context: dict | None = None) 
         # The prefix is read here from the base revision, never from the command
         # line and never from the tree under review.
         prefixes = project_prefixes_from(edges.read_base_file(base_sha, TRIMTAB_LOCK), config)
-        # The AGW-2 floor is a constant. Nothing the agent can reach (arguments,
-        # environment, the config file) turns it off: lifting it takes a merged
-        # change to AGW2_FLOOR and a pin bump (ADR 0085).
+        # AGW2_FLOOR is a constant, off since ADR 0109. Nothing the agent can reach
+        # (arguments, environment, the config file) changes it.
         selection = select(
             diff, config, items, spec_exists=args.spec, floor=AGW2_FLOOR,
             project_prefixes=prefixes, unparsed=item_problems,
@@ -1521,10 +1522,10 @@ def triage(args: argparse.Namespace, edges: Edges, context: dict | None = None) 
         report["config"] = "loaded"
         if _inside(edges.instance_dir(), edges.tree_root()):
             # The config was read from the checkout under review: a change to it
-            # shapes the optional rows of its own review. The floor is unaffected.
+            # shapes which rows its own review selects. Diff signals are unaffected.
             report["config_in_reviewed_tree"] = True
     report["items"] = [shown_item(i) for i in items]
-    report["floor"] = AGW2_FLOOR
+    report["floor"] = AGW2_FLOOR or config is None  # with no config the floor rows run
     # The exact range this report is about, so a record of it (the PR comment)
     # can be tied to the commits it triaged.
     report["base_sha"], report["head_sha"] = base_sha, head_sha

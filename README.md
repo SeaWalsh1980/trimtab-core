@@ -81,12 +81,13 @@ pin move are in [`routines/README.md`](routines/README.md).
 `consumers.json` load, and that its `review-triage.json`, when it has one, loads
 and covers every `HARNESS.md` item. It exits 2 naming what does not; an
 instance's CI runs it. An instance with no `review-triage.json` passes, and
-`trimtab review-triage` runs the floor only for it.
+`trimtab review-triage` runs the default rows only for it.
 
 `trimtab review-triage` and its skill, `skills/review-triage/`, choose which
-review passes run on a branch or PR. The AGW-2 floor is code; the instance
-supplies only the skills per review type and the item map, in its
-`review-triage.json` (docs/adr/0085-review-triage-is-a-base-command.md).
+review passes run on a branch or PR, from diff signals and harness items; the
+instance supplies only the skills per review type and the item map, in its
+`review-triage.json` (docs/adr/0085-review-triage-is-a-base-command.md,
+docs/adr/0109-review-triage-floor-is-off.md).
 
 `trimtab review-round` decides the review loop (RVL-1): its rounds, scope, stuck
 findings, fix limits, verdict, the decisions it settles for the reviewer and the

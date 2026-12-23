@@ -1,6 +1,6 @@
 ---
 name: review-triage
-description: Runs first in Review mode. Chooses which review passes run on a branch or PR by mapping harness item IDs and diff signals to review types with a deterministic command, then reports what was selected, what was skipped and why. Use before any interactive review of a branch or PR (AGW-2). Not for plan-run rounds, which keep the fixed three passes.
+description: Runs first in Review mode. Chooses which review passes run on a branch or PR by mapping harness item IDs and diff signals to review types with a deterministic command, then reports what was selected, what was skipped and why. Use before any interactive review of a branch or PR (AGW-2).
 ---
 
 # review-triage (trimtab-core ADR 0085)
@@ -11,12 +11,10 @@ add, drop or reorder review types yourself.** The operator can.
 Read-only: this skill and every pass it selects report findings and edit
 nothing (`--fix` and `--comment` stay prohibited in Review mode, AGW-2).
 
-**The three AGW-2 passes are a floor.** AGW-2 still requires `/code-review`,
-`/trimtab-review` (its test, harness and silent-failure agents) and
-`/security-review` on every review. Triage only adds to them. The floor is a
-constant in the command's code (`AGW2_FLOOR`): there is no flag, environment
-variable or file that turns it off, and no stand-in for a missing required
-pass. Lifting it takes a merged change to trimtab-core and a pin bump.
+**The command chooses; there is no floor.** Diff signals and harness items
+select the passes (trimtab-core ADR 0109). The exceptions are runs where it cannot choose:
+a failed run, and an instance with no `review-triage.json`, which select the
+default rows 1a, 2, 3, 4 and 6.
 
 ## How it runs
 
@@ -27,11 +25,15 @@ being reviewed, or one you copied or wrote yourself**: AGW-2 prohibits
 executing reviewed code, and the command refuses (fails closed) when the
 package it runs from lies inside the checkout it triages. When you review
 trimtab-core itself from its own checkout, that refusal is the right answer:
-run the floor and say why.
+say the run failed and why.
 
 **If a guard refuses the command, or it cannot be run at all, treat it as a
-failed run:** run the floor rows (1a, 2, 3, 4 and 6) and say the triage could
-not run, and why. Do not retry through another route.
+failed run**, and say why. Do not retry through another route.
+
+**A failed run** (`fail_closed` true, a traceback or no output) fails the
+review: report why and run no pass. Inside a running review loop, `trimtab
+review-round` decides what runs instead. A run that selects nothing is the
+same.
 
 ## When the instance's config is missing or invalid
 
@@ -40,10 +42,10 @@ type, come from the instance's `review-triage.json`. The command reads it;
 you never do, and you never write it.
 
 - **Invalid or unreadable** (or the instance cannot be found): the report has
-  `fail_closed` true and an `error` naming the fault. Run the floor rows (1a,
-  2, 3, 4 and 6), say the config failed and why, and tell the operator.
+  `fail_closed` true and an `error` naming the fault. It is a failed run: tell
+  the operator the config failed and why.
 - **No file** (a project whose instance has none): not an error. The report
-  has `config` set to `absent`, `fail_closed` false, and the floor only. Say
+  has `config` set to `absent`, `fail_closed` false, and the default rows only. Say
   that no other review type was considered, and that the items you passed were
   not mapped (`items_not_mapped`), that effort comes from the line count only and
   that `--spec` was ignored. A bad items input still fails closed.
@@ -108,18 +110,14 @@ trimtab review-triage --base <BASE_SHA> --head <HEAD_SHA> \
 
 Operator overrides, only when the operator asked in this conversation:
 `--add 7,10` adds review rows and `--all` runs every type. Both only widen the
-selection. Nothing loosens AGW-2: the command has no setting for it, so you have no
-override to offer. A run that fails still
-carries the floor.
+selection.
 
 Git runs inside the command with a fixed environment (no `PATH`, `HOME`,
 `XDG_CONFIG_HOME` or `GIT_*` from yours), no textconv, no attributes file and
 unquoted paths, so what you export cannot change what the signals see.
 
-The command prints JSON and exits 0 even on error: any failure selects rows 1a,
-2, 3, 4 and 6 and sets `fail_closed`, with `error` saying why. If it prints a
-traceback or nothing, treat that as fail-closed yourself: run those rows and
-say the command failed.
+The command prints JSON and exits 0 even on error: a failure sets
+`fail_closed`, with `error` saying why.
 
 ## 3. Report the plan first
 
@@ -136,9 +134,9 @@ response):
   only its report-only form.
 - **Unresolved skills:** every name in `unresolved_skills`. A row with no
   resolved skill is a gap: say so, and do not substitute another skill yourself.
-  A missing AGW-2 pass (`/code-review`, `/trimtab-review`, `/security-review`)
-  is never replaced; the command lists `trimtab-review` itself as unresolved if
-  the session lacks it, whatever agents it has.
+  A missing `/code-review`, `/trimtab-review` or `/security-review` is never
+  replaced; the command lists `trimtab-review` itself as unresolved if the
+  session lacks it, whatever agents it has.
 - **Fail closed / unmapped:** the paths or item IDs the command could not map.
 - Whether skills were verified.
 
@@ -151,13 +149,13 @@ each finding attributed to its pass, graded the higher of the pass's own
 severity and NRM-1's. A pass that fails or returns nothing usable is named as
 such; the review is then incomplete, never silently narrower.
 
-**The AGW-2 floor runs through the required skills themselves.** Rows 2, 3 and 4
+**Rows with fixed skills run through those skills.** Rows 2, 3 and 4
 run as **`/trimtab-review`** (not its three agents called by hand), so its
 citations check of the plan against the diff, the harness feedback and the
 process cost for the PR body are produced with it. Row 6 runs as
 `/security-review` and row 1a as `/code-review`, at the effort the command set.
-The three `trimtab-*` agents are never called by hand for rows 2, 3 and 4: the
-floor always selects them, and they run as `/trimtab-review`. Every other
+The three `trimtab-*` agents are never called by hand for rows 2, 3 and 4: when
+any of them is selected, they run as `/trimtab-review`. Every other
 selected row runs the skills or agents the report resolved for it, with the
 scope the report gives (for example `ARC items`), and nothing else: the
 instance's `review-triage.json` names them, not this skill. When a row's entry
