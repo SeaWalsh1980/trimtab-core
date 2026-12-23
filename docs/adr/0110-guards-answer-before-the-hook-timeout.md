@@ -22,7 +22,9 @@ quadratic: splitting the parsed fields with bash pattern expansions, and jq's
 1. Every PreToolUse guard is registered with `"onFailure": "block"`.
 2. `guard-paths` and `guard-security` run their work in a child under
    `/usr/bin/timeout -s KILL 9`. Any child status other than 0 or 2 refuses, and
-   so does a missing `/usr/bin/timeout` (ADR 0001).
+   so does a missing `/usr/bin/timeout` (ADR 0001). The guard then kills the child's process group itself:
+   GNU `timeout` does, but uutils `timeout` 0.10.0 (Ubuntu 26.04) leaves the
+   grandchildren, which held the hook's output open for as long as they ran.
 3. `guard-paths` splits the fields with `mapfile`, joins command lines with
    `split | join`, and judges each distinct word of a command once.
 

@@ -40,8 +40,16 @@ if [[ "${1:-}" != --bounded ]]; then
     echo "guard-security: /usr/bin/timeout is not available, so the check cannot be bounded. Blocking (fail closed)." >&2
     exit 2
   fi
-  /usr/bin/timeout -s KILL 9 /bin/bash "${BASH_SOURCE[0]}" --bounded
+  # `set -m` gives the child its own process group, killed here afterwards:
+  # not every `timeout` kills the grandchildren (uutils does not), and one left
+  # running holds this hook's output open past the deadline. `<&0` keeps the
+  # payload on the child's stdin.
+  set -m
+  /usr/bin/timeout -s KILL 9 /bin/bash "${BASH_SOURCE[0]}" --bounded <&0 &
+  gs_dl_pid=$!
+  wait "$gs_dl_pid" 2>/dev/null
   gs_dl_rc=$?
+  kill -KILL -- "-$gs_dl_pid" 2>/dev/null
   (( gs_dl_rc == 0 || gs_dl_rc == 2 )) && exit "$gs_dl_rc"
   echo "BLOCKED by guard-security: the check did not finish (status $gs_dl_rc). This is not a judgement about the call; make it smaller or simpler." >&2
   exit 2
