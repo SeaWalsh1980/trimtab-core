@@ -4035,6 +4035,48 @@ fails=$((fails + $?))
 [[ -x "$REPO/hooks/bash-writes.sh" ]]
 pm_report $? state "the registered detector ships executable"
 
+echo "== guards answer before the hook timeout (ADR 0110) =="
+# A hook cut off at its 10 s timeout does not block unless registered to, so
+# each guard must give its verdict first. Inputs are synthetic.
+dl_case() { # dl_case <guard> <expected-exit> <under-seconds> <label> <hooks dir> <payload file>
+  local start=$SECONDS rc=0
+  HOME="$GUARD_HOME" bash "$5/$1" < "$6" >/dev/null 2>&1 || rc=$?
+  if [[ $rc -eq $2 && $((SECONDS - start)) -lt $3 ]]; then
+    echo "PASS  $1 exit=$rc  $4"
+  else
+    echo "FAIL  $1 exit=$rc (want $2, under $3 s; took $((SECONDS - start)) s)  $4"
+    fails=$((fails + 1))
+  fi
+}
+DL="$CPTMP/deadline"
+mkdir -p "$DL/stub"
+dl_payload() { # dl_payload <repeated line> <times> [last line]
+  python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":"cat <<E\n" + (sys.argv[1] + "\n") * int(sys.argv[2]) + "E\n" + sys.argv[3]},"cwd":"/tmp"}))' "$1" "$2" "${3:-}"
+}
+# Under 8 s, short of the 9 s deadline: the guard reached its own verdict.
+dl_payload 'x = {"a.b": 1}' 13000 > "$DL/large.json"
+dl_payload 'x = {"a.b": 1}' 13000 'cat .env' > "$DL/large-env.json"
+dl_case guard-paths.sh 0 8 'a large command is judged in time' "$HOOKS" "$DL/large.json"
+dl_case guard-paths.sh 2 8 'a protected read ending a large command is refused' "$HOOKS" "$DL/large-env.json"
+# A dependency that never returns stands in for any slow check.
+printf '#!/bin/sh\nexec sleep 30\n' > "$DL/stub/jq"
+chmod +x "$DL/stub/jq"
+DL_HOOKS=$(path_hooks "$HOOKS" "$DL/stub:/usr/bin:/bin")
+dl_payload 'true' 1 > "$DL/small.json"
+dl_case guard-paths.sh 2 10 'a check that does not finish is refused' "$DL_HOOKS" "$DL/small.json"
+dl_case guard-security.sh 2 10 'a check that does not finish is refused' "$DL_HOOKS" "$DL/small.json"
+
+python3 - "$REPO/settings.base.json" <<'PY'
+import json, re, sys
+hooks = [h for g in json.load(open(sys.argv[1]))["hooks"]["PreToolUse"] for h in g["hooks"]
+         if re.search(r"/guard-[a-z]+\.sh", h["command"]) and h["command"].startswith('"')]
+bad = [h["command"] for h in hooks if h.get("onFailure") != "block"]
+ok = bool(hooks) and not bad
+print("%s  %-14s %s" % ("PASS" if ok else "FAIL", "registration", "every PreToolUse guard blocks when it fails or times out"))
+sys.exit(0 if ok else 1)
+PY
+fails=$((fails + $?))
+
 echo "== guard-paths registration (settings.base.json) =="
 # The guard enforces on every tool but Read, but only on the tools its matcher
 # sends it. NotebookEdit was missing from the matcher, so no path check ever
