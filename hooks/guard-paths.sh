@@ -8,7 +8,8 @@
 # What it refuses (ADR 0097):
 #   - every tool, Bash included: the secret and credential-store deny lists
 #     (deny_dirs, deny_names, the desktop app's directory, a Grep rooted
-#     above a store);
+#     above a store). Bash is not refused `.env`, `.env.*` or a bare `.key`
+#     (ADR 0111);
 #   - the Edit-family tools: a write to the live control plane;
 #   - every session: the writes that switch the guards off for later
 #     sessions, which the OS lock (scripts/opt/lock.sh) does not cover: the
@@ -850,6 +851,21 @@ allow_names=(
   '*_sample.*' '*-sample.*' '*_example.*' '*-example.*'
 )
 
+# Names the Bash scan does not refuse, though the file tools do (ADR 0111):
+# env files, and a file named exactly `.key`, which in a command is nearly
+# always a jq filter or prose. Compared with the pattern in deny_names, not
+# the path, so `.env.pem` still meets `*.pem`. gp_bash is set only around that
+# scan.
+gp_bash=0
+bash_allows() {   # $1 = a deny_names pattern, $2 = the basename it matched
+  (( gp_bash )) || return 1
+  case "$1" in
+    '.env'|'.env.*') return 0 ;;
+    '*.key')         [[ "${2,,}" == .key ]] ;;
+    *)               return 1 ;;
+  esac
+}
+
 check_path() {
   local p="$1" why="$2" d n a
   [[ -z "$p" ]] && return 0
@@ -867,7 +883,7 @@ check_path() {
   desktop_dir_refused "$p" && deny "$why (the desktop app's directory)" "$p"
   shopt -s nocasematch
   for n in "${deny_names[@]}"; do
-    if [[ "$base" == $n ]]; then shopt -u nocasematch; deny "$why (protected filename)" "$p"; fi
+    if [[ "$base" == $n ]] && ! bash_allows "$n" "$base"; then shopt -u nocasematch; deny "$why (protected filename)" "$p"; fi
   done
   shopt -u nocasematch
   return 0
@@ -1690,6 +1706,7 @@ if [[ -n "$cmd" ]]; then
   gp_scan "$gp_seen"
 
   declare -A gp_judged=()
+  gp_bash=1
   # shellcheck disable=SC2086
   for tok in $gp_seen; do
     tok="${tok%[,;\"\')]}"

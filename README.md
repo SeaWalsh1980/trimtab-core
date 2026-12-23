@@ -148,8 +148,10 @@ Linux is the only tested platform. Known gaps, not yet handled:
 No hook scans what a session writes for secret-shaped content. guard-secrets
 did, and was dropped (docs/adr/0095-drop-guard-secrets.md): the machines hold
 no keys to leak, and GitGuardian scans every PR commit on the server.
-guard-paths still refuses reads and writes of credential files (`.env`, key
-files, `secrets/`).
+guard-paths still refuses reads and writes of credential files (key files,
+`secrets/`, and `.env` through the file tools). **Bash commands can read and
+write `.env` files**
+(docs/adr/0111-bash-is-not-refused-env-files.md).
 
 The instance's private pattern file (`guards.secrets_patterns` in
 `instance.json`, written to `TRIMTAB_SECRET_PATTERNS` by bootstrap, one

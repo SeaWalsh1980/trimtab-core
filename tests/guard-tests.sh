@@ -404,30 +404,52 @@ t guard-paths.sh 0 "read prod.yml (narrowed)"    "$(j Read '{"file_path":"/p/dep
 t guard-paths.sh 0 "read .npmrc (narrowed)"      "$(j Read '{"file_path":"/p/.npmrc"}')"
 t guard-paths.sh 0 "read fixture credentials_sample (allow *.sample? no: json)" "$(j Read '{"file_path":"/p/tests/fixtures/credentials_sample.json"}')"
 t guard-paths.sh 0 "read normal source"          "$(j Read '{"file_path":"/p/app/main.py"}')"
-t guard-paths.sh 2 "bash cat dotenv in chain"    "$(j Bash '{"command":"cat /x/.env && ls"}')"
-t guard-paths.sh 2 "bash cat dotenv on line 2 of multiline" "$(j Bash '{"command":"echo hi\ncat /x/.env"}')"
+t guard-paths.sh 0 "bash cat dotenv in chain"    "$(j Bash '{"command":"cat /x/.env && ls"}')"
+t guard-paths.sh 0 "bash cat dotenv on line 2 of multiline" "$(j Bash '{"command":"echo hi\ncat /x/.env"}')"
 t guard-paths.sh 0 "bash env-names bare"         "$(j Bash '{"command":"/home/x/.claude/bin/env-names.sh /app/.env"}')"
 t guard-paths.sh 0 "bash env-names bare w/ compare" "$(j Bash '{"command":"env-names.sh /app/.env --compare /app/.env.example"}')"
 t guard-paths.sh 2 "bash env-names chained"      "$(j Bash '{"command":"env-names.sh /app/.env && cat /app/.env"}')"
 t guard-paths.sh 2 "bash env-names substitution" "$(j Bash '{"command":"echo $(env-names.sh /app/.env)"}')"
 t guard-paths.sh 0 "git add of the inspector itself (mention, no invoke)" "$(j Bash '{"command":"git add bin/env-names.sh"}')"
-t guard-paths.sh 2 "mention w/ protected path still blocked" "$(j Bash '{"command":"cp env-names.sh /app/.env"}')"
+t guard-paths.sh 2 "mention w/ protected path still blocked" "$(j Bash '{"command":"cp env-names.sh /app/server.pem"}')"
 # The exemption is for one shape only (ADR 0108): a single line, a literal
 # inspector path as the first word, and env files as the arguments. Anything
 # else is scanned like any command. Each block case below read a file before.
-t guard-paths.sh 2 "env-names then a second line"   "$(j Bash '{"command":"env-names.sh /app/.env\ncat /app/.env"}')"
-t guard-paths.sh 2 "env-names then a CR"            "$(j Bash '{"command":"env-names.sh /app/.env\rcat /app/.env"}')"
-t guard-paths.sh 2 "a line before env-names"        "$(j Bash '{"command":"env-names.sh\ncat /app/.env"}')"
-t guard-paths.sh 2 "env-names with a trailing newline" "$(j Bash '{"command":"env-names.sh /app/.env\n"}')"
-t guard-paths.sh 2 "assignment posing as env-names" "$(j Bash '{"command":"X=/env-names.sh cat /app/.env"}')"
-t guard-paths.sh 2 "tabs posing as env-names"       "$(j Bash '{"command":"cat\t/app/.env\t/x/env-names.sh"}')"
-t guard-paths.sh 2 "IFS posing as env-names"        "$(j Bash '{"command":"cat${IFS}/x/env-names.sh /app/.env"}')"
+t guard-paths.sh 2 "env-names then a second line"   "$(j Bash '{"command":"env-names.sh /app/.env\ncat /app/server.pem"}')"
+t guard-paths.sh 2 "env-names then a CR"            "$(j Bash '{"command":"env-names.sh /app/.env\rcat /app/server.pem"}')"
+t guard-paths.sh 2 "a line before env-names"        "$(j Bash '{"command":"env-names.sh\ncat /app/server.pem"}')"
+t guard-paths.sh 0 "env-names with a trailing newline" "$(j Bash '{"command":"env-names.sh /app/.env\n"}')"
+t guard-paths.sh 2 "assignment posing as env-names" "$(j Bash '{"command":"X=/env-names.sh cat /app/server.pem"}')"
+t guard-paths.sh 2 "tabs posing as env-names"       "$(j Bash '{"command":"cat\t/app/server.pem\t/x/env-names.sh"}')"
+t guard-paths.sh 2 "IFS posing as env-names"        "$(j Bash '{"command":"cat${IFS}/x/env-names.sh /app/server.pem"}')"
 t guard-paths.sh 2 "env-names on a private key"     "$(j Bash '{"command":"env-names.sh /home/x/.ssh/id_rsa"}')"
 t guard-paths.sh 0 "env-names on an env file in a store (names only)" "$(j Bash '{"command":"env-names.sh /home/x/.ssh/x.env"}')"
 t guard-paths.sh 2 "env-names compare w/ a key"     "$(j Bash '{"command":"env-names.sh /app/.env --compare /app/server.pem"}')"
 t guard-paths.sh 0 "env-names via ~, quoted target" "$(j Bash '{"command":"~/.claude/bin/env-names.sh \"/app/prod.env\""}')"
 t guard-paths.sh 0 "env-names via \$HOME"           "$(j Bash '{"command":"$HOME/.claude/bin/env-names.sh /app/.env.local --compare /app/env.template"}')"
 t guard-paths.sh 0 "multi-line mention, no protected path" "$(j Bash '{"command":"git commit -m \"env-names.sh\n\nbody\""}')"
+
+# Bash is not refused env files or a bare `.key` (ADR 0111). Everything else on
+# the lists stays refused in Bash, and the file tools still refuse all of them.
+t guard-paths.sh 0 "bash .env: cat"                 "$(j Bash '{"command":"cat /app/.env"}')"
+t guard-paths.sh 0 "bash .env: cat .env.production" "$(j Bash '{"command":"cat /app/.env.production"}')"
+t guard-paths.sh 0 "bash .env: commit message"      "$(j Bash '{"command":"git commit -m '\''ignore .env'\''"}')"
+t guard-paths.sh 0 "bash .env: grep pattern"        "$(j Bash '{"command":"grep -rE '\''foo|.env'\'' src"}')"
+t guard-paths.sh 0 "bash .key: jq filter"           "$(j Bash '{"command":"jq '\''.key'\'' f.json"}')"
+t guard-paths.sh 2 "bash .key: server.key"          "$(j Bash '{"command":"cat server.key"}')"
+t guard-paths.sh 2 "bash .key: glob"                "$(j Bash '{"command":"cat *.key"}')"
+t guard-paths.sh 2 "bash .env: .env.pem is a key"   "$(j Bash '{"command":"cat /app/.env.pem"}')"
+t guard-paths.sh 2 "bash .env: .env.key is a key"   "$(j Bash '{"command":"cat /app/.env.key"}')"
+t guard-paths.sh 2 "bash .env: inside secrets/"     "$(j Bash '{"command":"cat /app/secrets/.env"}')"
+for ba_f in /h/.ssh/id_ed25519 /h/id_rsa /p/server.pem /p/x.p12 /p/service-account-x.json /p/my-credentials.json \
+            /h/.netrc /h/.pgpass /h/.git-credentials /h/.claude.json /h/.aws/config; do
+  t guard-paths.sh 2 "bash still refused: $ba_f"    "$(j Bash "{\"command\":\"cat /app/.env $ba_f\"}")"
+done
+for ba_t in Read Edit Write; do
+  t guard-paths.sh 2 "$ba_t still refuses .env"     "$(j "$ba_t" '{"file_path":"/app/.env"}')"
+  t guard-paths.sh 2 "$ba_t still refuses .key"     "$(j "$ba_t" '{"file_path":"/app/.key"}')"
+done
+t guard-paths.sh 2 "Grep still refuses .env"        "$(j Grep '{"pattern":"x","path":"/app/.env"}')"
 
 # The inspector prints names, so a line of a multi-line value must never be
 # read as one. Synthetic values; the PEM marker is assembled, never literal.
@@ -531,7 +553,7 @@ t guard-paths.sh 2 "empty file_path does not hide path"          "$(j Write '{"f
 # lines, which pushed the real command off the line the split reads.
 t guard-paths.sh 2 "an empty-list file_path does not hide notebook_path" "$(j NotebookEdit '{"file_path":[],"notebook_path":"/home/x/dev/ct/.env","new_source":"x"}')"
 t guard-paths.sh 2 "a zero file_path does not hide notebook_path"       "$(j NotebookEdit '{"file_path":0,"notebook_path":"/home/x/dev/ct/.env","new_source":"x"}')"
-t guard-paths.sh 2 "a list file_path does not hide the command"         "$(j Bash '{"file_path":["x","y"],"command":"cat /x/.env"}')"
+t guard-paths.sh 2 "a list file_path does not hide the command"         "$(j Bash '{"file_path":["x","y"],"command":"cat /x/server.pem"}')"
 # A payload that names more than one of file_path, notebook_path and path is
 # ambiguous: the guard can check one, and the tool may write the other. It
 # fails closed. A decoy file_path beside a protected notebook_path or path
@@ -1712,7 +1734,7 @@ t guard-security.sh 2 "t5: guard-security refuses a repo's settings.local.json" 
 t guard-security.sh 2 "t5: guard-security refuses a nested .claude/settings.json" "$(j Write "{\"file_path\":\"$T5_R/sub/.claude/settings.json\",\"content\":\"{}\"}")"
 t guard-security.sh 2 "t5: guard-security refuses a repo's .claude/hooks/" "$(j Write "{\"file_path\":\"$T5_R/.claude/hooks/x.sh\",\"content\":\"x\"}")"
 # Still refused in every session.
-t guard-paths.sh 2 "t5 refused: cat .env"                        "$(j Bash '{"command":"cat .env"}')" "$T5_R"
+t guard-paths.sh 0 "t5 pass: cat .env (ADR 0111)"                           "$(j Bash '{"command":"cat .env"}')"
 t guard-paths.sh 2 "t5 refused: cat the Claude login"            "$(j Bash '{"command":"cat ~/.claude/.credentials.json"}')"
 # A glob is judged by what the shell expands it to, against the deny lists only.
 mkdir -p "$T5_H/Documents/a"; : > "$T5_H/.claude/.credentials.json"
@@ -1792,7 +1814,7 @@ trun t guard-paths.sh 0 "t10 run: rules-for naming CLAUDE.md"    "$(j Bash '{"co
 trun t guard-paths.sh 0 "t10 run: python3 -c reading a rule"     "$(j Bash '{"command":"python3 -c \"print(open(\u0027.claude/rules/layering.md\u0027).read())\""}')" "$T5_R"
 trun t guard-paths.sh 2 "t10 run: Edit a project rule"           "$(e Edit "$T5_R/.claude/rules/layering.md")"
 trun t guard-paths.sh 2 "t10 run: Write .claude/trimtab.json"    "$(j Write "{\"file_path\":\"$T5_R/.claude/trimtab.json\",\"content\":\"{}\"}")"
-trun t guard-paths.sh 2 "t10 run: cat .env"                      "$(j Bash '{"command":"cat .env"}')" "$T5_R"
+trun t guard-paths.sh 0 "t10 run: cat .env passes (ADR 0111)"                      "$(j Bash '{"command":"cat .env"}')"
 trun t guard-paths.sh 2 "t10 run: sed -i a live hook"            "$(j Bash '{"command":"sed -i s/a/b/ ~/.claude/hooks/guard-paths.sh"}')"
 # The write refusal tells the agent reading is open, so it reads instead of
 # stopping (the planner stalled on the old text).
@@ -4057,7 +4079,7 @@ dl_payload() { # dl_payload <repeated line> <times> [last line]
 }
 # Under 8 s, short of the 9 s deadline: the guard reached its own verdict.
 dl_payload 'x = {"a.b": 1}' 13000 > "$DL/large.json"
-dl_payload 'x = {"a.b": 1}' 13000 'cat .env' > "$DL/large-env.json"
+dl_payload 'x = {"a.b": 1}' 13000 'cat server.pem' > "$DL/large-env.json"
 dl_case guard-paths.sh 0 8 'a large command is judged in time' "$HOOKS" "$DL/large.json"
 dl_case guard-paths.sh 2 8 'a protected read ending a large command is refused' "$HOOKS" "$DL/large-env.json"
 # A dependency that never returns stands in for any slow check.
