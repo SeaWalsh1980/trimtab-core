@@ -41,13 +41,13 @@ from trimtab.review_triage_config import TriageConfig, TriageConfigError
 
 FAIL_CLOSED_ROWS = ("1a", "2", "3", "6")
 
-# AGW-2 still REQUIRES /code-review (1a), /trimtab-review (rows 2, 3, 4) and
-# /security-review (6) on every review. Triage only adds to that floor until
-# AGW-2 delegates the choice (ADR 0085).
+# AGW-2 delegates the choice to triage (the instance's ADR 0054), so the floor
+# is off: diff signals and harness items choose (ADR 0109). The floor rows still
+# run where triage cannot choose: a failed run, or an instance with no config.
 AGW2_FLOOR_ROWS = triage_config.FLOOR_ROWS
 # A constant, on purpose: a setting the agent could reach (a flag, the
 # environment, a policy file) would let it loosen a REQUIRE (ADR 0085).
-AGW2_FLOOR = True
+AGW2_FLOOR = False
 
 COMMENT_MARKER = "<!-- review-triage-log -->"
 
@@ -766,7 +766,9 @@ def select(
         why = (
             "unmapped: " + ", ".join(sel.unmapped) if sel.unmapped else "empty diff"
         )
-        for row in FAIL_CLOSED_ROWS:
+        # The floor rows too, though the floor is off: a run that could not judge
+        # the change never asks for less than it did with the floor on.
+        for row in FAIL_CLOSED_ROWS + AGW2_FLOOR_ROWS:
             sel.add(row, f"fail closed ({why})")
     return sel
 
@@ -1287,8 +1289,8 @@ def _render(report: dict, json_mode: str) -> str:
         + (" (floor only: no other review type or signal was considered, --spec was "
            "ignored, and /code-review effort comes from the line count only)"
            if report.get("config") == "absent" else ""),
-        *(["- config read from the checkout under review: a change to it shapes the optional "
-           "rows of this review (the floor is unaffected)"]
+        *(["- config read from the checkout under review: a change to it shapes which rows "
+           "this review selects (diff signals are unaffected)"]
           if report.get("config_in_reviewed_tree") else []),
         *([f"- items: {int(report['items_not_mapped'])} given, none mapped to a row (no config)"]
           if report.get("items_not_mapped") else []),

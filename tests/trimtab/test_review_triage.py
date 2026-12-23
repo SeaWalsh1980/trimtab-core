@@ -791,7 +791,7 @@ def test_project_prefix_comes_from_the_base_revisions_lock_file(capsys):
 def test_available_file_marks_skills_verified_and_names_missing_ones(capsys):
     world = World(files={"skills.txt": "\ncode-review\n\ntrimtab-test-analyzer\n"})
 
-    _rc, report, _err = run_main(["--available", "skills.txt"], world, capsys)
+    _rc, report, _err = run_main(["--available", "skills.txt", "--add", "3,4,6"], world, capsys)
 
     assert report["skills_verified"] is True
     assert {u["row"] for u in report["unresolved_skills"]} >= {"3", "4", "6"}
@@ -818,19 +818,19 @@ def test_all_flag_selects_every_review_type(capsys):
     assert chosen(report) == set(triage.REVIEW_TYPES)
 
 
-def test_floor_is_on_by_default(capsys):
+def test_floor_is_off_so_only_the_diff_and_items_choose(capsys):
     _rc, report, _e = run_main([], World(d=diff("docs/guide.md")), capsys)
 
-    assert report["floor"] is True
-    assert FLOOR <= chosen(report)
+    assert report["floor"] is False
+    assert chosen(report) == {"14"}
 
 
-def test_the_floor_cannot_be_dropped_through_the_process_environment(capsys, monkeypatch):
-    monkeypatch.setenv("TRIMTAB_TRIAGE_NO_FLOOR", "1")
+def test_the_process_environment_does_not_change_the_floor(capsys, monkeypatch):
+    monkeypatch.setenv("TRIMTAB_TRIAGE_FLOOR", "1")
 
     _rc, report, _e = run_main([], World(d=diff("docs/guide.md")), capsys)
 
-    assert report["floor"] is True and FLOOR <= chosen(report)
+    assert report["floor"] is False and chosen(report) == {"14"}
 
 
 @parametrize("planted", [
@@ -847,7 +847,7 @@ def test_a_policy_file_beside_the_script_or_in_the_checkout_is_never_read(plante
 
     _rc, report, _e = run_main([], world, capsys)
 
-    assert report["fail_closed"] is False and FLOOR <= chosen(report)
+    assert report["fail_closed"] is False and chosen(report) == {"14"}
     assert not any(path.endswith("policy.json") for path in reads)
 
 
@@ -1429,8 +1429,8 @@ def test_comment_format_embeds_the_full_report_as_json_that_parses_back(capsys):
     start = out.index("```json\n") + len("```json\n")
     embedded = json.loads(out[start:out.index("\n```", start)])
 
-    assert embedded["floor"] is True and embedded["fail_closed"] is False
-    assert {e["row"] for e in embedded["selected"]} >= FLOOR
+    assert embedded["floor"] is False and embedded["fail_closed"] is False
+    assert {e["row"] for e in embedded["selected"]} >= {"1a", "2"}
 
 
 def test_comment_format_works_for_a_failed_run_and_says_why(capsys):
@@ -1449,7 +1449,7 @@ def test_comment_format_lists_unmapped_inputs(capsys):
 
 def test_the_default_format_is_still_json(capsys):
     rc, report, _e = run_main([], World(), capsys)
-    assert rc == 0 and report["floor"] is True
+    assert rc == 0 and report["floor"] is False
 
 
 def test_an_unknown_format_fails_closed_as_bad_arguments(capsys):

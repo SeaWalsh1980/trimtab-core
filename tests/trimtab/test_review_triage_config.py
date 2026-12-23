@@ -156,12 +156,12 @@ def test_an_item_no_key_covers_is_reported_by_name():
 # --- a run with the file ---------------------------------------------------------------------------------
 
 
-def test_a_floor_row_is_selected_whatever_the_file_maps(capsys):
+def test_a_file_that_maps_nothing_leaves_the_diff_signals(capsys):
     empty = parses(doc(rows={}, items={k: [] for k in DOCUMENT["items"]}))
 
     _rc, report, _e = run_main([], World(d=diff("docs/guide.md"), config=empty), capsys)
 
-    assert report["fail_closed"] is False and FLOOR <= chosen(report)
+    assert report["fail_closed"] is False and chosen(report) == {"14"}
 
 
 def test_the_file_decides_which_row_an_item_selects_and_the_skill_answering_it(capsys):
@@ -343,7 +343,7 @@ def test_a_config_read_from_the_checkout_under_review_is_said_so_in_the_report(c
     _rc, report, _e = run_main([], world, capsys)
 
     assert report["config_in_reviewed_tree"] is True and report["fail_closed"] is False
-    assert chosen(report) >= FLOOR
+    assert chosen(report) >= {"1a", "2"}
     assert "config read from the checkout under review" in triage.render_comment(report)
 
 

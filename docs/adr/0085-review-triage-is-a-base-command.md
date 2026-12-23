@@ -145,3 +145,7 @@ are carried here as constants. Changes no SEC-7 control.
 The ported suite runs in about one second on the author's machine (938 cases,
 `python3 -m unittest discover -s tests/trimtab -p test_review_triage.py`), so it
 adds one fast module to the four-way parallel run. No trial was reverted.
+
+## Amendment
+
+`docs/adr/0109-review-triage-floor-is-off.md` turns the floor off (decision 2).
