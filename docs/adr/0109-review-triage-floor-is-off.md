@@ -26,7 +26,8 @@ carries it merges. It supersedes ADR 0085 decision 2's always-on floor. It rewri
 - A clean review runs only what something selected. A change with no code, config or security signal gets no
   `/security-review` and no `/code-review` unless an item maps to it.
 - The instance's `review-triage.json` now decides which rows items add, with no floor behind it. When it is read
-  from the checkout under review, a PR can narrow its own review through it; the report says so. CODEOWNERS
-  review of that file is the check.
+  from the checkout under review, a PR can narrow its own review through it; the report says so. An
+  instance's CODEOWNERS may not cover that file (Trimtab's does not), so the check is whoever approves the
+  merge, until the instance adds it.
 - `trimtab review-round` recomputes the same selection, so the loop requires the same, smaller set.
 - What a missed classification costs is now a skipped pass. Unmapped paths and items still fail closed.

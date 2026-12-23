@@ -212,7 +212,7 @@ def test_an_instance_with_no_file_runs_the_floor_only_and_that_is_no_error(capsy
 
     assert rc == 0 and err == ""
     assert report["config"] == "absent" and report["fail_closed"] is False and "error" not in report
-    assert chosen(report) == FLOOR
+    assert chosen(report) == FLOOR and report["floor"] is True
 
 
 def test_an_instance_with_no_file_shows_the_items_it_was_given_and_says_none_were_mapped(capsys):
