@@ -54,6 +54,8 @@ Trimtab is split in two, and this repository is only one half.
   the `session-command` skill (any session: it writes the command an operator
   runs to start or resume a session with the hook overrides the work needs,
   and never runs it or sets an override itself),
+  the `arch-decision` skill (any session: it puts a doubtful architecture
+  choice to the user and records the answer),
   `bootstrap.sh`, the routine templates and the tests.
   It holds no rules and no deployment values: no repository names, no
   paths, no identities. A skill may carry the procedure an instance's rule

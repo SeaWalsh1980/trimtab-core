@@ -927,7 +927,7 @@ check_instance_without_claude_md_drops_a_dangling_link() {
 
 # Skills (ADR 0050): ~/.claude/skills is a real directory the operator's own
 # skills share, with one link per base skill. The checkout is the base here.
-base_skills=(plan-run plan-item plan-pr)
+base_skills=(plan-run plan-item plan-pr arch-decision)
 skill_linked() { # skill_linked <home>: each base skill is linked from a real skills/ directory
   [[ -d "$1/.claude/skills" && ! -L "$1/.claude/skills" ]] || return 1
   local s
