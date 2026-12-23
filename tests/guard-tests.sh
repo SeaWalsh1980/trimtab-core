@@ -412,6 +412,53 @@ t guard-paths.sh 2 "bash env-names chained"      "$(j Bash '{"command":"env-name
 t guard-paths.sh 2 "bash env-names substitution" "$(j Bash '{"command":"echo $(env-names.sh /app/.env)"}')"
 t guard-paths.sh 0 "git add of the inspector itself (mention, no invoke)" "$(j Bash '{"command":"git add bin/env-names.sh"}')"
 t guard-paths.sh 2 "mention w/ protected path still blocked" "$(j Bash '{"command":"cp env-names.sh /app/.env"}')"
+# The exemption is for one shape only (ADR 0108): a single line, a literal
+# inspector path as the first word, and env files as the arguments. Anything
+# else is scanned like any command. Each block case below read a file before.
+t guard-paths.sh 2 "env-names then a second line"   "$(j Bash '{"command":"env-names.sh /app/.env\ncat /app/.env"}')"
+t guard-paths.sh 2 "env-names then a CR"            "$(j Bash '{"command":"env-names.sh /app/.env\rcat /app/.env"}')"
+t guard-paths.sh 2 "a line before env-names"        "$(j Bash '{"command":"env-names.sh\ncat /app/.env"}')"
+t guard-paths.sh 2 "env-names with a trailing newline" "$(j Bash '{"command":"env-names.sh /app/.env\n"}')"
+t guard-paths.sh 2 "assignment posing as env-names" "$(j Bash '{"command":"X=/env-names.sh cat /app/.env"}')"
+t guard-paths.sh 2 "tabs posing as env-names"       "$(j Bash '{"command":"cat\t/app/.env\t/x/env-names.sh"}')"
+t guard-paths.sh 2 "IFS posing as env-names"        "$(j Bash '{"command":"cat${IFS}/x/env-names.sh /app/.env"}')"
+t guard-paths.sh 2 "env-names on a private key"     "$(j Bash '{"command":"env-names.sh /home/x/.ssh/id_rsa"}')"
+t guard-paths.sh 0 "env-names on an env file in a store (names only)" "$(j Bash '{"command":"env-names.sh /home/x/.ssh/x.env"}')"
+t guard-paths.sh 2 "env-names compare w/ a key"     "$(j Bash '{"command":"env-names.sh /app/.env --compare /app/server.pem"}')"
+t guard-paths.sh 0 "env-names via ~, quoted target" "$(j Bash '{"command":"~/.claude/bin/env-names.sh \"/app/prod.env\""}')"
+t guard-paths.sh 0 "env-names via \$HOME"           "$(j Bash '{"command":"$HOME/.claude/bin/env-names.sh /app/.env.local --compare /app/env.template"}')"
+t guard-paths.sh 0 "multi-line mention, no protected path" "$(j Bash '{"command":"git commit -m \"env-names.sh\n\nbody\""}')"
+
+# The inspector prints names, so a line of a multi-line value must never be
+# read as one. Synthetic values; the PEM marker is assembled, never literal.
+ENVN="$HOOKS/../bin/env-names.sh"
+ENVD=$(mktemp -d -t guard-tests-env.XXXXXX)
+DASH='-----'; PB="${DASH}BEGIN PRIVATE KEY${DASH}"; PE="${DASH}END PRIVATE KEY${DASH}"
+LEAK="U1lOVEhFVElDTEVBSw"
+ev() { # ev <expected-exit> <label> <file content>: the leak marker must not be printed
+  local want="$1" label="$2" out got
+  printf '%s\n' "$3" > "$ENVD/.env"
+  out=$(bash "$ENVN" "$ENVD/.env" 2>&1); got=$?
+  if [[ "$got" == "$want" && "$out" != *"$LEAK"* ]]; then
+    printf 'PASS  %-14s exit=%s  %s\n' env-names "$got" "$label"
+  else
+    printf 'FAIL  %-14s exit=%s (want %s, no leak)  %s\n' env-names "$got" "$want" "$label"
+    fails=$((fails+1))
+  fi
+}
+ev 0 "double-quoted multi-line value"   "K=\"$PB"$'\n'"$LEAK=="$'\n'"$PE\""
+ev 0 "single-quoted multi-line value"   "export K='x"$'\n'"$LEAK="$'\n'"y' # note"
+ev 0 "escaped quote inside the value"   'K="a\"'$'\n'"$LEAK="$'\n'"b\""
+ev 0 "unquoted PEM value"               "K=$PB"$'\n'"$LEAK="$'\n'"$PE"
+ev 0 "backslash continuation"           'K=abc\'$'\n'"$LEAK="
+ev 1 "unterminated quote"               "K=\"abc"$'\n'"$LEAK="
+ev 1 "text after the closing quote"     "K='a'b'"$'\n'"$LEAK="
+ev 1 "a bare PEM file"                  "$PB"$'\n'"$LEAK="$'\n'"$PE"
+ev 1 "unquoted value broken over lines" "K=abc"$'\n'"abc/def+ghi"$'\n'"$LEAK="
+ev 1 "a lone padded line, =="             "K=abc"$'\n'"$LEAK=="
+ev 1 "a lone padded line, ="              "K=abc"$'\n'"${LEAK}9="
+ev 0 "ordinary empty values"              'http_proxy='$'\n''FOO='$'\n''Auth0_ClientId='
+rm -rf "$ENVD"
 t guard-paths.sh 0 "bash git status"             "$(j Bash '{"command":"git status --short"}')"
 t guard-paths.sh 2 "bash touch .git internals"   "$(j Bash '{"command":"cat .git/config"}')"
 t guard-paths.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
@@ -3987,6 +4034,50 @@ PY
 fails=$((fails + $?))
 [[ -x "$REPO/hooks/bash-writes.sh" ]]
 pm_report $? state "the registered detector ships executable"
+
+echo "== guards answer before the hook timeout (ADR 0110) =="
+# A hook cut off at its 10 s timeout does not block unless registered to, so
+# each guard must give its verdict first. Inputs are synthetic.
+dl_case() { # dl_case <guard> <expected-exit> <under-seconds> <label> <hooks dir> <payload file>
+  local start=$SECONDS rc=0
+  # Through a pipe: a leftover child holding it open would delay the answer.
+  HOME="$GUARD_HOME" bash "$5/$1" < "$6" 2>&1 | cat >/dev/null
+  rc=${PIPESTATUS[0]}
+  if [[ $rc -eq $2 && $((SECONDS - start)) -lt $3 ]]; then
+    echo "PASS  $1 exit=$rc  $4"
+  else
+    echo "FAIL  $1 exit=$rc (want $2, under $3 s; took $((SECONDS - start)) s)  $4"
+    fails=$((fails + 1))
+  fi
+}
+DL="$CPTMP/deadline"
+mkdir -p "$DL/stub"
+dl_payload() { # dl_payload <repeated line> <times> [last line]
+  python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":"cat <<E\n" + (sys.argv[1] + "\n") * int(sys.argv[2]) + "E\n" + sys.argv[3]},"cwd":"/tmp"}))' "$1" "$2" "${3:-}"
+}
+# Under 8 s, short of the 9 s deadline: the guard reached its own verdict.
+dl_payload 'x = {"a.b": 1}' 13000 > "$DL/large.json"
+dl_payload 'x = {"a.b": 1}' 13000 'cat .env' > "$DL/large-env.json"
+dl_case guard-paths.sh 0 8 'a large command is judged in time' "$HOOKS" "$DL/large.json"
+dl_case guard-paths.sh 2 8 'a protected read ending a large command is refused' "$HOOKS" "$DL/large-env.json"
+# A dependency that never returns stands in for any slow check.
+printf '#!/bin/sh\nsleep 30 &\nwait\n' > "$DL/stub/jq"
+chmod +x "$DL/stub/jq"
+DL_HOOKS=$(path_hooks "$HOOKS" "$DL/stub:/usr/bin:/bin")
+dl_payload 'true' 1 > "$DL/small.json"
+dl_case guard-paths.sh 2 10 'a check that does not finish is refused' "$DL_HOOKS" "$DL/small.json"
+dl_case guard-security.sh 2 10 'a check that does not finish is refused' "$DL_HOOKS" "$DL/small.json"
+
+python3 - "$REPO/settings.base.json" <<'PY'
+import json, re, sys
+hooks = [h for g in json.load(open(sys.argv[1]))["hooks"]["PreToolUse"] for h in g["hooks"]
+         if re.search(r"/guard-[a-z]+\.sh", h["command"]) and h["command"].startswith('"')]
+bad = [h["command"] for h in hooks if h.get("onFailure") != "block"]
+ok = bool(hooks) and not bad
+print("%s  %-14s %s" % ("PASS" if ok else "FAIL", "registration", "every PreToolUse guard blocks when it fails or times out"))
+sys.exit(0 if ok else 1)
+PY
+fails=$((fails + $?))
 
 echo "== guard-paths registration (settings.base.json) =="
 # The guard enforces on every tool but Read, but only on the tools its matcher
