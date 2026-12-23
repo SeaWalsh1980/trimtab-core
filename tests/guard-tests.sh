@@ -415,6 +415,34 @@ t guard-paths.sh 2 "mention w/ protected path still blocked" "$(j Bash '{"comman
 t guard-paths.sh 0 "bash git status"             "$(j Bash '{"command":"git status --short"}')"
 t guard-paths.sh 2 "bash touch .git internals"   "$(j Bash '{"command":"cat .git/config"}')"
 t guard-paths.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'
+# A path the shell assembles is not in the command text (ADR 0109). Each block
+# case below passed while the plain spelling was refused.
+sw() { # sw <expected-exit> <label> <command>: a Bash call holding it verbatim
+  t guard-paths.sh "$1" "$2" "$(j Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$3")")"
+}
+sw 2 "words: \${IFS} between words"          'cat${IFS}/app/.env${IFS}/dev/null'
+sw 2 "words: \$IFS and an empty parameter"   'cat$IFS$9/app/.env$IFS-'
+sw 2 "words: a brace list as the command"    '{cat,/app/.env,/dev/null}'
+sw 2 "words: a brace list in a path"         'cat /app/{.env,x}'
+sw 2 "words: an empty alternative"           'cat /app/.e{n,}v'
+sw 2 "words: nested braces"                  'cat /app/{x,{y,.env}}'
+sw 2 "words: a brace sequence"               'cat /app/.{e..e}nv'
+sw 2 "words: split quoting"                  'cat /app/.e""nv'
+sw 2 "words: a backslash in a name"          'cat /app/.e\nv'
+sw 2 "words: a \$'...' escape"               "cat \$'/app/\\x2eenv'"
+sw 2 "words: a continued line"               $'cat /app/.e\\\nnv'
+sw 2 "words: a quoted substitution"          'echo "$(cat /app/{.env,x})"'
+sw 2 "words: a -c string"                    "bash -c 'cat /app/{.env,x}'"
+sw 2 "words: an open quote in a comment"     $'# don\'t\ncat /app/{.env,x}'
+sw 2 "words: braces into a credential dir"   'cat /home/x/.s{s,}h/config'
+sw 2 "words: a brace list too broad"         'echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'
+sw 0 "words: jq object with a .key field"    "jq '{id,key:.key}' f.json"
+sw 0 "words: awk fields"                     "awk '{print \$1,\$2}' f"
+sw 0 "words: ordinary brace lists"           'mkdir -p src/{a,b} && ls src/*.{ts,tsx}'
+sw 0 "words: a long numeric sequence"        'for i in {1..100000}; do echo $i; done'
+sw 0 "words: find with {}"                   'find . -name "*.py" -exec grep x {} \;'
+sw 0 "words: an escaped dot in a pattern"    'grep -rn "\.env" src'
+
 # Credential and token stores in the home directory (ADR 0094): refused for
 # every tool, and the bare directory too, so a recursive reader given it is
 # refused as well as a file inside it.
@@ -583,6 +611,7 @@ trun t guard-paths.sh 2 "run: flag=value hiding a relative live hook"   "$(j Bas
 t guard-paths.sh 0 "inspector exemption, RELATIVE control-plane arg" "$(j Bash '{"command":"bin/env-names.sh hooks/guard-paths.sh"}')"
 trun t guard-paths.sh 2 "run: inspector exemption, RELATIVE control-plane arg" "$(j Bash '{"command":"bin/env-names.sh hooks/guard-paths.sh"}')"
 # ...but it must still do its actual job on an ordinary target.
+trun t guard-paths.sh 2 "run: words: braces naming a live hook"           "$(j Bash '{"command":"cat hooks/{guard-paths.sh,x}"}')"
 t guard-paths.sh 0 "inspector still runs bare on a normal target" "$(j Bash '{"command":"bin/env-names.sh /app/.env"}')"
 popd >/dev/null
 

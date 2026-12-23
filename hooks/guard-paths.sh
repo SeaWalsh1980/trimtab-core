@@ -752,6 +752,229 @@ cp_scan_cmd() {
   return 0
 }
 
+# ---- the words the shell would build (ADR 0109) --------------------------
+# The command scan splits the text at blanks, so a path the shell assembles
+# (${IFS}, a brace list, split quoting, a $'...' escape) is not in it. This
+# prints those words, one per line, as `g <word>` when the word holds an
+# unquoted glob and `w <word>` otherwise. It over-approximates rather than
+# runs a shell: it reads the whole command and then each line by itself, so a
+# quote left open in a comment or heredoc cannot hide the lines after it.
+# Variables, command output and anything else known only at run time are not
+# resolved. Embedded, not a file beside this one, so a copy of the guard is
+# whole. Reads the payload on stdin; a non-zero return means refuse.
+gp_shell_words() {
+  local src=""
+  IFS= read -r -d '' src <<'PY'
+import json
+import re
+import signal
+import sys
+
+MAX_ALTERNATIVES = 512  # words one brace word may become
+MAX_WORDS = 2000  # words printed
+MAX_SEQUENCE = 64  # a longer {a..b} is judged by its two ends
+MAX_DEPTH = 4  # nested substitutions and `-c` strings
+MAX_BRACES = 32  # unquoted `{` in one word: matching them is quadratic
+DEADLINE = 5  # seconds; inside the hook's own limit, since a hook killed there does not block
+
+IFS = re.compile(r"\$\{IFS[^}]*\}|\$IFS(?![A-Za-z0-9_])")
+EMPTY_PARAMETER = re.compile(r"\$(?:[0-9@*]|\{[0-9@*]\})")  # empty in a shell with no arguments
+SEPARATORS = " \t\r\n;&|()<>`"
+SEQUENCE = re.compile(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?")
+ANSI = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|(.))", re.S)
+ANSI_NAMES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+class TooBroad(Exception):
+    pass
+
+
+def ansi(body: str) -> str:
+    def one(m: re.Match) -> str:
+        hexa = m[1] or m[2] or m[3]
+        if hexa:
+            return chr(min(int(hexa, 16), 0x10FFFF))
+        if m[4]:
+            return chr(int(m[4], 8))
+        return ANSI_NAMES.get(m[5], m[5])
+
+    return ANSI.sub(one, body)
+
+
+def closing(text: str, i: int, quote: str) -> int:
+    """The index of the next unescaped `quote` at or after i, or the end."""
+    while i < len(text) and text[i] != quote:
+        i += 2 if text[i] == "\\" else 1
+    return min(i, len(text))
+
+
+def split(text: str, depth: int, inner: list):
+    """Words as lists of (character, quoted). Command substitutions inside quotes go to `inner`."""
+    word: list = []
+    started = False
+    i, n = 0, len(text)
+
+    def literal(s: str):
+        word.extend((c, True) for c in s)
+
+    while i < n:
+        c = text[i]
+        if c in SEPARATORS:
+            if started:
+                yield word
+            word, started = [], False
+            i += 1
+            continue
+        if c == "#" and not started:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        started = True
+        if c == "'":
+            end = text.find("'", i + 1)
+            end = n if end < 0 else end
+            literal(text[i + 1:end])
+            i = end + 1
+        elif c == "$" and text[i + 1:i + 2] == "'":
+            end = closing(text, i + 2, "'")
+            literal(ansi(text[i + 2:end]))
+            i = end + 1
+        elif c == '"' or (c == "$" and text[i + 1:i + 2] == '"'):
+            start = i + (1 if c == '"' else 2)
+            end = closing(text, start, '"')
+            body = text[start:end]
+            if depth < MAX_DEPTH:
+                at = min((p for p in (body.find("$("), body.find("`")) if p >= 0), default=-1)
+                if at >= 0:
+                    inner.append(body[at + 1:])
+            literal(re.sub(r'\\([$`"\\])', r"\1", body))
+            i = end + 1
+        elif c == "\\":
+            literal(text[i + 1:i + 2])
+            i += 2
+        elif c == "$" and (m := EMPTY_PARAMETER.match(text, i)):
+            i = m.end()
+        elif text.startswith("${", i):
+            end = text.find("}", i)
+            end = n - 1 if end < 0 else end
+            literal(text[i:end + 1])  # a parameter, never a brace list
+            i = end + 1
+        else:
+            word.append((c, False))
+            i += 1
+    if started:
+        yield word
+
+
+def expand(word: list) -> list:
+    """Brace expansion of the unquoted braces, as bash orders it: every alternative, nested ones included."""
+    if sum(c == "{" and not q for c, q in word) > MAX_BRACES:
+        raise TooBroad
+    for start, (c, quoted) in enumerate(word):
+        if c != "{" or quoted:
+            continue
+        level, commas, end = 0, [], None
+        for j in range(start, len(word)):
+            d, q = word[j]
+            if q:
+                continue
+            if d == "{":
+                level += 1
+            elif d == "}":
+                level -= 1
+                if level == 0:
+                    end = j
+                    break
+            elif d == "," and level == 1:
+                commas.append(j)
+        if end is None:
+            continue
+        if commas:
+            cuts = [start, *commas, end]
+            alternatives = [word[a + 1:b] for a, b in zip(cuts, cuts[1:])]
+        else:
+            alternatives = sequence(word[start + 1:end])
+            if alternatives is None:
+                continue
+        out: list = []
+        for alternative in alternatives:
+            out.extend(expand(word[:start] + alternative + word[end + 1:]))
+            if len(out) > MAX_ALTERNATIVES:
+                raise TooBroad
+        return out
+    return [word]
+
+
+def sequence(body: list):
+    if any(q for _, q in body):
+        return None
+    m = SEQUENCE.fullmatch("".join(c for c, _ in body))
+    if not m:
+        return None
+    a, b = m[1], m[2]
+    letters = a.isalpha() and b.isalpha()
+    if not letters and (a.isalpha() or b.isalpha()):
+        return None
+    low, high = sorted((ord(a), ord(b)) if letters else (int(a), int(b)))
+    values = range(low, high + 1) if high - low < MAX_SEQUENCE else (low, high)
+    return [[(c, False) for c in (chr(v) if letters else str(v))] for v in values]
+
+
+def words(text: str, depth: int = 0):
+    """(word, has an unquoted glob) for every word of `text`, substitutions and `-c` strings included."""
+    inner: list = []
+    previous = ""
+    for word in split(text, depth, inner):
+        for one in expand(word):
+            value = "".join(c for c, _ in one)
+            yield value, any(c in "*?[" and not q for c, q in one)
+            if depth < MAX_DEPTH and (previous == "eval" or re.fullmatch(r"-[A-Za-z]*c", previous)):
+                inner.append(value)
+            previous = value
+    for substitution in inner:
+        yield from words(substitution, depth + 1)
+
+
+def found(command: str) -> list:
+    """The lines to print: path-shaped words the guard's own split of `command` does not already hold."""
+    text = IFS.sub(" ", command.replace("\\\n", ""))
+    # The guard's loop takes one punctuation mark off each end of a word, so it has judged those too.
+    seen = {s for raw in command.split() for s in (raw, re.sub(r"""^["'(]|[,;"')]$""", "", raw))}
+    out: dict = {}
+    lines = text.split("\n")
+    for part in [text, *lines] if len(lines) > 1 else lines:
+        for value, glob in words(part):
+            value = value.replace("\n", " ").replace("\r", " ").replace("\0", "")
+            if value in seen or value.startswith("-") or not (glob or "/" in value or "." in value):
+                continue
+            # Quoted prose is not a path; a word with blanks counts only where it starts like one.
+            if " " in value and not value.startswith(("/", "~", ".", "$")):
+                continue
+            out[f"{'g' if glob else 'w'} {value}"] = None
+            if len(out) > MAX_WORDS:
+                raise TooBroad
+    return list(out)
+
+
+def main() -> int:
+    signal.alarm(DEADLINE)  # the default action kills the process: a non-zero exit, so the guard blocks
+    command = (json.load(sys.stdin).get("tool_input") or {}).get("command") or ""
+    try:
+        lines = found(command)
+    except TooBroad:
+        return 3
+    sys.stdout.buffer.write("".join(line + "\n" for line in lines).encode("utf-8", "replace"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY
+  # A heredoc that could not be read would run nothing and print no words.
+  [[ "$src" == *"sys.exit(main())"* ]] || return 1
+  python3 -I -c "$src" 2>/dev/null
+}
+
 # ---- policy ------------------------------------------------------------
 # Directory patterns. Anchored with */ so they match at any depth in an
 # absolute path, and bare so they also match a repo-relative path.
@@ -1641,6 +1864,24 @@ if [[ -n "$cmd" ]]; then
     # scan above cannot do.
     cp_check "$tok" "shell command referencing"
   done
+
+  # The loop above reads the command as written. The shell may build a path
+  # it does not show: ${IFS}, a brace list, split quoting or a $'...' escape.
+  # gp_shell_words prints those words, and they meet the same checks (ADR
+  # 0109). It only adds refusals. Without it, such a command is refused.
+  if (( ! gp_report )) && [[ "$cmd" == *[\{\$\'\"\\]* ]]; then
+    if ! gp_words=$(printf '%s' "$payload" | gp_shell_words); then
+      deny "shell command whose words cannot be worked out (python3 missing, or too broad a brace list); write the paths out" "$cmd"
+    fi
+    gp_joined=""
+    while IFS=' ' read -r gp_kind tok; do
+      [[ -n "$tok" ]] || continue
+      gp_joined+="$tok "
+      check_path "$tok" "shell command referencing"
+      [[ "$gp_kind" == g ]] && dl_glob_check "$tok"
+    done <<<"$gp_words"
+    gp_scan "$gp_joined"
+  fi
 fi
 
 exit 0
