@@ -29,9 +29,11 @@
 # Fails CLOSED: if it cannot parse the payload, or the payload is empty, it
 # blocks rather than waving the call through. Its externals: `cat` reads the
 # payload and prints the deny messages (missing, the payload is empty, which
-# blocks); jq or python3 parses the payload; and `readlink`, run only when
+# blocks); jq or python3 parses the payload; `readlink`, run only when
 # ~/.claude/CLAUDE.md is a link (bootstrap always makes it one), without which
-# every call blocks. The harness layer (ADR 0039) adds `stat`, run once per
+# every call blocks; and `/usr/bin/timeout`, which bounds the whole check
+# (ADR 0110) and without which every call blocks. The harness layer (ADR 0039)
+# adds `stat`, run once per
 # write to an existing file inside a repository to read its link count; a
 # missing `stat` blocks that write. `sed` was dropped for bash expansions after a missing one
 # was found to empty both the path and the command and allow everything. See
@@ -48,6 +50,33 @@ set -uo pipefail   # deliberately not -e: an unexpected non-zero must not
                    # short-circuit into a silent allow
 
 [[ "${HOOK_ALLOW_PATHS:-0}" == "1" ]] && exit 0
+
+# ---- deadline ----------------------------------------------------------
+# The work below runs in a child this process can kill, so the guard answers
+# with a refusal before the hook's registered timeout (10 s) instead of being
+# cut off by it. Any child status but 0 or 2 refuses. See
+# docs/adr/0110-guards-answer-before-the-hook-timeout.md.
+# `--bounded` marks that child. It is not an option: the hook is registered with
+# no arguments, and nothing a tool call holds becomes one.
+if [[ "${1:-}" != --bounded ]]; then
+  if [[ ! -x /usr/bin/timeout ]]; then
+    echo "guard-paths: /usr/bin/timeout is not available, so the check cannot be bounded. Blocking (fail closed)." >&2
+    exit 2
+  fi
+  # `set -m` gives the child its own process group, killed here afterwards:
+  # not every `timeout` kills the grandchildren (uutils does not), and one left
+  # running holds this hook's output open past the deadline. `<&0` keeps the
+  # payload on the child's stdin.
+  set -m
+  /usr/bin/timeout -s KILL 9 /bin/bash "${BASH_SOURCE[0]}" --bounded <&0 &
+  gp_dl_pid=$!
+  wait "$gp_dl_pid" 2>/dev/null
+  gp_dl_rc=$?
+  kill -KILL -- "-$gp_dl_pid" 2>/dev/null
+  (( gp_dl_rc == 0 || gp_dl_rc == 2 )) && exit "$gp_dl_rc"
+  echo "BLOCKED by guard-paths: the check did not finish (status $gp_dl_rc). This is not a judgement about the call; make it smaller or simpler." >&2
+  exit 2
+fi
 
 payload=$(cat)
 
@@ -83,6 +112,8 @@ fi
 # The command has newlines collapsed to spaces in BOTH branches — jq's raw
 # output would otherwise spread a multi-line command over several lines and
 # only the first would survive the line-2 extraction below.
+# `split | join`, not `gsub`: jq's gsub is quadratic in the number of matches
+# (ADR 0110).
 #
 # tool_name is LAST on purpose. Lines 1 and 2 keep their meaning even if one
 # branch were left stale, so skew between the jq and python3 arms degrades to
@@ -111,7 +142,7 @@ parse() {
               | if length > 1 then error("more than one path key") else . end
               | map(select(type == "string" and . != "")) | .[0] // "")
              | if test("[\n\r]") then error("line break in the target path") else . end),
-           ((.tool_input.command // "") | gsub("\n"; " ")),
+           ((.tool_input.command // "") | split("\n") | join(" ")),
            ((.tool_name // "") | gsub("\n"; " ")),
            ((.session_id // "") | tostring | gsub("[\n\r]"; " ")),
            ((.hook_event_name // "") | tostring | gsub("[\n\r]"; " ")),
@@ -161,55 +192,38 @@ if ! parsed=$(printf '%s' "$payload" | parse 2>/dev/null); then
   exit 2
 fi
 
-# Split the three emitted lines with bash expansions rather than `sed -n Np`.
+# Split the emitted lines with `mapfile`, a builtin, rather than `sed -n Np`.
 # sed was an unchecked dependency of a guard that documents itself as failing
 # closed: absent from PATH, all three variables came out empty and every check
 # below passed vacuously — the same class of silent allow as a missing grep in
 # a content scanner. Note that an empty `tool` enforces, since only Read is exempt,
-# but an empty `file` and `cmd` are exactly what an allow looks like. Splitting
-# the parsed fields no longer leaves bash; the externals that remain are listed
-# in the header, and each one's absence blocks.
+# but an empty `file` and `cmd` are exactly what an allow looks like. The
+# externals that remain are listed in the header, and each one's absence blocks.
+#
+# Not `${parsed%%$'\n'*}` and the like: bash matches those in quadratic time, so
+# on a long command the split alone outlasted the hook's timeout (ADR 0110).
 #
 # Command substitution has already stripped the trailing newlines, so a payload
-# whose later fields are empty arrives with fewer than three lines.
-file=${parsed%%$'\n'*}
-cmd=""
-tool=""
-sid=""
-event=""
-cwd=""
-wflag=""
-cmd_multiline=1   # until the parse says otherwise: no exemption
-if [[ "$parsed" == *$'\n'* ]]; then
-  rest=${parsed#*$'\n'}
-  cmd=${rest%%$'\n'*}
-  if [[ "$rest" == *$'\n'* ]]; then
-    tool=${rest#*$'\n'}
-    # The session id, read only by the session-mode check, follows tool_name.
-    if [[ "$tool" == *$'\n'* ]]; then
-      sid=${tool#*$'\n'}
-      # The hook's event name, read only by the review recorder, follows the session id,
-      # and the call's working directory, read only by the gate check, follows that.
-      if [[ "$sid" == *$'\n'* ]]; then
-        event=${sid#*$'\n'}
-        if [[ "$event" == *$'\n'* ]]; then
-          cwd=${event#*$'\n'}
-          # The write-content flag, read only by the launch check, follows, and
-          # the multi-line-command flag is last.
-          if [[ "$cwd" == *$'\n'* ]]; then
-            wflag=${cwd#*$'\n'}
-            if [[ "$wflag" == *$'\n'0 ]]; then cmd_multiline=0; fi
-            wflag=${wflag%%$'\n'*}
-          fi
-          cwd=${cwd%%$'\n'*}
-        fi
-        event=${event%%$'\n'*}
-      fi
-      sid=${sid%%$'\n'*}
-    fi
-    tool=${tool%%$'\n'*}
-  fi
+# whose later fields are empty arrives with fewer than eight lines.
+fields=()
+if ! mapfile -t fields < <(printf '%s\n' "$parsed") || (( ${#fields[@]} == 0 )); then
+  echo "guard-paths: cannot split the parsed payload. Blocking." >&2
+  exit 2
 fi
+# In parse()'s order: the target path, the command, tool_name, the session id
+# (read only by the session-mode check), the event name (only by the review
+# recorder), the working directory (only by the gate check), the write-content
+# flag (only by the launch check) and the multi-line-command flag.
+file=${fields[0]-}
+cmd=${fields[1]-}
+tool=${fields[2]-}
+sid=${fields[3]-}
+event=${fields[4]-}
+cwd=${fields[5]-}
+wflag=${fields[6]-}
+cmd_multiline=1   # unless the parse says otherwise: no exemption
+[[ "${fields[7]-}" == 0 ]] && cmd_multiline=0
+unset fields
 
 
 deny() {
@@ -698,8 +712,12 @@ gd_scan_cmd() {
   [[ -o noglob ]] && reset_f=0
   set -f
   local IFS=$' \t\n\047\042\134(),;|&<>={}:'
+  # A repeated word gets the same verdict, so each is judged once.
+  local -A seen=()
   for frag in $c; do
     [[ "$frag" == *[/.]* ]] || continue
+    [[ -n "${seen[$frag]+x}" ]] && continue
+    seen[$frag]=1
     case "${frag##*/}" in
       .claude.json|.claude.json.backup*)
         gd_deny "shell command naming Claude Code's own config file" "$1" ;;
@@ -747,11 +765,14 @@ cp_scan_cmd() {
   [[ -o noglob ]] && reset_f=0
   set -f
   local IFS=$' \t\n\047\042(),;|&<>={}:'
+  local -A seen=()
   for frag in $c; do
     # Same bare-word rule as the token loop: a fragment with no / or . is a
     # word like `hooks`, and blocking those would block the English word. A
     # glob word (`CLAUDE*`) is not a bare word: it names whatever it expands to.
     [[ "$frag" == *[/.]* || "$frag" == *[\*\?\[]* ]] || continue
+    [[ -n "${seen[$frag]+x}" ]] && continue
+    seen[$frag]=1
     cp_check "$frag" "shell command referencing the live control plane"
     # The repository harness is not judged here (ADR 0099): a run reads its
     # rules with Bash like any session, and a shell write to the harness is
@@ -1011,8 +1032,9 @@ case "$tool" in
       # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
       # One budget for the whole invocation: the gate stage and the E11 recorder below run in sequence inside
       # the hook's 10 s timeout, and a hook killed there does not block (ADR 0103). $SECONDS is this shell's
-      # age, so each stage gets 9 s less what has been used, never less than 1 s.
-      gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+      # age, so each stage gets 8 s less what has been used, never less than 1 s. 8, not 9: each inner
+      # `timeout` is its own process group, which the deadline above does not kill (ADR 0110).
+      gp_left=$(( 8 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
       gp_bound=()
       command -v timeout >/dev/null 2>&1 && gp_bound=(timeout -k 1 "$gp_left")
       ${gp_bound[@]+"${gp_bound[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
@@ -1055,10 +1077,10 @@ if [[ "$tool" == "Skill" && ( "$event" == "PreToolUse" || "$event" == "PostToolU
   # -I -S -B as guard-github runs its adapter: no working directory, no
   # site-packages, no PYTHON* variables, no bytecode beside the package.
   # A hook that outlives its 10 s timeout fails open, so the adapter stops
-  # itself at 6 s and `timeout` kills it if that did not happen: at 9 s less
+  # itself at 6 s and `timeout` kills it if that did not happen: at 8 s less
   # what the gate stage above used (ADR 0103), never less than 1 s. A kill
   # exits non-zero, which blocks below, so a slow gate fails closed.
-  gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+  gp_left=$(( 8 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
   gp_deadline=()
   command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 "$gp_left")
   # -X pycache_prefix: a planted __pycache__ beside the package is never loaded (ADR 0063 §2).
@@ -1068,8 +1090,8 @@ if [[ "$tool" == "Skill" && ( "$event" == "PreToolUse" || "$event" == "PostToolU
   if [[ $gp_rc -eq 0 ]]; then
     # Then the review loop's recorder outside plan runs (ADR 0104, ADR 0105 B2): review-triage opens a
     # round, and a skill completing on that round's head records a pass. Same interpreter flags, and the
-    # same budget: what is left of 9 s, never less than 1 s.
-    gp_left=$(( 9 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
+    # same budget: what is left of 8 s, never less than 1 s.
+    gp_left=$(( 8 - SECONDS )); (( gp_left >= 1 )) || gp_left=1
     gp_deadline=()
     command -v timeout >/dev/null 2>&1 && gp_deadline=(timeout -k 1 "$gp_left")
     ${gp_deadline[@]+"${gp_deadline[@]}"} python3 -I -S -B -X pycache_prefix=/dev/null/trimtab \
@@ -1125,12 +1147,9 @@ hl_refused() {   # $1 = a path relative to its repository root
 # of any path guard; ADR 0039 records that residual.
 hl_dotglob=0
 [[ "$cmd" == *dotglob* || "$cmd" == *GLOBIGNORE* ]] && hl_dotglob=1
-# Expansion runs in this process, and the hook's registered timeout (10 s in
-# settings.base.json) is not a safe backstop: Claude Code's hooks reference
-# (code.claude.com/docs/en/hooks) documents that a PreToolUse command hook
-# killed at its timeout does not block the call, unless the handler sets
-# `onFailure: "block"`, which settings.base.json does not. A slow expansion
-# would therefore let the command through. Two bounds, both failing closed: a
+# Expansion runs in this process. The deadline above refuses a run that does
+# not finish (ADR 0110); these bounds refuse a broad word at once, with a reason
+# that says what to change. Two bounds, both failing closed: a
 # word with more than hl_glob_max_parts wildcard path components (`/*/*/*/*`)
 # is refused before expanding, and more than hl_glob_max_hits matches are
 # refused rather than judged one by one. Measured on a workstation (ADR 0039):
@@ -1670,12 +1689,15 @@ if [[ -n "$cmd" ]]; then
 
   gp_scan "$gp_seen"
 
+  declare -A gp_judged=()
   # shellcheck disable=SC2086
   for tok in $gp_seen; do
     tok="${tok%[,;\"\')]}"
     tok="${tok#[\"\'(]}"
     [[ "$tok" == -* ]] && continue
     [[ "$tok" == *[/.]* || "$tok" == *[\*\?\[]* ]] || continue
+    [[ -n "${gp_judged[$tok]+x}" ]] && continue
+    gp_judged[$tok]=1
     check_path "$tok" "shell command referencing"
     [[ "$tok" == *[\*\?\[]* ]] && dl_glob_check "$tok"
     (( gp_strict )) || continue

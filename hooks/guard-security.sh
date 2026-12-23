@@ -14,6 +14,7 @@
 #
 # Fails CLOSED: an empty or unparseable payload blocks, and a missing jq falls
 # back to python3. See docs/adr/0001-guards-fail-closed-on-missing-dependencies.md.
+# It also needs `timeout`, which bounds the check (ADR 0110); missing, it blocks.
 #
 # Session override: export HOOK_ALLOW_SECURITY=1
 #   (must be exported before launching claude — an inline prefix on the Bash
@@ -26,6 +27,33 @@ set -uo pipefail   # deliberately not -e: an unexpected non-zero must not
                    # short-circuit into a silent allow
 
 [[ "${HOOK_ALLOW_SECURITY:-0}" == "1" ]] && exit 0
+
+# ---- deadline ----------------------------------------------------------
+# The work below runs in a child this process can kill, so the guard answers
+# with a refusal before the hook's registered timeout (10 s) instead of being
+# cut off by it. Any child status but 0 or 2 refuses. See
+# docs/adr/0110-guards-answer-before-the-hook-timeout.md.
+# `--bounded` marks that child. It is not an option: the hook is registered with
+# no arguments, and nothing a tool call holds becomes one.
+if [[ "${1:-}" != --bounded ]]; then
+  if [[ ! -x /usr/bin/timeout ]]; then
+    echo "guard-security: /usr/bin/timeout is not available, so the check cannot be bounded. Blocking (fail closed)." >&2
+    exit 2
+  fi
+  # `set -m` gives the child its own process group, killed here afterwards:
+  # not every `timeout` kills the grandchildren (uutils does not), and one left
+  # running holds this hook's output open past the deadline. `<&0` keeps the
+  # payload on the child's stdin.
+  set -m
+  /usr/bin/timeout -s KILL 9 /bin/bash "${BASH_SOURCE[0]}" --bounded <&0 &
+  gs_dl_pid=$!
+  wait "$gs_dl_pid" 2>/dev/null
+  gs_dl_rc=$?
+  kill -KILL -- "-$gs_dl_pid" 2>/dev/null
+  (( gs_dl_rc == 0 || gs_dl_rc == 2 )) && exit "$gs_dl_rc"
+  echo "BLOCKED by guard-security: the check did not finish (status $gs_dl_rc). This is not a judgement about the call; make it smaller or simpler." >&2
+  exit 2
+fi
 
 payload=$(cat)
 

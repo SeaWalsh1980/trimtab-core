@@ -13,7 +13,8 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard-paths.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -23,7 +24,8 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard-bash.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -33,7 +35,8 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard-security.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -43,7 +46,8 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard-mcp.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -53,7 +57,8 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard-github.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -73,7 +78,8 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/guard-paths.sh\"",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },

@@ -128,6 +128,9 @@ Linux is the only tested platform. Known gaps, not yet handled:
   seen.
 - macOS: `readlink -f` (bootstrap and two hooks) needs macOS 12.3 or later,
   and the weekly usage report's timer uses systemd, which macOS lacks.
+- macOS ships no `timeout`. `guard-paths` and `guard-security` need
+  `/usr/bin/timeout` and refuse every call they match without it (ADR 0110).
+  This fails closed.
 - macOS: an autonomous plan run never gets an E20 pass. The session-mode
   hook's recorder needs GNU `mv -T`, `setsid` and `timeout` under
   `/usr/bin:/bin`, which macOS does not ship. This fails closed: once the
