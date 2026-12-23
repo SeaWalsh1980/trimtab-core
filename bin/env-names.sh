@@ -13,7 +13,11 @@
 #
 # This answers "does the app have the config it needs" without putting a
 # credential in a transcript. guard-paths exempts a bare invocation of this
-# script from its path policy for exactly that reason.
+# script on an env file from its path policy for exactly that reason.
+#
+# A file holding a line this cannot place (not blank, a comment, an assignment
+# or part of a value) is refused whole, listing nothing: that line, or a later
+# one, may be a piece of a secret that would print as a NAME (ADR 0108).
 set -euo pipefail
 
 exec python3 - "$@" <<'PY'
@@ -39,29 +43,73 @@ if len(args) != 1:
 path = args[0]
 
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Dotted and dashed keys are assignments too, but are not listed.
+KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+# A quoted value up to its closing quote; a double-quoted one may escape it.
+CLOSING = {'"': re.compile(r'(?:\\.|[^"\\])*"', re.S), "'": re.compile(r"[^']*'")}
+
+def looks_like_base64(name, value):
+    """Whether NAME=value is more likely the padded last line of a broken key."""
+    if value:
+        return set(value) == {"="}
+    return "_" not in name and all(any(map(kind, name)) for kind in (str.isupper, str.islower, str.isdigit))
 
 def parse_env(p):
-    """Parse dotenv format: NAME=value, optional 'export ', # comments."""
+    """Parse dotenv format: NAME=value, optional 'export ', # comments.
+
+    A value runs over several lines when quoted, when it is a PEM block or when
+    a line ends in a backslash; those lines are never read as assignments."""
     entries = {}
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
+        with open(p, encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().split("\n")
     except OSError as e:
         fail(f"cannot read {p}: {e.strerror}", 1)
-    for line in lines:
+
+    def refuse(number, why):
+        # The line number only: the line itself may be secret.
+        fail(f"{p}: line {number}: {why}; nothing listed", 1)
+
+    rest = enumerate(lines, 1)
+
+    def more(number, why):
+        line = next(rest, None)
+        if line is None:
+            refuse(number, why)
+        return line[1]
+
+    for number, line in rest:
         s = line.strip()
-        if not s or s.startswith("#") or "=" not in s:
+        if not s or s.startswith("#"):
             continue
-        if s.startswith("export "):
-            s = s[len("export "):]
-        name, _, value = s.partition("=")
+        exported = s.startswith("export ")
+        if exported:
+            s = s[len("export "):].lstrip()
+        name, equals, value = s.partition("=")
         name = name.strip()
-        if not NAME_RE.fullmatch(name):
+        if exported and not equals and NAME_RE.fullmatch(name):
             continue
+        if not equals or not KEY_RE.fullmatch(name):
+            refuse(number, "not a NAME=value line")
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        entries[name] = value
+        if looks_like_base64(name, value):
+            refuse(number, "looks like a piece of an encoded value")
+        if value[:1] in CLOSING:
+            closing, body = CLOSING[value[0]], value[1:]
+            while not (end := closing.match(body)):
+                body += "\n" + more(number, "unterminated quoted value")
+            tail = body[end.end():].strip()
+            if tail and not tail.startswith("#"):
+                refuse(number, "text after a closing quote")
+            value = body[:end.end() - 1]
+        elif value.startswith("-----BEGIN"):
+            while "-----END" not in value:
+                value += "\n" + more(number, "unterminated PEM block")
+        else:
+            while (len(value) - len(value.rstrip("\\"))) % 2:
+                value = value[:-1] + next(rest, (0, ""))[1].strip()
+        if NAME_RE.fullmatch(name):
+            entries[name] = value
     return entries
 
 def shape(v):
@@ -96,14 +144,14 @@ def shape(v):
     return "word" if " " not in v else "text"
 
 env = parse_env(path)
+tmpl = None if compare is None else parse_env(compare)  # before any output
 
 print(f"{path}: {len(env)} variable(s)")
 print(f"{'NAME':<40} {'SHAPE':<22} LEN")
 for name in sorted(env):
     print(f"{name:<40} {shape(env[name]):<22} {len(env[name])}")
 
-if compare is not None:
-    tmpl = parse_env(compare)
+if tmpl is not None:
     missing = sorted(set(tmpl) - set(env))
     extra = sorted(set(env) - set(tmpl))
     print()
