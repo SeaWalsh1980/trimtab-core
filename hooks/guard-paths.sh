@@ -8,8 +8,8 @@
 # What it refuses (ADR 0097):
 #   - every tool, Bash included: the secret and credential-store deny lists
 #     (deny_dirs, deny_names, the desktop app's directory, a Grep rooted
-#     above a store). Bash is not refused `.env`, `.env.*` or a bare `.key`
-#     (ADR 0111);
+#     above a store). Bash is not refused a project's secret
+#     files or `.git/`, only the login stores (ADR 0111);
 #   - the Edit-family tools: a write to the live control plane;
 #   - every session: the writes that switch the guards off for later
 #     sessions, which the OS lock (scripts/opt/lock.sh) does not cover: the
@@ -851,18 +851,21 @@ allow_names=(
   '*_sample.*' '*-sample.*' '*_example.*' '*-example.*'
 )
 
-# Names the Bash scan does not refuse, though the file tools do (ADR 0111):
-# env files, and a file named exactly `.key`, which in a command is nearly
-# always a jq filter or prose. Compared with the pattern in deny_names, not
-# the path, so `.env.pem` still meets `*.pem`. gp_bash is set only around that
-# scan.
+# Patterns the Bash scan skips, though the file tools keep them (ADR 0111): a
+# project's own secret files and `.git/`. A Bash word is as often prose, a jq
+# filter or a listing as a file read. What stays for Bash is the logins that
+# are on every machine: the home credential stores, SSH keys and Claude's own.
+# Judged by the pattern, so a path that also matches one kept here is still
+# refused. gp_bash is set only around that scan.
 gp_bash=0
-bash_allows() {   # $1 = a deny_names pattern, $2 = the basename it matched
+bash_allows() {   # $1 = a deny_dirs or deny_names pattern, $2 = the basename
   (( gp_bash )) || return 1
   case "$1" in
-    '.env'|'.env.*') return 0 ;;
-    '*.key')         [[ "${2,,}" == .key ]] ;;
-    *)               return 1 ;;
+    '*/.git/*'|'.git/*'|'*/secrets/*'|'secrets/*') return 0 ;;
+    '.env'|'.env.*'|'*.pem'|'*.key'|'*.p12'|'*.pfx'|'*.jks'|'service-account*.json') return 0 ;;
+    # Claude's login file is the one name here that every machine has.
+    '*credentials*.json') [[ "${2,,}" != .credentials.json ]] ;;
+    *) return 1 ;;
   esac
 }
 
@@ -877,7 +880,7 @@ check_path() {
     if [[ "$base" == $a ]]; then shopt -u nocasematch; return 0; fi
   done
   for d in "${deny_dirs[@]}"; do
-    if [[ "$p" == $d ]]; then shopt -u nocasematch; deny "$why (protected directory)" "$p"; fi
+    if [[ "$p" == $d ]] && ! bash_allows "$d" "$base"; then shopt -u nocasematch; deny "$why (protected directory)" "$p"; fi
   done
   shopt -u nocasematch
   desktop_dir_refused "$p" && deny "$why (the desktop app's directory)" "$p"
