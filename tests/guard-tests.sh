@@ -412,6 +412,53 @@ t guard-paths.sh 2 "bash env-names chained"      "$(j Bash '{"command":"env-name
 t guard-paths.sh 2 "bash env-names substitution" "$(j Bash '{"command":"echo $(env-names.sh /app/.env)"}')"
 t guard-paths.sh 0 "git add of the inspector itself (mention, no invoke)" "$(j Bash '{"command":"git add bin/env-names.sh"}')"
 t guard-paths.sh 2 "mention w/ protected path still blocked" "$(j Bash '{"command":"cp env-names.sh /app/.env"}')"
+# The exemption is for one shape only (ADR 0108): a single line, a literal
+# inspector path as the first word, and env files as the arguments. Anything
+# else is scanned like any command. Each block case below read a file before.
+t guard-paths.sh 2 "env-names then a second line"   "$(j Bash '{"command":"env-names.sh /app/.env\ncat /app/.env"}')"
+t guard-paths.sh 2 "env-names then a CR"            "$(j Bash '{"command":"env-names.sh /app/.env\rcat /app/.env"}')"
+t guard-paths.sh 2 "a line before env-names"        "$(j Bash '{"command":"env-names.sh\ncat /app/.env"}')"
+t guard-paths.sh 2 "env-names with a trailing newline" "$(j Bash '{"command":"env-names.sh /app/.env\n"}')"
+t guard-paths.sh 2 "assignment posing as env-names" "$(j Bash '{"command":"X=/env-names.sh cat /app/.env"}')"
+t guard-paths.sh 2 "tabs posing as env-names"       "$(j Bash '{"command":"cat\t/app/.env\t/x/env-names.sh"}')"
+t guard-paths.sh 2 "IFS posing as env-names"        "$(j Bash '{"command":"cat${IFS}/x/env-names.sh /app/.env"}')"
+t guard-paths.sh 2 "env-names on a private key"     "$(j Bash '{"command":"env-names.sh /home/x/.ssh/id_rsa"}')"
+t guard-paths.sh 0 "env-names on an env file in a store (names only)" "$(j Bash '{"command":"env-names.sh /home/x/.ssh/x.env"}')"
+t guard-paths.sh 2 "env-names compare w/ a key"     "$(j Bash '{"command":"env-names.sh /app/.env --compare /app/server.pem"}')"
+t guard-paths.sh 0 "env-names via ~, quoted target" "$(j Bash '{"command":"~/.claude/bin/env-names.sh \"/app/prod.env\""}')"
+t guard-paths.sh 0 "env-names via \$HOME"           "$(j Bash '{"command":"$HOME/.claude/bin/env-names.sh /app/.env.local --compare /app/env.template"}')"
+t guard-paths.sh 0 "multi-line mention, no protected path" "$(j Bash '{"command":"git commit -m \"env-names.sh\n\nbody\""}')"
+
+# The inspector prints names, so a line of a multi-line value must never be
+# read as one. Synthetic values; the PEM marker is assembled, never literal.
+ENVN="$HOOKS/../bin/env-names.sh"
+ENVD=$(mktemp -d -t guard-tests-env.XXXXXX)
+DASH='-----'; PB="${DASH}BEGIN PRIVATE KEY${DASH}"; PE="${DASH}END PRIVATE KEY${DASH}"
+LEAK="U1lOVEhFVElDTEVBSw"
+ev() { # ev <expected-exit> <label> <file content>: the leak marker must not be printed
+  local want="$1" label="$2" out got
+  printf '%s\n' "$3" > "$ENVD/.env"
+  out=$(bash "$ENVN" "$ENVD/.env" 2>&1); got=$?
+  if [[ "$got" == "$want" && "$out" != *"$LEAK"* ]]; then
+    printf 'PASS  %-14s exit=%s  %s\n' env-names "$got" "$label"
+  else
+    printf 'FAIL  %-14s exit=%s (want %s, no leak)  %s\n' env-names "$got" "$want" "$label"
+    fails=$((fails+1))
+  fi
+}
+ev 0 "double-quoted multi-line value"   "K=\"$PB"$'\n'"$LEAK=="$'\n'"$PE\""
+ev 0 "single-quoted multi-line value"   "export K='x"$'\n'"$LEAK="$'\n'"y' # note"
+ev 0 "escaped quote inside the value"   'K="a\"'$'\n'"$LEAK="$'\n'"b\""
+ev 0 "unquoted PEM value"               "K=$PB"$'\n'"$LEAK="$'\n'"$PE"
+ev 0 "backslash continuation"           'K=abc\'$'\n'"$LEAK="
+ev 1 "unterminated quote"               "K=\"abc"$'\n'"$LEAK="
+ev 1 "text after the closing quote"     "K='a'b'"$'\n'"$LEAK="
+ev 1 "a bare PEM file"                  "$PB"$'\n'"$LEAK="$'\n'"$PE"
+ev 1 "unquoted value broken over lines" "K=abc"$'\n'"abc/def+ghi"$'\n'"$LEAK="
+ev 1 "a lone padded line, =="             "K=abc"$'\n'"$LEAK=="
+ev 1 "a lone padded line, ="              "K=abc"$'\n'"${LEAK}9="
+ev 0 "ordinary empty values"              'http_proxy='$'\n''FOO='$'\n''Auth0_ClientId='
+rm -rf "$ENVD"
 t guard-paths.sh 0 "bash git status"             "$(j Bash '{"command":"git status --short"}')"
 t guard-paths.sh 2 "bash touch .git internals"   "$(j Bash '{"command":"cat .git/config"}')"
 t guard-paths.sh 2 "FAIL-CLOSED: garbage payload" 'NOT JSON AT ALL'

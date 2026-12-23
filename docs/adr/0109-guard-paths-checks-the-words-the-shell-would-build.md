@@ -3,7 +3,8 @@
 ## Status
 
 Accepted when the pull request that carries it merges. It tightens a security
-control and relaxes nothing.
+control and relaxes nothing. It closes the `${IFS}` and brace-list gap ADR 0108
+listed as not covered.
 
 ## Context
 
