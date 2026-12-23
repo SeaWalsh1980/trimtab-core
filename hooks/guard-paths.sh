@@ -1687,19 +1687,23 @@ if [[ -n "$cmd" ]]; then
   # list gives each alternative, a sequence `{a..c}` becomes `*`, and a group
   # with neither loses its braces (`${HOME}` and `$HOME` read the same below).
   # The work is bounded per command, since a hook killed at its timeout does
-  # not block. A word past the bound is refused, unless it holds a quote:
-  # compact JSON is such a word, and is then only cut at its punctuation.
+  # not block. A word past the bound is refused if, quotes dropped, a group
+  # touches other text (`.e{n,x}v`), since a name can be split across it. If
+  # none does, as in compact JSON, each name is whole between two punctuation
+  # marks, and checking those pieces is enough.
   gp_budget=2000
   gp_expand() {
     local w a pre body post i=0
-    local re='^(.*)\{([^{}]*)\}(.*)$'
+    local re='^(.*)\{([^{}]*)\}(.*)$' joined='[^][,:{]\{|\}[^],}]'
     local -a work=( "$1" )
     gp_alts=()
     while (( i < ${#work[@]} )); do
       w="${work[i]}"
       i=$((i + 1))
       if (( ${#w} > 4096 || gp_budget <= 0 )); then
-        [[ "$1" == *[\"\']* ]] \
+        # Only a clean "no match" (1) is exempt; a match or a regex error is refused.
+        [[ "${1//[\"\']/}" =~ $joined ]]
+        (( $? == 1 )) \
           || deny "shell command with a brace list too large to check against the protected files; spell the paths out" "${1:0:200}"
         gp_alts=( "$1" )
         return 0

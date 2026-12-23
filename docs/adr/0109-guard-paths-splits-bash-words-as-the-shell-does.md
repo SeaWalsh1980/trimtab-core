@@ -22,9 +22,10 @@ one in a brace list. The first of these is ordinary typing, not evasion.
    against the guard-disabling paths too. A sequence (`{a..c}`) is checked as
    the glob `*`.
 3. Expansion is bounded per command, because a hook killed at its timeout does
-   not block. A word past the bound is refused, unless it holds a quote: that
-   is what compact JSON looks like, so it is cut at its punctuation and the
-   pieces are checked.
+   not block. A word past the bound is refused if a brace group in it touches
+   other text, quotes dropped, since a name can be split across the group.
+   Otherwise, as in compact JSON, no name is split, so the word is cut at its
+   punctuation and the pieces are checked.
 4. Quoting is not tracked. It would need a shell parser, and a wrong guess
    would hide a path. Ignoring it can only add words to check.
 
@@ -36,5 +37,5 @@ one in a brace list. The first of these is ordinary typing, not evasion.
 - Not covered: a name built any other way (a variable, a backslash inside the
   name, an encoded string), and a path given as `--option=<path>`, since words
   starting with `-` are skipped as before.
-- Not covered: a name split across a brace list, in a quoted word past the
-  bound.
+- A command with very many brace groups that touch text, such as a large
+  script passed inline, can be refused for its size.
