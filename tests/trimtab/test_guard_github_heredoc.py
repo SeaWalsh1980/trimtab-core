@@ -96,6 +96,16 @@ class StillRefused(Cases):
     def test_a_comment_inside_a_quoted_substitution_hides_its_closing_parenthesis(self):
         self.refuses(BUILT, "echo \"$(: # )\n: \"\ncat <<'EOF'\n#\"\n$G push origin x\n)\"\nEOF\n")
 
+    def test_a_backslash_before_a_line_end_outside_the_body(self):
+        self.refuses(BUILT, "cat <<'EOF' # x \\\nEOF\n$G push origin x\n",
+                     "cat <<'EOF'\\\\\nEOF\\\n\n$G push origin x\n")
+
+    def test_a_heredoc_opened_inside_a_quoted_substitution(self):
+        self.refuses(BUILT, "echo \"$(cat <<X)\"\ncat <<'EOF'\nX\n$G push origin x\nEOF\n")
+
+    def test_a_delimiter_holding_a_blank_or_an_operator(self):
+        self.refuses(BUILT, *(f"cat <<{c}#X\n{c[1]}#X\n$G push origin x\n{c[1]}\n" for c in ("\\ ", "\\;", "\\|")))
+
     def test_a_line_after_the_delimiter_that_ends_the_body(self):
         self.refuses(BUILT, "cat > a <<'EOF'\ntext\nEOF\n$G push origin x\nEOF\n",
                      "cat > a <<-'EOF'\ntext\n\tEOF\n$G push origin x\nEOF\n",

@@ -96,8 +96,8 @@ _COMPOUND = {"{", "}", "if", "then", "elif", "else", "fi", "for", "while", "unti
              "nice", "nohup", "timeout", "setsid", "stdbuf", "trap"}
 # An unquoted piece whose end is sure: no `${`, `$[`, `$'` or subscript, which can hold quotes and newlines.
 _PLAIN = re.compile(r"(?:[A-Za-z0-9_./:=,@%+~^#!{}*?\]-]|\$[A-Za-z0-9_@?#])+")
-# A one-line substitution holding no quote, escape, expansion or comment.
-_PLAIN_SUB = re.compile(r"\$\([^()\"'`\\$#\n]*\)")
+_PLAIN_SUB = re.compile(r"\$\([A-Za-z0-9_./:=,@%+ -]*\)")  # a substitution of one command in plain words
+_PLAIN_DELIMITER = re.compile(r"[A-Za-z0-9_.-]+")
 # The most a request file may hold; a larger one is refused, not read.
 MAX_FILE = 1 << 20
 # Seconds before the adapter gives up and blocks, inside the hook's 10 s timeout (a timeout
@@ -282,7 +282,8 @@ def outside_quoted_bodies(command: str) -> str:
     if pending or not kept:
         return command
     outside = "".join(kept) + command[kept_from:]
-    if runs_text(outside, naive_segments(outside)):
+    # `segments` joins every line ending in a backslash; the shell does not after a comment or an escaped one.
+    if "\\\n" in outside or runs_text(outside, naive_segments(outside)):
         return command
     for words in segments(outside):
         first = next((w for w in words if not _ASSIGNMENT.match(w.text)), None)
@@ -316,13 +317,13 @@ def _delimiter(command: str, pos: int) -> tuple[str, bool, int] | None:
             continue
         if kind not in ("S", "D", "B", "L", "A"):
             break
-        if not _read_surely(kind, value) or "$" in value or "\n" in value or (kind == "D" and "\\" in value):
+        if kind in ("S", "D") and not _read_surely(kind, value):
             return None
         quoted |= kind != "L"
         text.append(value[1:-1] if kind in ("S", "D") else value[1:] if kind == "B" else value)
         pos = m.end()
     word = "".join(text)
-    return (word, tabs, pos) if quoted and word else None
+    return (word, tabs, pos) if quoted and _PLAIN_DELIMITER.fullmatch(word) else None
 
 
 def _body_end(command: str, pos: int, delimiter: str, tabs: bool) -> int | None:

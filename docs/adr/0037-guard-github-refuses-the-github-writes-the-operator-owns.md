@@ -246,3 +246,5 @@ Each is a reason the server stays the boundary.
     residuals above. No list of file names is kept: any other name would pass it.
   - **Measured.** Replaying the session that hit this: the two rules refused three distinct commands before, all
     without a GitHub write, and one after (its shape is in doubt). Reading a 140 KB body takes about 1 ms.
+    Of about 16,000 random commands that newly pass, run in bash with a harmless marker in place of the push,
+    none ran it; the same check found a spelling that did in an earlier draft of the change.
