@@ -1,0 +1,104 @@
+"""guard-github reads the body of a quoted here-document as text (ADR 0037, amendment 2026-12-25).
+
+A refused command the body names is still refused; a line that only looks like a command word the shell builds is
+not. GitHub and git are injected (TST-2).
+"""
+
+import unittest
+
+import plan_fixture
+
+from test_guard_github_plan import ON_MAIN, NoFacts
+from test_guard_github_plan_bypasses import Cases
+
+BUILT = "a command word the shell builds"
+# Python whose lines the shell pass reads as a command word followed by words, each with a glob in it.
+PYTHON = "import json\n\nold = 'x'\nassert total([1, 2], [3])\nfor k, v in {'git push': [1], 'b': [2]}.items():\n    print(k)\n"
+
+
+def setUpModule():
+    plan_fixture.set_up()
+
+
+def tearDownModule():
+    plan_fixture.tear_down()
+
+
+class TextInAQuotedHeredoc(Cases):
+    def passes(self, *commands):
+        for cmd in commands:
+            with self.subTest(cmd):
+                self.allowed(cmd, git=ON_MAIN, facts=NoFacts())
+
+    def test_python_written_to_a_file_passes(self):
+        self.passes(f"cat > t.py <<'EOF'\n{PYTHON}EOF\ngit commit -qm 'add t'\n")
+
+    def test_python_run_from_a_heredoc_passes(self):
+        self.passes(f"python3 -I - <<'EOF'\n{PYTHON}EOF\ngit status\n")
+
+    def test_every_quoted_delimiter_form_passes(self):
+        self.passes(*(f"cat > t.py {op}\n{PYTHON}{end}\ngit status\n" for op, end in (
+            ('<<"EOF"', "EOF"), ("<<\\EOF", "EOF"), ("<< 'EOF'", "EOF"), ("<<'E'OF", "EOF"), ("<<-'EOF'", "\tEOF"))))
+
+    def test_two_heredocs_in_one_command_pass(self):
+        self.passes(f"cat > a <<'A'\n{PYTHON}A\ncat > b <<'B'\n{PYTHON}B\ngit status\n")
+
+    def test_a_balanced_substitution_beside_it_passes(self):
+        self.passes(f'echo "$(basename x)"\ncat > t.py <<\'EOF\'\n{PYTHON}EOF\ngit status\n')
+
+
+class StillRefused(Cases):
+    def refuses(self, needle, *commands):
+        for cmd in commands:
+            with self.subTest(cmd):
+                self.refused(cmd, needle, git=ON_MAIN, facts=NoFacts())
+
+    def test_a_refused_command_named_in_the_body(self):
+        self.refuses("", "cat > x.sh <<'EOF'\ngh pr create --title t\nEOF\ngit status",
+                     "cat > x.sh <<'EOF'\ngh pr review 1 --approve\nEOF\ngit status")
+
+    def test_a_command_before_or_after_the_body(self):
+        self.refuses(BUILT, f"$G push origin x; cat > t.py <<'EOF'\n{PYTHON}EOF\n",
+                     f"cat > t.py <<'EOF'\n{PYTHON}EOF\n$G push origin x\n",
+                     f"cat > t.py <<'EOF'; $G push origin x\n{PYTHON}EOF\n")
+
+    def test_a_body_that_something_in_the_command_may_run(self):
+        body = "<<'EOF'\n$G push origin x\nEOF\n"
+        self.refuses(BUILT, f"bash {body}", f"cat {body[:7]} | sh\n$G push origin x\nEOF\n", f"b'a'sh {body}",
+                     f"$SH {body}", f"sudo $SH {body}", f"X=1 $SH {body}",
+                     f"while read l; do $l; done {body}", f"cat > x.sh {body}. x.sh\n", f"env -S 'bash' {body}")
+
+    def test_a_body_whose_output_reaches_a_shell_through_a_group_or_a_pipe(self):
+        body = "<<'EOF'\n$G push origin x\nEOF\n"
+        self.refuses(BUILT, f"$(cat {body})", f"{{\ncat {body}}} | $SH", f"(cat {body}) | $SH",
+                     f"cat {body[:7]} |\n$G push origin x\nEOF\n$SH", f"cat > >($SH) {body}",
+                     f"if true; then\ncat {body}fi | $SH", f"cat > x {body}$SH x", f"cat > x {body}sudo $SH x")
+
+    def test_a_body_line_ending_in_a_backslash_does_not_hide_the_delimiter(self):
+        self.refuses(BUILT, "cat > a <<'EOF'\ntext \\\nEOF\n$G push origin x\nEOF\n")
+
+    def test_a_body_whose_delimiter_is_not_quoted(self):
+        self.refuses(BUILT, "cat > x.sh <<EOF\n$G push origin x\nEOF\n")
+
+    def test_lines_that_only_look_like_a_heredoc_body(self):
+        rest = "\n$G push origin x\nEOF\n"
+        self.refuses("", *(start + rest for start in (
+            "echo \"<<'EOF'\"", "echo hi # <<'EOF'", "cat <<<'EOF'", "echo $((1<<'EOF'))", "echo \\<<'EOF'",
+            "echo \"$(echo \"<<'EOF'\")\"", "echo \"${x:-\"<<'EOF'\"}\"", "echo ${x:-<<'EOF'}",
+            "cat $'a\\' <<'EOF' $'b\\'", "echo `echo <<'EOF'`", "echo $[1<<'EOF']", "a[1<<'EOF']=1")))
+
+    def test_a_line_after_the_delimiter_that_ends_the_body(self):
+        self.refuses(BUILT, "cat > a <<'EOF'\ntext\nEOF\n$G push origin x\nEOF\n",
+                     "cat > a <<-'EOF'\ntext\n\tEOF\n$G push origin x\nEOF\n",
+                     "cat > a <<'A' <<'B'\nA\nB\n$G push origin x\nB\n")
+
+    def test_a_delimiter_with_text_after_it_does_not_end_the_body(self):
+        self.refused("cat > a <<'EOF'\nEOF \ngh pr create --title t\nEOF\ngit status", "", git=ON_MAIN,
+                     facts=NoFacts())
+
+    def test_a_body_that_never_ends(self):
+        self.refuses(BUILT, "cat > a <<'EOF'\n$G push origin x\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
