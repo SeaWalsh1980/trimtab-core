@@ -87,6 +87,16 @@ APPENDERS = {"xargs", "parallel"}
 DIR_CHANGERS = {"cd", "pushd", "popd"}
 # Stands for an expansion inside a word, so a path keeps its literal structure.
 HOLE = "\x00"
+# Reading a quoted here-document's body as text (`outside_quoted_bodies`). Its pipeline may hold only these
+# commands, none of which runs its input as shell, or `git commit`.
+BODY_READERS = {"cat", "tee", "python", "python3", "head", "tail", "grep", "wc", "sort"}
+# A command starting with one of these groups commands or runs another, so where a body goes is not read.
+_COMPOUND = {"{", "}", "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac",
+             "select", "function", "coproc", "!", "time", "sudo", "doas", "env", "exec", "command", "builtin",
+             "nice", "nohup", "timeout", "setsid", "stdbuf", "trap"}
+# An unquoted piece whose end is sure: no `${`, `$[`, `$'` or subscript, which can hold quotes and newlines.
+_PLAIN = re.compile(r"(?:[A-Za-z0-9_./:=,@%+~^#!{}*?\]-]|\$[A-Za-z0-9_@?#])+")
+_PLAIN_SUB = re.compile(r"\$\([^()\"'`\\$]*\)")  # a substitution holding no quote, escape or expansion
 # The most a request file may hold; a larger one is refused, not read.
 MAX_FILE = 1 << 20
 # Seconds before the adapter gives up and blocks, inside the hook's 10 s timeout (a timeout
@@ -210,6 +220,127 @@ def naive_segments(command: str) -> list[list[Word]]:
     """The naive pass: quotes and backslashes dropped, every word literal."""
     flat = re.sub(r"[\"'\\]", "", command)
     return [[Word(w, False) for w in part.split()] for part in _NAIVE_SPLIT.split(flat) if part.split()]
+
+
+def outside_quoted_bodies(command: str) -> str:
+    """The command without the bodies of its here-documents whose delimiter is quoted (`<<'EOF'`).
+
+    The shell expands nothing in such a body and hands it to a command as input, so its lines are not commands.
+    A body is left out only where that is sure: every token outside it is read as the shell reads it, nothing in
+    the command could run it, and the delimiter ends it. In any doubt the command is returned whole (SEC-2.5).
+    """
+    if "<<" not in command:
+        return command
+    kept: list[str] = []                  # the text outside the bodies
+    pending: list[tuple[str, bool]] = []  # the here-documents this line opened: delimiter, tabs stripped
+    pos = kept_from = pipeline = 0        # `pipeline`: where the current pipeline starts
+    feeds = False                         # the current pipeline opened a here-document
+    last = ""                             # the line's last operator, while no word follows it
+    while pos < len(command):
+        m = _TOK.match(command, pos)
+        kind, value, pos = m.lastgroup, m.group(), m.end()
+        if kind in ("W", "C"):
+            continue
+        if kind == "R":
+            if "<<" not in value:
+                continue
+            opened = _delimiter(command, pos) if value.lstrip("0123456789") == "<<" else None
+            if opened is None:
+                return command
+            delimiter, tabs, pos = opened
+            pending.append((delimiter, tabs))
+            feeds, last = True, ""
+        elif kind != "O":
+            if not _read_surely(kind, value) or (pending and "\n" in value):
+                return command
+            last = ""
+        elif value in ("(", ")", "`"):
+            return command
+        elif value in ("|", "|&"):
+            last = value
+        else:  # a pipeline ends
+            if feeds and not _only_reads(command[pipeline:m.start()]):
+                return command
+            feeds, pipeline = False, pos
+            if value != "\n":
+                last = value
+                continue
+            if pending:
+                if last in ("|", "|&"):  # the pipeline goes on after the body
+                    return command
+                kept.append(command[kept_from:pos])
+                for delimiter, tabs in pending:
+                    end = _body_end(command, pos, delimiter, tabs)
+                    if end is None:
+                        return command
+                    pos = end
+                pending, kept_from = [], pos
+            pipeline, last = pos, ""
+    if pending or not kept:
+        return command
+    outside = "".join(kept) + command[kept_from:]
+    if runs_text(outside, naive_segments(outside)):
+        return command
+    for words in segments(outside):
+        first = next((w for w in words if not _ASSIGNMENT.match(w.text)), None)
+        if first is not None and (first.dynamic or first.text in _COMPOUND):
+            return command
+    return outside
+
+
+def _read_surely(kind: str, value: str) -> bool:
+    """A word piece that ends where the shell ends it: a closed quote, an escape, or plain text."""
+    if kind == "S":
+        return len(value) > 1 and value.endswith("'")
+    if kind == "D":
+        inner = _PLAIN_SUB.sub("", value[1:-1])
+        return len(value) > 1 and value.endswith('"') and not any(x in inner for x in ("$(", "${", "$[", "`"))
+    if kind == "B":
+        return len(value) == 2 and value != "\\\n"
+    return bool(_PLAIN.fullmatch(value))
+
+
+def _delimiter(command: str, pos: int) -> tuple[str, bool, int] | None:
+    """(delimiter, whether tabs are stripped, where the word ends) after `<<`, or None when it is not quoted."""
+    tabs = command.startswith("-", pos)
+    pos += tabs
+    text, quoted = [], False
+    while pos < len(command):
+        m = _TOK.match(command, pos)
+        kind, value = m.lastgroup, m.group()
+        if kind == "W" and not text:
+            pos = m.end()
+            continue
+        if kind not in ("S", "D", "B", "L", "A"):
+            break
+        if not _read_surely(kind, value) or "$" in value or "\n" in value or (kind == "D" and "\\" in value):
+            return None
+        quoted |= kind != "L"
+        text.append(value[1:-1] if kind in ("S", "D") else value[1:] if kind == "B" else value)
+        pos = m.end()
+    word = "".join(text)
+    return (word, tabs, pos) if quoted and word else None
+
+
+def _body_end(command: str, pos: int, delimiter: str, tabs: bool) -> int | None:
+    """Where the text after the delimiter's own line starts, or None when no line ends the body."""
+    while pos < len(command):
+        end = command.find("\n", pos)
+        end = len(command) if end < 0 else end
+        line = command[pos:end]
+        if (line.lstrip("\t") if tabs else line) == delimiter:
+            return min(end + 1, len(command))
+        pos = end + 1
+    return None
+
+
+def _only_reads(pipeline: str) -> bool:
+    """Every command in a here-document's pipeline is one that does not run its input as shell."""
+    for words in segments(pipeline):
+        names = [w.text for w in words[:2] if not w.dynamic]
+        if words[0].dynamic or not (names[0] in BODY_READERS or names == ["git", "commit"]):
+            return False
+    return True
 
 
 # ---- options -----------------------------------------------------------------------------
@@ -1552,9 +1683,18 @@ def _may_be_gh(rest: list[Word]) -> bool:
     return j < len(rest) and rest[j].text == GROUP_REFUSALS[group][0]
 
 
+def check_built_word(words: list[Word], ctx: Ctx) -> None:
+    """A command word the shell builds, before a push or another word it builds, may spell a push."""
+    first = next((j for j, x in enumerate(words) if not _ASSIGNMENT.match(x.text)), None)
+    if first is None or not words[first].dynamic or _may_be_gh(words[first + 1:]):
+        return
+    if (_PUSHY.search(words[first].text) or any(x.dynamic or x.text == "push" for x in words[first + 1:])) \
+            and (_PUSHY.search(ctx.command) or _DEFINES_VARS.search(ctx.command)):
+        ctx.unknown("a command word the shell builds is followed by a push or by words it builds")
+
+
 def check_segment(words: list[Word], ctx: Ctx) -> None:
     appends = False  # an earlier word (xargs, parallel) adds arguments the guard never sees
-    first = next((j for j, x in enumerate(words) if not _ASSIGNMENT.match(x.text)), len(words))
     for k, w in enumerate(words):
         name = _ASSIGNMENT.sub("", w.text) if not ctx.strict else w.text
         base = posixpath.basename(name)
@@ -1576,9 +1716,6 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
             check_git([Word("push", False), *rest], words[:k], ctx)
         elif not w.dynamic and base in ("git-send-pack", "git-http-push", "git-subtree"):
             ctx.unknown(f"`{base}` writes remote refs this guard does not read")
-        elif w.dynamic and k == first and (_PUSHY.search(w.text) or any(x.dynamic or x.text == "push" for x in rest)) \
-                and (_PUSHY.search(ctx.command) or _DEFINES_VARS.search(ctx.command)):
-            ctx.unknown("a command word the shell builds is followed by a push or by words it builds")
         elif not w.dynamic and base in APPENDERS:
             appends = True
         elif not w.dynamic and base == "env":
@@ -1708,10 +1845,16 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
     The naive pass runs only when something in the command can run quoted text, so a comment or
     a commit message that mentions a refused command is not read as one.
     """
-    if ctx.strict and _BUILT_COMMAND_WORD.search(command):
-        ctx.unknown("a command word assembled from a substitution and other characters")
     naive = naive_segments(command)
     passes = [(False, naive)] if not ctx.strict else [(True, parsed if parsed is not None else segments(command))]
+    if ctx.strict:
+        # These two rules refuse what a line looks like, so they skip a body the shell never runs. Only the
+        # command as given is read that way: nested text is here because something runs it.
+        outside = outside_quoted_bodies(command) if command == ctx.command else command
+        if _BUILT_COMMAND_WORD.search(outside):
+            ctx.unknown("a command word assembled from a substitution and other characters")
+        for words in passes[0][1] if outside == command else segments(outside):
+            check_built_word(words, ctx)
     if ctx.strict and runs_text(command, naive):
         passes.append((False, naive))
     for strict, segs in passes:

@@ -230,3 +230,17 @@ Each is a reason the server stays the boundary.
 
 - [ADR 0055](0055-guard-github-refuses-deleting-runs-and-dispatching-workflows.md) adds deleting a workflow run or its logs, and dispatching a workflow, to what this guard refuses.
 - [ADR 0063](0063-the-plan-run-enforcement-gate.md) adds, for plan runs, the writes to a `plan/*` ref and the closing of a plan PR (E12, E14–E17, E19), and reads the push command. It also changes "Not refused here: merging a pull request": a merge (`gh pr merge`, `PUT …/pulls/<n>/merge`) now has its base read, because a merge into a `plan/*` base writes that ref, and one whose base cannot be read refuses. Whether a merge is allowed stays the merge gate's.
+- **2026-12-25: a quoted here-document's body is text to the two shell-built-word rules.**
+  - **Context.** Python written with `cat > t.py <<'EOF'` was refused as "a command word the shell builds": a
+    line such as `assert total([1, 2], [3])` looks like a glob followed by globs. No GitHub write was near it.
+  - **Decision.** The rules on a command word the shell builds (ADR 0063) and on one assembled from a
+    substitution skip the body when its delimiter is quoted, its pipeline holds only `cat`, `tee`, Python,
+    `git commit` or a read-only filter, and nothing else in the command could run it: no shell, `eval` or
+    `source`, no group, subshell, loop or wrapper, and no command word the shell builds. In any doubt the body
+    is read as before. Every other rule still reads it, so a body naming `gh pr create` is still refused.
+  - **Rejected.** Dropping the body for every rule: a script that names a refused command would pass. Telling
+    the agent to use a file-writing tool: the refusal names a GitHub write, so it stops the work instead.
+  - **Consequence.** A script written this way and run later in the command by its path is not caught by these
+    two rules; a script is already a residual above.
+  - **Measured.** Replaying the session that hit this: the two rules refused three distinct commands before, all
+    without a GitHub write, and one after (its shape is in doubt). Reading a 140 KB body takes about 1 ms.

@@ -43,6 +43,9 @@ class TextInAQuotedHeredoc(Cases):
     def test_two_heredocs_in_one_command_pass(self):
         self.passes(f"cat > a <<'A'\n{PYTHON}A\ncat > b <<'B'\n{PYTHON}B\ngit status\n")
 
+    def test_other_commands_before_it_on_its_line_pass(self):
+        self.passes(f"D=/tmp/x; mkdir -p $D && sed -n 1p a; cat > t.py <<'EOF'; echo ok\n{PYTHON}EOF\ngit status\n")
+
     def test_a_balanced_substitution_beside_it_passes(self):
         self.passes(f'echo "$(basename x)"\ncat > t.py <<\'EOF\'\n{PYTHON}EOF\ngit status\n')
 
