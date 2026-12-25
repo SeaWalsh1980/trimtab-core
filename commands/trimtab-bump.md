@@ -61,6 +61,31 @@ dropped and, if the project cannot comply, raised upstream.
 
 ## 3. Open the draft PR
 
+**Who pushes.** Some projects restrict the lock file with a push ruleset, and
+then only the operator can push the bump. Read the restricted paths first,
+with the default branch written out:
+
+```bash
+gh api 'repos/{owner}/{repo}/rules/branches/<default branch>' \
+  --jq '.[] | select(.type == "file_path_restriction") | .parameters.restricted_file_paths[]'
+```
+
+If a path or pattern it prints covers `.claude/trimtab.json`, run the block
+below only as far as the commit, ending with `trimtab ids --staged && git
+commit …`. Then give the operator the branch, the commit and the body file to
+push and open as a draft themselves, and run the read-back once they give the
+PR's number. If the read fails, or the push is refused for a restricted path,
+do the same: never try another route to push it.
+
+**Whether the review loop can run.** Where the write guards refuse the lock,
+the operator relaunches with `HOOK_ALLOW_HARNESS=1`. That also switches off
+the record of which session made a commit, so `trimtab review-round status`
+reports the loop as not enforced, and a later session without the override
+gets a report-only stop on that commit. This is by design: do not remake the
+commit to get round it. Run the passes `/review-triage` selects, report only,
+and ask the operator whether to open the PR marked **UNREVIEWED**. If they say
+yes, say so and why at the top of the body.
+
 On a new branch from the default branch (`trimtab/bump-<new short SHA>`):
 
 ```bash
