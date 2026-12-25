@@ -161,7 +161,47 @@ def _dq_parts(body: str) -> tuple[str, bool, list[str]]:
 
 
 def segments(command: str) -> list[list[Word]]:
-    """The command's simple commands as words, by the quote-aware pass."""
+    """The command's simple commands as words, by the quote-aware pass.
+
+    A here-document's lines are read as commands, since a shell may run them. A quote in one ends with the body,
+    though, so the text outside the bodies is read on its own as well and adds what such a quote would hide.
+    """
+    found = _tokenise(command)
+    outside = without_bodies(command)
+    if outside == command:
+        return found
+    seen = {tuple(words) for words in found}
+    return found + [words for words in _tokenise(outside) if tuple(words) not in seen]
+
+
+def without_bodies(command: str) -> str:
+    """The command without its here-documents' bodies, quoted or not, as near as the tokeniser can tell.
+
+    For finding more commands only: a rule that skips a body needs `outside_quoted_bodies`, which has to be sure.
+    """
+    kept: list[str] = []
+    pending: list[tuple[str, bool, bool]] = []
+    pos = kept_from = 0
+    while "<<" in command and pos < len(command):
+        m = _TOK.match(command, pos)
+        kind, value, pos = m.lastgroup, m.group(), m.end()
+        if kind == "R" and value.lstrip("0123456789") == "<<":
+            opened = _heredoc_word(command, pos)
+            if opened is not None:
+                word, quoted, tabs, pos = opened
+                pending.append((word, tabs, not quoted))
+        elif kind == "O" and value == "\n" and pending:
+            for word, tabs, joins in pending:
+                end = _body_end(command, pos, word, tabs, joins)
+                if end is not None:  # else nothing ends it: a shift in arithmetic, or a body to the end
+                    kept.append(command[kept_from:pos])
+                    kept_from = pos = end
+            pending = []
+    return "".join(kept) + command[kept_from:]
+
+
+def _tokenise(command: str) -> list[list[Word]]:
+    """One reading of the text as simple commands; a quoted substitution's commands follow the rest."""
     segs: list[list[Word]] = []
     nested: list[list[Word]] = []
     words: list[Word] = []
@@ -285,7 +325,7 @@ def outside_quoted_bodies(command: str) -> str:
     # `segments` joins every line ending in a backslash; the shell does not after a comment or an escaped one.
     if "\\\n" in outside or runs_text(outside, naive_segments(outside)):
         return command
-    for words in segments(outside):
+    for words in _tokenise(outside):
         first = next((w for w in words if not _ASSIGNMENT.match(w.text)), None)
         if first is not None and (first.dynamic or first.text in _COMPOUND):
             return command
@@ -306,6 +346,15 @@ def _read_surely(kind: str, value: str) -> bool:
 
 def _delimiter(command: str, pos: int) -> tuple[str, bool, int] | None:
     """(delimiter, whether tabs are stripped, where the word ends) after `<<`, or None when it is not quoted."""
+    opened = _heredoc_word(command, pos)
+    if opened is None or not opened[1] or not _PLAIN_DELIMITER.fullmatch(opened[0]):
+        return None
+    word, _, tabs, end = opened
+    return word, tabs, end
+
+
+def _heredoc_word(command: str, pos: int) -> tuple[str, bool, bool, int] | None:
+    """(delimiter, whether it is quoted, whether tabs are stripped, where the word ends) after `<<`."""
     tabs = command.startswith("-", pos)
     pos += tabs
     text, quoted = [], False
@@ -323,16 +372,23 @@ def _delimiter(command: str, pos: int) -> tuple[str, bool, int] | None:
         text.append(value[1:-1] if kind in ("S", "D") else value[1:] if kind == "B" else value)
         pos = m.end()
     word = "".join(text)
-    return (word, tabs, pos) if quoted and _PLAIN_DELIMITER.fullmatch(word) else None
+    return (word, quoted, tabs, pos) if text else None
 
 
-def _body_end(command: str, pos: int, delimiter: str, tabs: bool) -> int | None:
-    """Where the text after the delimiter's own line starts, or None when no line ends the body."""
+def _body_end(command: str, pos: int, delimiter: str, tabs: bool, joins: bool = False) -> int | None:
+    """Where the text after the delimiter's own line starts, or None when no line ends the body.
+
+    With `joins` (an unquoted delimiter) a line ending in an odd number of backslashes continues on the next.
+    """
+    start = ""
     while pos < len(command):
         end = command.find("\n", pos)
         end = len(command) if end < 0 else end
-        line = command[pos:end]
-        if (line.lstrip("\t") if tabs else line) == delimiter:
+        line = start + command[pos:end]
+        start = ""
+        if joins and (len(line) - len(line.rstrip("\\"))) % 2:
+            start = line[:-1]
+        elif (line.lstrip("\t") if tabs else line) == delimiter:
             return min(end + 1, len(command))
         pos = end + 1
     return None
@@ -340,7 +396,7 @@ def _body_end(command: str, pos: int, delimiter: str, tabs: bool) -> int | None:
 
 def _only_reads(pipeline: str) -> bool:
     """Every command in a here-document's pipeline is one that does not run its input as shell."""
-    for words in segments(pipeline):
+    for words in _tokenise(pipeline):
         names = [w.text for w in words[:2] if not w.dynamic]
         if words[0].dynamic or not (names[0] in BODY_READERS or names == ["git", "commit"]):
             return False
@@ -1857,7 +1913,7 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
         outside = outside_quoted_bodies(command) if command == ctx.command else command
         if _BUILT_COMMAND_WORD.search(outside):
             ctx.unknown("a command word assembled from a substitution and other characters")
-        for words in passes[0][1] if outside == command else segments(outside):
+        for words in passes[0][1] if outside == command else _tokenise(outside):
             check_built_word(words, ctx)
     if ctx.strict and runs_text(command, naive):
         passes.append((False, naive))
