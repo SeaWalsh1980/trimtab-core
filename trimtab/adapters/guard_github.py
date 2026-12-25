@@ -96,7 +96,8 @@ _COMPOUND = {"{", "}", "if", "then", "elif", "else", "fi", "for", "while", "unti
              "nice", "nohup", "timeout", "setsid", "stdbuf", "trap"}
 # An unquoted piece whose end is sure: no `${`, `$[`, `$'` or subscript, which can hold quotes and newlines.
 _PLAIN = re.compile(r"(?:[A-Za-z0-9_./:=,@%+~^#!{}*?\]-]|\$[A-Za-z0-9_@?#])+")
-_PLAIN_SUB = re.compile(r"\$\([^()\"'`\\$]*\)")  # a substitution holding no quote, escape or expansion
+# A one-line substitution holding no quote, escape, expansion or comment.
+_PLAIN_SUB = re.compile(r"\$\([^()\"'`\\$#\n]*\)")
 # The most a request file may hold; a larger one is refused, not read.
 MAX_FILE = 1 << 20
 # Seconds before the adapter gives up and blocks, inside the hook's 10 s timeout (a timeout
@@ -235,10 +236,12 @@ def outside_quoted_bodies(command: str) -> str:
     pending: list[tuple[str, bool]] = []  # the here-documents this line opened: delimiter, tabs stripped
     pos = kept_from = pipeline = 0        # `pipeline`: where the current pipeline starts
     feeds = False                         # the current pipeline opened a here-document
-    last = ""                             # the line's last operator, while no word follows it
+    last = kind = ""                      # `last`: the line's last operator, while no word follows it
     while pos < len(command):
         m = _TOK.match(command, pos)
-        kind, value, pos = m.lastgroup, m.group(), m.end()
+        before, kind, value, pos = kind, m.lastgroup, m.group(), m.end()
+        if kind == "C" and before == "B":  # `\ #`: the blank is part of a word, so this is no comment
+            return command
         if kind in ("W", "C"):
             continue
         if kind == "R":

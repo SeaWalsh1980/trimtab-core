@@ -90,6 +90,12 @@ class StillRefused(Cases):
             "echo \"$(echo \"<<'EOF'\")\"", "echo \"${x:-\"<<'EOF'\"}\"", "echo ${x:-<<'EOF'}",
             "cat $'a\\' <<'EOF' $'b\\'", "echo `echo <<'EOF'`", "echo $[1<<'EOF']", "a[1<<'EOF']=1")))
 
+    def test_a_hash_after_an_escaped_blank_or_operator_starts_no_comment(self):
+        self.refuses(BUILT, *(f"echo {c}#'\ncat <<'EOF' #'\n$G push origin x\nEOF\n" for c in ("\\ ", "\\;", "\\|")))
+
+    def test_a_comment_inside_a_quoted_substitution_hides_its_closing_parenthesis(self):
+        self.refuses(BUILT, "echo \"$(: # )\n: \"\ncat <<'EOF'\n#\"\n$G push origin x\n)\"\nEOF\n")
+
     def test_a_line_after_the_delimiter_that_ends_the_body(self):
         self.refuses(BUILT, "cat > a <<'EOF'\ntext\nEOF\n$G push origin x\nEOF\n",
                      "cat > a <<-'EOF'\ntext\n\tEOF\n$G push origin x\nEOF\n",

@@ -240,7 +240,9 @@ Each is a reason the server stays the boundary.
     is read as before. Every other rule still reads it, so a body naming `gh pr create` is still refused.
   - **Rejected.** Dropping the body for every rule: a script that names a refused command would pass. Telling
     the agent to use a file-writing tool: the refusal names a GitHub write, so it stops the work instead.
-  - **Consequence.** A script written this way and run later in the command by its path is not caught by these
-    two rules; a script is already a residual above.
+  - **Consequence.** These two rules no longer see a body written to a file that a shell runs later: a script run
+    by its path, a shell startup file, a git hook. Nor do they see one given to Python, which can start a
+    process. A file-writing tool could already write each of these unseen, and a script and an interpreter are
+    residuals above. No list of file names is kept: any other name would pass it.
   - **Measured.** Replaying the session that hit this: the two rules refused three distinct commands before, all
     without a GitHub write, and one after (its shape is in doubt). Reading a 140 KB body takes about 1 ms.
