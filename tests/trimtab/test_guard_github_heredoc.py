@@ -164,6 +164,10 @@ class CommandsAfterABody(Cases):
         self.refuses(*(f"{shift}; cat <<'EOF'\ndon't\n2\nEOF\n{self.CREATE}\n" for shift in
                        ("x=$((1<<2))", "((x=1<<2))", 'x="$((1<<2))"')))
 
+    def test_nested_subshells_are_not_arithmetic(self):
+        self.refuses(*(f"{start}((true); (cat <<{word}))\ndon't\nEOF\n{self.CREATE} # '\n"
+                       for start in ("", "x=$") for word in ("'EOF'", "EOF")))
+
     def test_two_bodies_with_a_quote_in_each(self):
         self.refuses(f"cat > a <<'A' > b <<'B'\ndon't\nA\nit's x' y'\nB\n{self.CREATE}\n",
                      f"cat > a <<'A'\ndon't\nA\ncat > b <<'B'\nwon't'\nB\n{self.CREATE}\n")

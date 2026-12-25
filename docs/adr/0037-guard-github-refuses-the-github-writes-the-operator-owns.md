@@ -258,6 +258,8 @@ Each is a reason the server stays the boundary.
   - **Rejected.** Reading only the text outside the bodies: a body a shell runs would go unread. Refusing any
     command whose body holds a lone quote: ordinary prose has them.
   - **Consequence.** It only adds refusals. Double quotes nested in a double-quoted substitution are still read
-    as ending it, as `_dq_parts` says.
+    as ending it, as `_dq_parts` says. The second reading is not a shell parser either: a `case` inside a
+    substitution, a shift in arithmetic over several lines or a delimiter in mixed quoting can still mislead it.
+    Those take deliberate evasion, which the server still stops.
   - **Measured.** Of 1,045 past commands holding a here-document, one is newly refused, for a push after the body
     that the guard had not seen.

@@ -99,6 +99,8 @@ _PLAIN = re.compile(r"(?:[A-Za-z0-9_./:=,@%+~^#!{}*?\]-]|\$[A-Za-z0-9_@?#])+")
 _PLAIN_SUB = re.compile(r"\$\([A-Za-z0-9_./:=,@%+ -]*\)")  # a substitution of one command in plain words
 _PLAIN_DELIMITER = re.compile(r"[A-Za-z0-9_.-]+")
 _IN_DOUBLE = re.compile(r"[^\"\\$`]+|\\[\s\S]?|\$\(|[\s\S]")  # the pieces of a double-quoted string
+# The rest of `((…))` on one line: no quotes, and parentheses that balance, nested once at most.
+_ARITHMETIC = re.compile(r"\((?:[^()\n'\"`\\]|\([^()\n'\"`\\]*\))*+\)\)")
 # A delimiter spelled with ANSI-C escapes (`<<$'E\x46'`): the line that ends its body is not read.
 _ESCAPED_DELIMITER = re.compile(r"<<-?[ \t]*[^\s;&|<>()]*\$'[^'\n]*\\")
 # The most a request file may hold; a larger one is refused, not read.
@@ -372,11 +374,9 @@ def _read_surely(kind: str, value: str) -> bool:
 
 
 def _arithmetic_end(command: str, pos: int) -> int | None:
-    """After an opening parenthesis: where `((…))` on one line ends, or None when this is no arithmetic."""
-    if not command.startswith("(", pos):
-        return None
-    end = command.find("))", pos)
-    return None if end < 0 or "\n" in command[pos:end] else end + 2
+    """After an opening parenthesis: where `((…))` ends, or None when this is no arithmetic (nested subshells)."""
+    m = _ARITHMETIC.match(command, pos)
+    return m.end() if m else None
 
 
 def _delimiter(command: str, pos: int) -> tuple[str, bool, int] | None:
