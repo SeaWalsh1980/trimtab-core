@@ -98,6 +98,9 @@ _COMPOUND = {"{", "}", "if", "then", "elif", "else", "fi", "for", "while", "unti
 _PLAIN = re.compile(r"(?:[A-Za-z0-9_./:=,@%+~^#!{}*?\]-]|\$[A-Za-z0-9_@?#])+")
 _PLAIN_SUB = re.compile(r"\$\([A-Za-z0-9_./:=,@%+ -]*\)")  # a substitution of one command in plain words
 _PLAIN_DELIMITER = re.compile(r"[A-Za-z0-9_.-]+")
+_IN_DOUBLE = re.compile(r"[^\"\\$`]+|\\[\s\S]?|\$\(|[\s\S]")  # the pieces of a double-quoted string
+# A delimiter spelled with ANSI-C escapes (`<<$'E\x46'`): the line that ends its body is not read.
+_ESCAPED_DELIMITER = re.compile(r"<<-?[ \t]*[^\s;&|<>()]*\$'[^'\n]*\\")
 # The most a request file may hold; a larger one is refused, not read.
 MAX_FILE = 1 << 20
 # Seconds before the adapter gives up and blocks, inside the hook's 10 s timeout (a timeout
@@ -178,22 +181,46 @@ def without_bodies(command: str) -> str:
     """The command without its here-documents' bodies, quoted or not, as near as the tokeniser can tell.
 
     For finding more commands only: a rule that skips a body needs `outside_quoted_bodies`, which has to be sure.
+    Quotes and substitutions are followed as they nest, since a body in `"$(…)"` may hold double quotes.
     """
     kept: list[str] = []
     pending: list[tuple[str, bool, bool]] = []
+    unended: set[tuple[str, bool, bool]] = set()  # no line ends these, so none is looked for again
+    closers: list[str] = []  # what closes each open double quote, parenthesis and backquote, innermost last
     pos = kept_from = 0
     while "<<" in command and pos < len(command):
-        m = _TOK.match(command, pos)
+        quoted_text = bool(closers) and closers[-1] == '"'
+        m = (_IN_DOUBLE if quoted_text or command[pos] == '"' else _TOK).match(command, pos)
         kind, value, pos = m.lastgroup, m.group(), m.end()
-        if kind == "R" and value.lstrip("0123456789") == "<<":
+        if value == '"':
+            closers.pop() if quoted_text else closers.append('"')
+        elif value == "`":
+            if value in closers:
+                del closers[closers.index(value):]
+            else:
+                closers.append(value)
+        elif value == "$(" or (kind == "O" and value == "("):
+            end = _arithmetic_end(command, pos)
+            if end is None:
+                closers.append(")")
+            else:
+                pos = end
+        elif quoted_text:
+            continue
+        elif value == ")":
+            if closers and closers[-1] == ")":
+                closers.pop()
+        elif kind == "R" and value.lstrip("0123456789") == "<<":
             opened = _heredoc_word(command, pos)
             if opened is not None:
                 word, quoted, tabs, pos = opened
                 pending.append((word, tabs, not quoted))
         elif kind == "O" and value == "\n" and pending:
-            for word, tabs, joins in pending:
-                end = _body_end(command, pos, word, tabs, joins)
-                if end is not None:  # else nothing ends it: a shift in arithmetic, or a body to the end
+            for opened in pending:
+                end = None if opened in unended else _body_end(command, pos, *opened)
+                if end is None:  # a shift in arithmetic, or a body to the end of the command
+                    unended.add(opened)
+                else:
                     kept.append(command[kept_from:pos])
                     kept_from = pos = end
             pending = []
@@ -344,12 +371,22 @@ def _read_surely(kind: str, value: str) -> bool:
     return bool(_PLAIN.fullmatch(value))
 
 
+def _arithmetic_end(command: str, pos: int) -> int | None:
+    """After an opening parenthesis: where `((…))` on one line ends, or None when this is no arithmetic."""
+    if not command.startswith("(", pos):
+        return None
+    end = command.find("))", pos)
+    return None if end < 0 or "\n" in command[pos:end] else end + 2
+
+
 def _delimiter(command: str, pos: int) -> tuple[str, bool, int] | None:
     """(delimiter, whether tabs are stripped, where the word ends) after `<<`, or None when it is not quoted."""
     opened = _heredoc_word(command, pos)
-    if opened is None or not opened[1] or not _PLAIN_DELIMITER.fullmatch(opened[0]):
+    if opened is None:
         return None
-    word, _, tabs, end = opened
+    word, quoted, tabs, end = opened
+    if not quoted or not _PLAIN_DELIMITER.fullmatch(word) or re.search(r"[$\n]", command[pos:end]):
+        return None
     return word, tabs, end
 
 
@@ -366,11 +403,19 @@ def _heredoc_word(command: str, pos: int) -> tuple[str, bool, bool, int] | None:
             continue
         if kind not in ("S", "D", "B", "L", "A"):
             break
-        if kind in ("S", "D") and not _read_surely(kind, value):
+        pos = m.end()
+        if kind in ("S", "D") and (len(value) < 2 or value[-1] != value[0]):
             return None
         quoted |= kind != "L"
-        text.append(value[1:-1] if kind in ("S", "D") else value[1:] if kind == "B" else value)
-        pos = m.end()
+        if kind == "D":
+            value = re.sub(r'\\(?:\n|([\\"$`]))', lambda e: e.group(1) or "", value[1:-1])
+        elif kind == "S":
+            value = value[1:-1]
+        elif kind == "B":
+            value = value[1:]
+        elif value.endswith("$") and command[pos:pos + 1] in ("'", '"'):  # $'EOF' and $"EOF" both end at EOF
+            value = value[:-1]
+        text.append(value)
     word = "".join(text)
     return (word, quoted, tabs, pos) if text else None
 
@@ -1908,6 +1953,8 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
     naive = naive_segments(command)
     passes = [(False, naive)] if not ctx.strict else [(True, parsed if parsed is not None else segments(command))]
     if ctx.strict:
+        if _ESCAPED_DELIMITER.search(command):
+            ctx.unknown("a here-document's delimiter is spelled with escapes")
         # These two rules refuse what a line looks like, so they skip a body the shell never runs. Only the
         # command as given is read that way: nested text is here because something runs it.
         outside = outside_quoted_bodies(command) if command == ctx.command else command

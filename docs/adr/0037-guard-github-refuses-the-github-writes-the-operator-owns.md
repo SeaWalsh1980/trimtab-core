@@ -248,3 +248,16 @@ Each is a reason the server stays the boundary.
     without a GitHub write, and one after (its shape is in doubt). Reading a 140 KB body takes about 1 ms.
     Of about 16,000 random commands that newly pass, run in bash with a harmless marker in place of the push,
     none ran it; the same check found a spelling that did in an earlier draft of the change.
+- **2026-12-25: the text after a here-document is also read on its own.**
+  - **Context.** The guard read a body as part of the command, so a lone quote in it (`don't`) joined with
+    whatever followed. A refused command after the body was then read as quoted text, and passed.
+  - **Decision.** The command is read as before, and once more without its here-documents' bodies; commands
+    found only by the second reading are judged too. It covers quoted and unquoted delimiters, and bodies in
+    groups, loops, nested shells and quoted substitutions. A delimiter spelled with ANSI-C escapes
+    (`<<$'E\x46'`) is refused.
+  - **Rejected.** Reading only the text outside the bodies: a body a shell runs would go unread. Refusing any
+    command whose body holds a lone quote: ordinary prose has them.
+  - **Consequence.** It only adds refusals. Double quotes nested in a double-quoted substitution are still read
+    as ending it, as `_dq_parts` says.
+  - **Measured.** Of 1,045 past commands holding a here-document, one is newly refused, for a push after the body
+    that the guard had not seen.

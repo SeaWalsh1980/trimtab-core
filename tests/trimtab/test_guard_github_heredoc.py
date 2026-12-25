@@ -150,6 +150,20 @@ class CommandsAfterABody(Cases):
         self.refuses(f"{{\n{body}}}", f"(\n{body})", f"for x in 1; do\n{body}done", f"if true; then\n{body}fi",
                      f"x=$(date)\n{body}", f'echo "$({body})"', f"[ -f a ] || true\n{body}", f"sudo true\n{body}")
 
+    def test_a_body_with_double_quotes_inside_a_quoted_substitution(self):
+        body = "$(cat <<'EOF'\nsay \"don't\" now\nEOF\n)"
+        self.refuses(f'x="{body}"\n{self.CREATE}\n', f'echo "a {body} b" c\n{self.CREATE}\n',
+                     f'echo "$(echo "{body}")"\n{self.CREATE}\n', f'git commit -m "{body}" && {self.CREATE}\n',
+                     f'echo "a \\" {body}"\n{self.CREATE}\n', f'echo "`cat <<X\n"don\'t"\nX\n`"\n{self.CREATE}\n')
+
+    def test_a_delimiter_in_an_unusual_quote(self):
+        self.refuses(*(f"cat <<{word}\ndon't\n{end}\n{self.CREATE}\n" for word, end in
+                       (("$'EOF'", "EOF"), ('$"EOF"', "EOF"), ('"E\\"F"', 'E"F'), ("$'E\\x46'", "EF"))))
+
+    def test_a_shift_in_arithmetic_opens_no_body(self):
+        self.refuses(*(f"{shift}; cat <<'EOF'\ndon't\n2\nEOF\n{self.CREATE}\n" for shift in
+                       ("x=$((1<<2))", "((x=1<<2))", 'x="$((1<<2))"')))
+
     def test_two_bodies_with_a_quote_in_each(self):
         self.refuses(f"cat > a <<'A' > b <<'B'\ndon't\nA\nit's x' y'\nB\n{self.CREATE}\n",
                      f"cat > a <<'A'\ndon't\nA\ncat > b <<'B'\nwon't'\nB\n{self.CREATE}\n")
@@ -158,6 +172,10 @@ class CommandsAfterABody(Cases):
         for after in ("git status", f"{self.CREATE} --draft", "gh pr view 1", "git commit -m 'gh pr create'"):
             with self.subTest(after):
                 self.allowed(f"cat > a <<'EOF'\ndon't\nEOF\n{after}\n", git=ON_MAIN, facts=NoFacts())
+
+    def test_a_draft_whose_body_is_a_heredoc_with_quotes_in_it_passes(self):
+        self.allowed(f"{self.CREATE} --draft --body \"$(cat <<'EOF'\nsay \"don't\" now\nEOF\n)\"\n", git=ON_MAIN,
+                     facts=NoFacts())
 
 
 if __name__ == "__main__":
