@@ -119,5 +119,68 @@ class StillRefused(Cases):
         self.refuses(BUILT, "cat > a <<'EOF'\n$G push origin x\n")
 
 
+class CommandsAfterABody(Cases):
+    """A quote in a body ends with the body, so it hides nothing that follows."""
+
+    CREATE = "gh pr create --title t"
+
+    def refuses(self, *commands):
+        for cmd in commands:
+            with self.subTest(cmd):
+                self.refused(cmd, "", git=ON_MAIN, facts=NoFacts())
+
+    def test_a_lone_quote_in_the_body_hides_no_command_after_it(self):
+        self.refuses(*(f"cat > a <<'EOF'\n{text}\nEOF\n{self.CREATE}\n" for text in
+                       ("don't", 'say "hi', "it's `x", "a $'b", "'\"'", "don't \\")))
+
+    def test_every_refused_write_after_the_body_is_read(self):
+        self.refuses(*(f"cat > a <<'EOF'\ndon't\nEOF\n{cmd}\n" for cmd in
+                       ("gh pr review 1 --approve", "gh workflow run cd.yml", "gh run delete 1",
+                        "X=1 gh pr create", "cd x && gh pr create", "G=gh; $G pr create")))
+
+    def test_a_body_whose_delimiter_is_not_quoted(self):
+        self.refuses(f"cat > a <<EOF\ndon't\nEOF\n{self.CREATE}\n",
+                     f"cat > a <<-EOF\n\tdon't\n\tEOF\n{self.CREATE}\n")
+
+    def test_an_unquoted_body_line_ending_in_a_backslash_joins_the_next(self):
+        self.refuses(f"cat > a <<EOF\ndon't \\\nEOF\nEOF\n{self.CREATE}\n")
+
+    def test_a_body_inside_a_group_a_loop_or_a_nested_shell(self):
+        body = f"cat > a <<'EOF'\ndon't\nEOF\n{self.CREATE}\n"
+        self.refuses(f"{{\n{body}}}", f"(\n{body})", f"for x in 1; do\n{body}done", f"if true; then\n{body}fi",
+                     f"x=$(date)\n{body}", f'echo "$({body})"', f"[ -f a ] || true\n{body}", f"sudo true\n{body}")
+
+    def test_a_body_with_double_quotes_inside_a_quoted_substitution(self):
+        body = "$(cat <<'EOF'\nsay \"don't\" now\nEOF\n)"
+        self.refuses(f'x="{body}"\n{self.CREATE}\n', f'echo "a {body} b" c\n{self.CREATE}\n',
+                     f'echo "$(echo "{body}")"\n{self.CREATE}\n', f'git commit -m "{body}" && {self.CREATE}\n',
+                     f'echo "a \\" {body}"\n{self.CREATE}\n', f'echo "`cat <<X\n"don\'t"\nX\n`"\n{self.CREATE}\n')
+
+    def test_a_delimiter_in_an_unusual_quote(self):
+        self.refuses(*(f"cat <<{word}\ndon't\n{end}\n{self.CREATE}\n" for word, end in
+                       (("$'EOF'", "EOF"), ('$"EOF"', "EOF"), ('"E\\"F"', 'E"F'), ("$'E\\x46'", "EF"))))
+
+    def test_a_shift_in_arithmetic_opens_no_body(self):
+        self.refuses(*(f"{shift}; cat <<'EOF'\ndon't\n2\nEOF\n{self.CREATE}\n" for shift in
+                       ("x=$((1<<2))", "((x=1<<2))", 'x="$((1<<2))"')))
+
+    def test_nested_subshells_are_not_arithmetic(self):
+        self.refuses(*(f"{start}((true); (cat <<{word}))\ndon't\nEOF\n{self.CREATE} # '\n"
+                       for start in ("", "x=$") for word in ("'EOF'", "EOF")))
+
+    def test_two_bodies_with_a_quote_in_each(self):
+        self.refuses(f"cat > a <<'A' > b <<'B'\ndon't\nA\nit's x' y'\nB\n{self.CREATE}\n",
+                     f"cat > a <<'A'\ndon't\nA\ncat > b <<'B'\nwon't'\nB\n{self.CREATE}\n")
+
+    def test_allowed_commands_after_the_body_still_pass(self):
+        for after in ("git status", f"{self.CREATE} --draft", "gh pr view 1", "git commit -m 'gh pr create'"):
+            with self.subTest(after):
+                self.allowed(f"cat > a <<'EOF'\ndon't\nEOF\n{after}\n", git=ON_MAIN, facts=NoFacts())
+
+    def test_a_draft_whose_body_is_a_heredoc_with_quotes_in_it_passes(self):
+        self.allowed(f"{self.CREATE} --draft --body \"$(cat <<'EOF'\nsay \"don't\" now\nEOF\n)\"\n", git=ON_MAIN,
+                     facts=NoFacts())
+
+
 if __name__ == "__main__":
     unittest.main()
