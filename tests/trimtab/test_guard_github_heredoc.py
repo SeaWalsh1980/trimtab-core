@@ -119,5 +119,46 @@ class StillRefused(Cases):
         self.refuses(BUILT, "cat > a <<'EOF'\n$G push origin x\n")
 
 
+class CommandsAfterABody(Cases):
+    """A quote in a body ends with the body, so it hides nothing that follows."""
+
+    CREATE = "gh pr create --title t"
+
+    def refuses(self, *commands):
+        for cmd in commands:
+            with self.subTest(cmd):
+                self.refused(cmd, "", git=ON_MAIN, facts=NoFacts())
+
+    def test_a_lone_quote_in_the_body_hides_no_command_after_it(self):
+        self.refuses(*(f"cat > a <<'EOF'\n{text}\nEOF\n{self.CREATE}\n" for text in
+                       ("don't", 'say "hi', "it's `x", "a $'b", "'\"'", "don't \\")))
+
+    def test_every_refused_write_after_the_body_is_read(self):
+        self.refuses(*(f"cat > a <<'EOF'\ndon't\nEOF\n{cmd}\n" for cmd in
+                       ("gh pr review 1 --approve", "gh workflow run cd.yml", "gh run delete 1",
+                        "X=1 gh pr create", "cd x && gh pr create", "G=gh; $G pr create")))
+
+    def test_a_body_whose_delimiter_is_not_quoted(self):
+        self.refuses(f"cat > a <<EOF\ndon't\nEOF\n{self.CREATE}\n",
+                     f"cat > a <<-EOF\n\tdon't\n\tEOF\n{self.CREATE}\n")
+
+    def test_an_unquoted_body_line_ending_in_a_backslash_joins_the_next(self):
+        self.refuses(f"cat > a <<EOF\ndon't \\\nEOF\nEOF\n{self.CREATE}\n")
+
+    def test_a_body_inside_a_group_a_loop_or_a_nested_shell(self):
+        body = f"cat > a <<'EOF'\ndon't\nEOF\n{self.CREATE}\n"
+        self.refuses(f"{{\n{body}}}", f"(\n{body})", f"for x in 1; do\n{body}done", f"if true; then\n{body}fi",
+                     f"x=$(date)\n{body}", f'echo "$({body})"', f"[ -f a ] || true\n{body}", f"sudo true\n{body}")
+
+    def test_two_bodies_with_a_quote_in_each(self):
+        self.refuses(f"cat > a <<'A' > b <<'B'\ndon't\nA\nit's x' y'\nB\n{self.CREATE}\n",
+                     f"cat > a <<'A'\ndon't\nA\ncat > b <<'B'\nwon't'\nB\n{self.CREATE}\n")
+
+    def test_allowed_commands_after_the_body_still_pass(self):
+        for after in ("git status", f"{self.CREATE} --draft", "gh pr view 1", "git commit -m 'gh pr create'"):
+            with self.subTest(after):
+                self.allowed(f"cat > a <<'EOF'\ndon't\nEOF\n{after}\n", git=ON_MAIN, facts=NoFacts())
+
+
 if __name__ == "__main__":
     unittest.main()
