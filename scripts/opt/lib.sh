@@ -25,6 +25,9 @@
 #                      the real root shows there.
 #   TRIMTAB_ROOT_OWNER the owner lock.sh gives the protected entries
 #                      (default: root:root)
+#   TRIMTAB_MANAGED_DIR where managed-settings.sh writes Claude Code's managed
+#                      files (default: /etc/claude-code, the path Claude Code
+#                      reads on Linux)
 
 set -euo pipefail
 
@@ -40,13 +43,15 @@ OPT=${OPT%/}
 if [[ "${TRIMTAB_OPT_TEST:-}" == 1 ]]; then
   TRUSTED_UIDS=${TRIMTAB_TRUSTED_UIDS:-0}
   ROOT_OWNER=${TRIMTAB_ROOT_OWNER:-root:root}
+  MANAGED_DIR=${TRIMTAB_MANAGED_DIR:-/etc/claude-code}
   warn "TEST MODE (TRIMTAB_OPT_TEST=1): trusted uids '$TRUSTED_UIDS', lock owner $ROOT_OWNER"
 else
-  for v in TRIMTAB_TRUSTED_UIDS TRIMTAB_ROOT_OWNER; do
+  for v in TRIMTAB_TRUSTED_UIDS TRIMTAB_ROOT_OWNER TRIMTAB_MANAGED_DIR; do
     [[ -z "${!v:-}" ]] || warn "$v is set in your environment and ignored: only the test honours it. Check where it came from (a shell profile?)"
   done
   TRUSTED_UIDS=0
   ROOT_OWNER=root:root
+  MANAGED_DIR=/etc/claude-code
   [[ "$OPT" == /opt/trimtab ]] || warn "TRIMTAB_OPT is set: using $OPT, not /opt/trimtab"
   [[ "$SUDO" == sudo ]] || warn "SUDO is set: privileged steps run as '${SUDO:-(no prefix)}'"
 fi
