@@ -22,7 +22,7 @@ from test_enforcement_recorder import RecorderWorld
 from trimtab import cli, instance, planfacts
 from trimtab.adapters import enforcement_record, plan_gate
 from trimtab.capture.ghapi import GhApi
-from trimtab.enforcement import gate, tools
+from trimtab.enforcement import gate, placing, tools
 from trimtab.planrows import FactsError
 
 TRACKING = "refs/remotes/origin/main"
@@ -440,6 +440,19 @@ class NoPass(Stale):
         self.refused(self.record(self.gh()), "git directory")
         self.assertEqual(contents(elsewhere), before)
 
+    def test_when_the_git_directory_is_another_repositorys_worktree(self):
+        other = self.tmp / "theirs"
+        shutil.copytree(self.proj, other)
+        git(other, "worktree", "add", "-q", str(self.tmp / "their-worktree"), "-b", "theirs")
+        before = contents(other / ".git")
+        shutil.rmtree(self.proj / ".git")
+        (self.proj / ".git").write_text(f"gitdir: {other}/.git/worktrees/their-worktree\n")
+
+        line = self.record(self.gh())
+
+        self.assertIn("does not name this checkout", line)
+        self.assertEqual((self.has_a_pass(), contents(other / ".git")), (False, before))
+
     def test_when_a_link_is_planted_in_a_checkout_whose_path_is_not_text(self):
         self.move_the_checkout(os.fsdecode(b"\xff"))
         inside, outside = self.proj / ".git" / "objects" / "pack", self.tmp / "outside"
@@ -460,7 +473,7 @@ class NoPass(Stale):
         tries = []
         self.after_the_clean_fetch(lambda: tries.append(setattr(self, "bare", self.tmp / "gone.git")))
 
-        with mock.patch.object(enforcement_record, "RETRY_WITHIN", -1, create=True):
+        with mock.patch.object(enforcement_record, "RETRY_WITHIN", -1):
             self.refused(self.record(self.gh()), "gone.git")
 
         self.assertEqual(len(tries), 1)
@@ -518,7 +531,6 @@ class PlacesWhatItHoldsOpen(Stale):
             origin.symlink_to("../heads")
             return True
 
-        from trimtab.enforcement import placing
         with placing.common_directory(self.proj) as common:
             placing.move_ref(common, TRACKING, self.head, swapped_now)
 

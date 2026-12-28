@@ -1693,18 +1693,18 @@ may not run `git fetch` while the gate fails (E21), so nothing it could do broug
 - **The recorder brings `origin/<default>` to the server's head before it writes a pass**, with its history
   (`tools.Git.track`). It does so only once every row is shown. If it cannot, there is no pass, and the status says why.
   Where the server moved or did not answer in between, it judges the rows again and tries once more, since a run is
-  told to stop after one refused retry.
-- **No fetch runs in the checkout**, whose configuration a session can write. git fetches into a new repository, with
-  the clean fetch's pinned configuration, reading the checkout's objects so as not to download them again. The checkout
-  then takes the packs by `index-pack` and the ref by `update-ref`: neither uses a remote, and hooks are pinned off.
-- **The ref moves only to the head the rows were judged at**, only from the value read before the fetch, and never
-  through a symbolic ref to another branch. A shallow or partial clone, grafts or alternates refuse, as they do for
-  every read of history.
-- **What git writes stays in the checkout.** A session can put a link where git keeps its objects, refs or reflogs, and
-  the recorder would write past it, outside the session's own limits. So a link, or a second name for the reflog, at any
-  of those paths refuses. The reflog line carries a fixed name, never the checkout's `user.name`, which is the session's
-  to choose. A hook named in the configuration (`hook.*`, which git 2.54 runs and `core.hooksPath` does not reach) and a
-  ref store other than files refuse too.
+  told to stop after one refused retry. It does not start that try after 90 s, or once a later session has begun.
+- **No git command that writes runs in the checkout**, whose files and configuration a session can change at any moment.
+  git fetches into a new repository, with the clean fetch's pinned configuration, reading the checkout's objects so as
+  not to download them again. `trimtab/enforcement/placing.py` then copies the packs and sets the ref as git's files
+  backend does: the packs' indexes last, and the ref under its `.lock`.
+- **What is written stays in the checkout.** Each directory is opened once, from the one before it and never through a
+  link, so one swapped for a link meanwhile is not the one written to. A linked worktree is accepted only where the
+  repository it names lists this checkout as its worktree; any other `.git` that is not the checkout's own directory
+  refuses. No reflog is written, so none can be turned to another file.
+- **The ref moves only to the head the rows were judged at**, only from the value read before the fetch, and replaces a
+  symbolic ref without following it. A shallow or partial clone, grafts, alternates or a ref store other than files
+  refuse.
 - The guards' next step no longer mentions a `git fetch`, which the report no longer asks for.
 
 **Options rejected.**
@@ -1713,6 +1713,10 @@ may not run `git fetch` while the gate fails (E21), so nothing it could do broug
   configuration names.
 - *Run the fetch in the checkout with pinned options.* A `url.<base>.insteadOf` cannot be pinned off by name, and each
   new git setting that names a command would need its own pin.
+- *Import with `git index-pack` and `git update-ref` in the checkout, after checking it for links.* This was built and
+  reviewed first. `update-ref` appends to a reflog, so a linked reflog took text of the session's choosing outside the
+  checkout, and a linked ref directory took the write to another branch. git 2.54 also runs a hook that the configuration
+  names, which `core.hooksPath` does not reach. A check made first left a moment in which each could still be planted.
 - *Let E13 read the temporary repository.* It would have to outlive the recorder, where the session could write it.
 - *Drop E13's comparison with the server's head.* It is what stops a session moving the ref itself (§5).
 - *Have the guard fetch.* It has 6 s, and refuses when they pass.
@@ -1722,29 +1726,31 @@ network (2026-12-28). The report's own fetch and a whole download were not measu
 
 **Consequences.**
 
-- The recorder now writes to the checkout: objects, one remote-tracking ref, which its linked worktrees share, and that
-  ref's reflog. An ordinary `git fetch` does the same.
-- **A link put in place after the check and before the write is still followed.** What can land there is the server's
-  objects, or two SHAs, a time and a fixed name: nothing a session chose. Closing it would mean writing refs without git.
+- The recorder now writes to the checkout: packs, and one remote-tracking ref, which its linked worktrees share. An
+  ordinary `git fetch` does the same, but this move has no reflog entry.
+- **`placing` depends on how git's files backend stores a ref and a pack.** Another ref store refuses, and the ref and
+  its commit are read back through git before a pass is written.
+- **A submodule, a `--separate-git-dir` checkout or a linked `.git` that is behind gets no pass.**
 - **Only the default branch is brought up to date.** Where a checkout's copy of the part's own branch is behind, E13
   refuses every write, `git fetch` included, and the operator fetches.
 - Objects the session forged in the checkout can make the fetch leave out what they stand for. The rows are not judged
-  from them, and later reads of that history fail, so a session gains nothing by it.
+  from them. What E13 reads from such history is as forgeable as before this amendment.
 - **A checkout that is behind and is shallow, a partial clone, or has grafts or alternates now gets no pass.** It got one
   before, which E13 or E18 then refused from the part's first push on. The report does not show this: it reads only its own
   copy. The guards' `trimtab:` line gives the reason.
 - A default branch that moves again during both tries gives no pass. The next refused call starts another recorder.
 - A checkout that was never fetched downloads the whole history, within the clean fetch's 60 s. One too large for that
-  never gets there by itself, and the operator fetches once. An `index-pack` cut off leaves git's `tmp_pack_*` file
-  behind, which `git gc` removes.
+  never gets there by itself, and the operator fetches once. A kill can leave a `tmp_*` file among the packs, which
+  `git gc` removes, or the ref's `.lock`, which the operator removes.
 - The report now makes a network fetch each time.
 - **A session that moves the ref itself while a pass holds still locks itself out**: E13 refuses, and no recorder starts
   while the pass holds. The next move of the default branch, or a new session, mends it.
 
 **Tests.** `test_stale_default_branch`: the report on a checkout that is behind, and that it changes no ref; E13 after a
 pass; the history whole; nothing else moved; a linked worktree; a checkout never fetched; a planted configuration that
-runs nothing; planted symbolic refs; planted links; the reflog's name; a merge between the two fetches; no pass where the
-server keeps moving, the fetch or the import failed, the ref moved meanwhile, the clone is shallow or a row is not shown;
-and `git fetch` still refused under E21. `test_enforcement_gate.TheCommand`: a checkout of another project. Taking out any
-one of the head comparison, `--no-deref`, the check of the checkout, the hooks pin, the fixed name, the link check or the
+runs nothing; planted symbolic refs; planted links, and a directory swapped for one during the write; a git directory
+that is not the checkout's own; a merge between the two fetches; no pass where the server keeps moving, the fetch or the
+import failed, the ref moved or was locked meanwhile, the clone is shallow or a row is not shown; and `git fetch` still
+refused under E21. `test_enforcement_gate.TheCommand`: a checkout of another project. Taking out any one of the head
+comparison, the check of the checkout, the refusal of links, the worktree's back-pointer, the ref's lock or the
 comparison with the ref's earlier value fails one of them.

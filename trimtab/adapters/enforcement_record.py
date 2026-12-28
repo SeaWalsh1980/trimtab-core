@@ -58,7 +58,8 @@ EPOCH = gate.EPOCH
 PASSED = "passed"
 CLEAR_LOCK_SECONDS = 1.0
 ATTEMPTS = 2  # a merge or a lost connection between the gate's reads and the checkout's fetch gets one more
-RETRY_SECONDS = 5  # both within the 300 s a recorder has
+RETRY_SECONDS = 5
+RETRY_WITHIN = 90  # started later than this, a second try could be cut off by the recorder's 300 s
 ROOT_SECONDS = 30.0  # no call waits on a recorder, so it can outwait a busy disk
 EPOCH_SHAPE = gate.EPOCH_SHAPE
 
@@ -160,7 +161,7 @@ def record(project: Path, epoch: str | None = None) -> str:
                 _try_status(config, repository, project, "not passed: the recorder has not finished, or was stopped before "
                                                 "it could")
                 scratch = tools.private_tempdir()
-                facts, failing = _judge(git, repository, project, config, scratch)
+                facts, failing = _judge(git, repository, project, config, scratch, expected)
                 if failing:
                     line = "not passed: " + " | ".join(failing)
                 elif moved := _epoch_problem(config, expected):
@@ -188,22 +189,30 @@ def record(project: Path, epoch: str | None = None) -> str:
 
 
 def _judge(git: tools.Git, repository: str, project: Path, config: Path,
-           scratch: Path) -> tuple[gate.Facts, list[str]]:
+           scratch: Path, expected: str) -> tuple[gate.Facts, list[str]]:
     """The facts and the rows not shown. Where every row is, the checkout's `origin/<default>` is then at the head
     they were judged at: a pass lets a run work, and E13 needs the default branch, which a run may not fetch."""
+    started, first = time.monotonic(), ""
     for attempt in range(1, ATTEMPTS + 1):
-        facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config, git=git,
-                            fetch_into=scratch / f"head-{attempt}.git")
-        failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
-        if failing:
-            return facts, failing
         try:
+            facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config, git=git,
+                                fetch_into=scratch / f"head-{attempt}.git")
+            failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
+            if failing:
+                return facts, failing
+            if moved := _epoch_problem(config, expected):  # another recorder waits for this one's lock
+                raise gate.GateError(moved)
             git.track(project, repository, facts.default, facts.pinned[2], scratch / f"track-{attempt}.git",
                       tools.GhAuth)
             return facts, []
-        except tools.FetchError:
-            if attempt == ATTEMPTS:
+        except (gate.GateError, tools.ToolError) as err:
+            if first:
+                raise gate.GateError(f"{err}; before that, {first}") from err
+            if not isinstance(err, tools.FetchError) or time.monotonic() - started > RETRY_WITHIN:
                 raise
+            first = str(err)
+            # Said now, for a second try that is killed.
+            _try_status(config, repository, project, f"not passed: {first}; trying once more")
             time.sleep(RETRY_SECONDS)
     raise AssertionError("unreachable: the last attempt returns or raises")
 

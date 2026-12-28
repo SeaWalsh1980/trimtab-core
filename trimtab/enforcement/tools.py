@@ -25,8 +25,8 @@ variables and put programs on PATH. So:
 - **The fetch** goes to an explicit `https://github.com/<owner>/<name>.git`, into a fresh bare
   repository under a private temporary directory, with no config but what is pinned here, only the
   https protocol, and gh (with `GhAuth`'s empty config) as the one credential helper.
-- **One thing is written to a checkout**: `Git.track` fetches into such a repository, then puts the packs and
-  `origin/<default>` into the checkout, past no link and under no name its config chose (Amendment 8).
+- **One thing is written to a checkout**: `Git.track` fetches into such a repository, then `placing` puts the packs
+  and `origin/<default>` into the checkout, past no link and with no git command (Amendment 8).
 """
 
 from __future__ import annotations
@@ -44,8 +44,9 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import BinaryIO, NamedTuple
+from typing import NamedTuple
 
+from trimtab.enforcement import placing
 from trimtab.planscope import GIT_PINNED
 
 SYSTEM_DIRS = ("/usr/bin", "/bin")
@@ -243,11 +244,10 @@ class Git:
     def env(self) -> dict[str, str]:
         return dict(self._env)
 
-    def _raw(self, repo: Path, *args: str, stdin: BinaryIO | None = None, env: dict | None = None,
-             timeout: float | None = None) -> bytes:
+    def _raw(self, repo: Path, *args: str, env: dict | None = None, timeout: float | None = None) -> bytes:
         try:
             done = subprocess.run(self.argv(repo, *args), capture_output=True, timeout=timeout or self._timeout,
-                                  env=env or self._env, stdin=stdin)
+                                  env=env or self._env)
         except (OSError, subprocess.TimeoutExpired) as err:
             raise ToolError(f"git {_command(args)} in {repo.name} failed ({type(err).__name__})") from err
         if done.returncode != 0:
@@ -256,8 +256,8 @@ class Git:
         return done.stdout
 
     def _path(self, repo: Path, name: str) -> Path:
-        return Path(self._raw(repo, "rev-parse", "--path-format=absolute", "--git-path", name)
-                    .decode("utf-8", "replace").strip())
+        return Path(os.fsdecode(self._raw(repo, "rev-parse", "--path-format=absolute", "--git-path", name))
+                    .removesuffix("\n"))
 
     def check(self, repo: Path, allow_shallow: bool = False) -> None:
         key = (str(repo.resolve()), allow_shallow)
@@ -388,18 +388,20 @@ class Git:
         or raise and leave the ref as it was (ADR 0063 Amendment 8). FetchError where another try may do better.
 
         No fetch runs in `repo`, whose configuration the session can write: git fetches into the new bare repository
-        at `into`, reading `repo`'s objects only so as not to download them again. `repo` then takes the packs and
-        the ref through two commands that use no remote, with hooks pinned off."""
+        at `into`, reading `repo`'s objects only so as not to download them again. Nor does any git command write in
+        `repo`: `placing` puts the packs and the ref there."""
         ref = f"refs/remotes/origin/{branch}"
         old, linked = self._ref(repo, ref)
         if old == head and not linked and self._holds(repo, head):
             return
         self._fetchable(repository, branch)
+        self._refs_in_files(repo)
+        self._checked.discard((str(repo.resolve()), False))  # an earlier answer may be out of date
         self.check(repo)  # a shallow or partial clone, grafts or alternates: its history is not to be built on
         objects = str(self._path(repo, "objects"))
-        if any(c in objects for c in ':"\n'):  # git splits the variable below on a colon
-            raise ToolError(f"{repo.name}'s path cannot be given to git as an object directory")
-        lent = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+        # Quoted as git reads it: it splits this variable on a colon.
+        quoted = objects.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        lent = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
         self._raw(into.parent, "init", "-q", "--bare", str(into))
         if old and self._holds(repo, old):  # what the server is told is already here
             self._raw(into, "update-ref", "refs/have/old", old, env={**self._env, **lent})
@@ -413,25 +415,22 @@ class Git:
             raise FetchError(str(err)) from err
         if tip != head:
             raise FetchError(f"the fetched {branch} is not the head the server reported")
-        self._writable(repo, ref)
-        for pack in sorted((into / "objects" / "pack").glob("*.pack")):
-            try:
-                with pack.open("rb") as body:
-                    self._raw(repo, "index-pack", "--stdin", stdin=body, timeout=FETCH_TIMEOUT_SECONDS)
-            except OSError as err:
-                raise ToolError(f"the fetched pack could not be read ({type(err).__name__})") from err
-        # The reflog names whoever moves a ref. The checkout's own user.name is the session's to choose, and must not
-        # reach a file the session might yet have linked that log to.
-        named = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
-                 for what, value in (("NAME", "trimtab"), ("EMAIL", "trimtab@localhost"))}
         try:
-            # Only from the value read above, and never through a symbolic ref to a branch of the session's.
-            self._raw(repo, "update-ref", "--no-deref", ref, head, old or "0" * 40, env={**self._env, **named})
-        except ToolError:
+            with placing.common_directory(repo) as common:
+                placing.add_packs(common, into / "objects" / "pack")
+                placing.move_ref(common, ref, head, lambda: self._unmoved(repo, ref, (old, linked)))
+        except placing.PlaceError as err:
             if self._ref(repo, ref) != (head, False):  # another fetch may have brought it here meanwhile
-                raise
-        if self._ref(repo, ref) != (head, False):
+                raise ToolError(str(err)) from err
+        if self._ref(repo, ref) != (head, False) or not self._holds(repo, head):
             raise ToolError(f"{repo.name}'s {ref} did not move to the head the server reported")
+
+    def _unmoved(self, repo: Path, ref: str, before: tuple[str, bool]) -> bool:
+        """Whether the ref is as it was read, with no other ref in the way: git refuses a ref below or above one."""
+        parts = ref.split("/")
+        above = ["/".join(parts[:n]) for n in range(4, len(parts))]
+        return self._ref(repo, ref) == before and not self._raw(repo, "for-each-ref", ref + "/") \
+            and not any(self._ref(repo, name)[0] for name in above)
 
     def _ref(self, repo: Path, ref: str) -> tuple[str, bool]:
         """(the SHA a ref holds, or "" where there is none; whether it is a link to another ref). A git that failed
@@ -443,6 +442,12 @@ class Git:
                 return sha, bool(link)
         return "", False
 
+    def _refs_in_files(self, repo: Path) -> None:
+        for entry in self._raw(repo, "config", "--list", "-z").decode("utf-8", "replace").split("\0"):
+            name, _, value = entry.partition("\n")
+            if name.lower() == "extensions.refstorage" and value.lower() != "files":
+                raise ToolError(f"{repo.name} keeps its refs as {value[:20]!r}, not as files (reftable or another)")
+
     def _holds(self, repo: Path, sha: str) -> bool:
         """Whether `repo` has the commit; a ref can name one it has not."""
         try:
@@ -450,35 +455,6 @@ class Git:
         except ToolError:
             return False  # not there, or not readable: fetched again, or refused there
         return True
-
-    def _writable(self, repo: Path, ref: str) -> None:
-        """Raise unless git's writes for `ref` and its objects land where the checkout keeps them, and run nothing.
-
-        A session can put a link in place of any directory or file below. One put there after this check still turns
-        the write aside, but what is written is only the server's objects, two SHAs, a time and a fixed name."""
-        for entry in self._raw(repo, "config", "--list", "-z").decode("utf-8", "replace").split("\0"):
-            name, _, value = entry.partition("\n")
-            if name.lower().startswith("hook."):  # git 2.54 runs these, and core.hooksPath does not reach them
-                raise ToolError(f"{repo.name}'s configuration names a hook, which moving a ref could run")
-            if name.lower() == "extensions.refstorage" and value.lower() != "files":
-                raise ToolError(f"{repo.name} keeps its refs as {value[:20]!r}, not as files (reftable or another)")
-        # Asked for by themselves: git gives a path below them with its links already followed.
-        own, common = (Path(self._raw(repo, "rev-parse", "--path-format=absolute", f"--git-{kind}")
-                            .decode("utf-8", "replace").strip()) for kind in ("dir", "common-dir"))
-        for root, below in ((common, "objects/pack"), (common, ref), (common, f"logs/{ref}"), (own, "logs/HEAD")):
-            here = root
-            for part in below.split("/"):
-                here = here / part
-                try:
-                    found = os.lstat(here)
-                except FileNotFoundError:
-                    break  # git makes it, and what is below it
-                except OSError as err:
-                    raise ToolError(f"{repo.name}'s {below} cannot be read ({type(err).__name__})") from err
-                if stat.S_ISLNK(found.st_mode):
-                    raise ToolError(f"{repo.name}'s {here.relative_to(root)} is a link, and git would write past it")
-                if not stat.S_ISDIR(found.st_mode) and (not stat.S_ISREG(found.st_mode) or found.st_nlink != 1):
-                    raise ToolError(f"{repo.name}'s {here.relative_to(root)} is not a file of its own")
 
 
 class Objects:

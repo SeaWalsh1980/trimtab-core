@@ -1145,7 +1145,8 @@ def cmd_check_enforcement(args) -> int:
     try:
         return _check_enforcement(args)
     except enforcement_guardgate.OutOfTime:
-        print(f"error: the report did not finish within {REPORT_SECONDS} s; nothing is vouched for", file=sys.stderr)
+        print(f"error: the report did not finish within {REPORT_SECONDS} s, any wait for "
+              "a recorder included; nothing is vouched for", file=sys.stderr)
         return 2
     finally:
         signal.alarm(0)
@@ -1185,6 +1186,7 @@ def _check_enforcement(args) -> int:
         return 2
     finally:
         if scratch:
+            signal.alarm(0)  # the time limit must not cut the cleanup short
             enforcement_gate.tools.remove_tree(scratch)
     for r in results:
         print(f"{r.id} shown" if r.problem is None else f"{r.id} not shown: {r.problem}")
