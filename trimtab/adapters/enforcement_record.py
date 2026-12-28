@@ -59,7 +59,7 @@ PASSED = "passed"
 CLEAR_LOCK_SECONDS = 1.0
 ATTEMPTS = 2  # a merge or a lost connection between the gate's reads and the checkout's fetch gets one more
 RETRY_SECONDS = 5
-RETRY_WITHIN = 90  # started later than this, a second try could be cut off by the recorder's 300 s
+RETRY_WITHIN = 90  # of judging. Later, a second try could well be cut off by the 300 s a recorder has in all
 ROOT_SECONDS = 30.0  # no call waits on a recorder, so it can outwait a busy disk
 EPOCH_SHAPE = gate.EPOCH_SHAPE
 
@@ -110,7 +110,9 @@ def _epoch_problem(config: Path, expected: str) -> str | None:
 def _status(config: Path, repository: str | None, checkout: Path, line: str) -> None:
     directory = guardstate.directory(config, *gate.CACHE_PARTS, create=True)
     name = gate.cache_name(repository, checkout) if repository else UNKNOWN
-    guardstate.write(directory / (name + STATUS_SUFFIX), line[:4000] + "\n")
+    # A reason can name a path, which need not be text.
+    said = line[:4000].encode("utf-8", "backslashreplace").decode()
+    guardstate.write(directory / (name + STATUS_SUFFIX), said + "\n")
 
 
 def clear(project: Path) -> None:
@@ -195,12 +197,14 @@ def _judge(git: tools.Git, repository: str, project: Path, config: Path,
     started, first = time.monotonic(), ""
     for attempt in range(1, ATTEMPTS + 1):
         try:
+            if first and (moved := _epoch_problem(config, expected)):  # that session's recorder waits for this one
+                raise gate.GateError(moved)
             facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config, git=git,
                                 fetch_into=scratch / f"head-{attempt}.git")
             failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
             if failing:
                 return facts, failing
-            if moved := _epoch_problem(config, expected):  # another recorder waits for this one's lock
+            if moved := _epoch_problem(config, expected):
                 raise gate.GateError(moved)
             git.track(project, repository, facts.default, facts.pinned[2], scratch / f"track-{attempt}.git",
                       tools.GhAuth)

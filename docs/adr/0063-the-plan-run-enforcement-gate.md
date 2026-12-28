@@ -1763,15 +1763,17 @@ may not run `git fetch` while the gate fails (E21), so nothing it could do broug
 - **The recorder brings `origin/<default>` to the server's head before it writes a pass**, with its history
   (`tools.Git.track`). It does so only once every row is shown. If it cannot, there is no pass, and the status says why.
   Where the server moved or did not answer in between, it judges the rows again and tries once more, since a run is
-  told to stop after one refused retry. It does not start that try after 90 s, or once a later session has begun.
+  told to stop after one refused retry. It does not start that try after 90 s of judging, or once a later session has
+  begun.
 - **No git command that writes runs in the checkout**, whose files and configuration a session can change at any moment.
   git fetches into a new repository, with the clean fetch's pinned configuration, reading the checkout's objects so as
   not to download them again. `trimtab/enforcement/placing.py` then copies the packs and sets the ref as git's files
   backend does: the packs' indexes last, and the ref under its `.lock`.
-- **What is written stays in the checkout.** Each directory is opened once, from the one before it and never through a
-  link, so one swapped for a link meanwhile is not the one written to. A linked worktree is accepted only where the
-  repository it names lists this checkout as its worktree; any other `.git` that is not the checkout's own directory
-  refuses. No reflog is written, so none can be turned to another file.
+- **What is written stays in the checkout's repository.** Each directory, from the root down, is opened once, from the
+  one before it and never through a link, so one swapped for a link meanwhile is not the one written to. A linked
+  worktree is accepted only where the repository it names lists this checkout's path as its worktree; any other `.git`
+  that is not the checkout's own directory refuses. No reflog is written, so none can be turned to another file.
+- **A fetch that is cut off ends with every process it started.**
 - **The ref moves only to the head the rows were judged at**, only from the value read before the fetch, and replaces a
   symbolic ref without following it. A shallow or partial clone, grafts, alternates or a ref store other than files
   refuse.
@@ -1800,6 +1802,12 @@ network (2026-12-28). The report's own fetch and a whole download were not measu
   ordinary `git fetch` does the same, but this move has no reflog entry.
 - **`placing` depends on how git's files backend stores a ref and a pack.** Another ref store refuses, and the ref and
   its commit are read back through git before a pass is written.
+- `placing` does less than git in three cases. It ignores `core.sharedRepository`, so under a tight umask other members
+  of a group cannot read what it wrote. A ref's name held by empty directories inside one another refuses, where git
+  clears them. A directory moved elsewhere in the same repository while it is held open takes the write with it; the
+  ref is then not where it is read back, so there is no pass unless the session moves it back.
+- A checkout made at the very path where another repository still lists a deleted worktree counts as that repository's
+  worktree, as git counts it.
 - **A submodule, a `--separate-git-dir` checkout or a linked `.git` that is behind gets no pass.**
 - **Only the default branch is brought up to date.** Where a checkout's copy of the part's own branch is behind, E13
   refuses every write, `git fetch` included, and the operator fetches.
@@ -1811,7 +1819,8 @@ network (2026-12-28). The report's own fetch and a whole download were not measu
 - A default branch that moves again during both tries gives no pass. The next refused call starts another recorder.
 - A checkout that was never fetched downloads the whole history, within the clean fetch's 60 s. One too large for that
   never gets there by itself, and the operator fetches once. A kill can leave a `tmp_*` file among the packs, which
-  `git gc` removes, or the ref's `.lock`, which the operator removes.
+  `git gc` removes; a pack without its index, which it does not; or the ref's `.lock`. The operator removes those two.
+  A recorder that ignored its first signal and is killed outright can leave its fetch running.
 - The report now makes a network fetch each time.
 - **A session that moves the ref itself while a pass holds still locks itself out**: E13 refuses, and no recorder starts
   while the pass holds. The next move of the default branch, or a new session, mends it.
@@ -1819,8 +1828,9 @@ network (2026-12-28). The report's own fetch and a whole download were not measu
 **Tests.** `test_stale_default_branch`: the report on a checkout that is behind, and that it changes no ref; E13 after a
 pass; the history whole; nothing else moved; a linked worktree; a checkout never fetched; a planted configuration that
 runs nothing; planted symbolic refs; planted links, and a directory swapped for one during the write; a git directory
-that is not the checkout's own; a merge between the two fetches; no pass where the server keeps moving, the fetch or the
-import failed, the ref moved or was locked meanwhile, the clone is shallow or a row is not shown; and `git fetch` still
-refused under E21. `test_enforcement_gate.TheCommand`: a checkout of another project. Taking out any one of the head
-comparison, the check of the checkout, the refusal of links, the worktree's back-pointer, the ref's lock or the
-comparison with the ref's earlier value fails one of them.
+that is not the checkout's own, or is reached through a link; what a failed copy or a fetch cut off leaves; a merge
+between the two fetches; no pass where the server keeps moving, the fetch or the import failed, the ref moved or was
+locked meanwhile, the clone is shallow or a row is not shown; and `git fetch` still refused under E21.
+`test_enforcement_gate.TheCommand`: a checkout of another project. Taking out any one of the head comparison, the check
+of the checkout, the refusal of links, the worktree's back-pointer, the ref's lock or the comparison with the ref's
+earlier value fails one of them.

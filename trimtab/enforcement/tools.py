@@ -38,6 +38,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -148,6 +149,22 @@ def _command(args: tuple[str, ...]) -> str:
     return args[at]
 
 
+def _run_whole(argv: list, env: Mapping[str, str], timeout: float) -> subprocess.CompletedProcess:
+    """`subprocess.run` for a git that starts others: whatever cuts it off ends them too. One of a fetch's holds gh's
+    token, and could wait for ever on what a session put among the objects it reads."""
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                          start_new_session=True) as child:
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # all of them had ended
+            raise
+    return subprocess.CompletedProcess(argv, child.returncode, out, err)
+
+
 def _stderr(done: subprocess.CompletedProcess) -> str:
     text = done.stderr.decode("utf-8", "replace") if isinstance(done.stderr, bytes) else (done.stderr or "")
     text = " ".join(text.split())
@@ -247,9 +264,10 @@ class Git:
         return dict(self._env)
 
     def _raw(self, repo: Path, *args: str, env: dict | None = None, timeout: float | None = None) -> bytes:
+        argv, env = self.argv(repo, *args), env or self._env
         try:
-            done = subprocess.run(self.argv(repo, *args), capture_output=True, timeout=timeout or self._timeout,
-                                  env=env or self._env)
+            done = _run_whole(argv, env, timeout) if timeout else \
+                subprocess.run(argv, capture_output=True, timeout=self._timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as err:
             raise ToolError(f"git {_command(args)} in {repo.name} failed ({type(err).__name__})") from err
         if done.returncode != 0:
@@ -430,7 +448,7 @@ class Git:
     def _unmoved(self, repo: Path, ref: str, before: tuple[str, bool]) -> bool:
         """Whether the ref is as it was read, with no other ref in the way: git refuses a ref below or above one."""
         parts = ref.split("/")
-        above = ["/".join(parts[:n]) for n in range(4, len(parts))]
+        above = ["/".join(parts[:n]) for n in range(3, len(parts))]
         return self._ref(repo, ref) == before and not self._raw(repo, "for-each-ref", ref + "/") \
             and not any(self._ref(repo, name)[0] for name in above)
 

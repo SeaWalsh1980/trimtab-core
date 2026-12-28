@@ -3,8 +3,8 @@
 The recorder is not bound by a run session's limits, and the session can write anything in its checkout at any moment:
 a link where git keeps its refs, packs or reflogs, or a configuration that names a hook. A git command that writes there
 could be turned to another file, another ref or a program, and a check made first only narrows the window. So nothing
-that writes runs under the checkout's configuration, and every directory is opened once, never through a link, from the
-one before it: a directory swapped afterwards is not the one held open.
+that writes runs under the checkout's configuration, and every directory from the root down is opened once, never through
+a link, from the one before it: a directory swapped afterwards is not the one held open.
 
 The files are those git's own files backend writes: `<ref>.lock` taken exclusively and renamed over the ref, and a pack
 whose index is named last. No reflog is written.
@@ -27,7 +27,7 @@ SUFFIXES = (".pack", ".rev", ".idx")  # git finds a pack by its index, so that i
 
 
 class PlaceError(Exception):
-    """Something in the checkout is not as git makes it, or is in use. Nothing more was written."""
+    """Something in the checkout is not as git makes it, or is in use. The ref was not moved."""
 
 
 @contextmanager
@@ -45,7 +45,7 @@ def _directory(name: str, within: int | None = None, make: bool = False) -> Iter
         except OSError:
             linked = False
         why = "is a link" if linked else f"cannot be opened as a directory ({type(err).__name__})"
-        raise PlaceError(f"the checkout's {os.path.basename(name)} {why}") from err
+        raise PlaceError(f"{name!r}, in the checkout's path or git directory, {why}") from err
     try:
         yield held
     finally:
@@ -61,25 +61,42 @@ def _below(held: int, parts: list[str], make: bool = False) -> Iterator[int]:
         yield last
 
 
+@contextmanager
+def _at(path: str) -> Iterator[int]:
+    """The directory at an absolute path that git or the recorder has resolved, so a link anywhere in it is new."""
+    if not os.path.isabs(path):
+        raise PlaceError("a git directory is not named by a whole path")
+    with _directory("/") as root, _below(root, [part for part in path.split("/") if part]) as held:
+        yield held
+
+
 def _pointer(name: str, within: int) -> bytes | None:
     """What a small file that names a directory holds, or None where there is none."""
     try:
-        with open(os.open(name, READ, dir_fd=within), "rb") as body:
-            if not stat.S_ISREG(os.fstat(body.fileno()).st_mode):
-                raise PlaceError(f"the git directory's {name} is not a file")
-            return body.read(POINTER_LIMIT).rstrip(b"\r\n")  # as git ends it: a space belongs to the name
+        held = os.open(name, READ, dir_fd=within)
     except FileNotFoundError:
         return None
     except OSError as err:
         raise PlaceError(f"the git directory's {name} cannot be read ({type(err).__name__})") from err
+    try:
+        if not stat.S_ISREG(os.fstat(held).st_mode):
+            raise PlaceError(f"the git directory's {name} is not a file")
+        found = os.read(held, POINTER_LIMIT).rstrip(b"\r\n")  # as git ends it: a space belongs to the name
+    except OSError as err:
+        raise PlaceError(f"the git directory's {name} cannot be read ({type(err).__name__})") from err
+    finally:
+        os.close(held)
+    if b"\0" in found:
+        raise PlaceError(f"the git directory's {name} holds what is not a path")
+    return found
 
 
 @contextmanager
 def common_directory(checkout: Path) -> Iterator[int]:
     """The directory the checkout keeps its refs and objects in, held open: its own `.git`, or for a linked worktree
     that of the repository whose worktree list names this checkout. Any other is refused: a session can point `.git`
-    at a repository it may not write."""
-    with _directory(str(checkout)) as top:
+    at a repository it may not write. `checkout` is its resolved path."""
+    with _at(str(checkout)) as top:
         try:
             kind = os.lstat(".git", dir_fd=top).st_mode
         except OSError as err:
@@ -95,10 +112,11 @@ def common_directory(checkout: Path) -> Iterator[int]:
         named = _pointer(".git", top) or b""
         if not named.startswith(b"gitdir: "):
             raise PlaceError("the checkout's .git names no git directory")
-        own = os.path.join(str(checkout), os.fsdecode(named[len(b"gitdir: "):]))
-        with _directory(own) as held, _open_up(held) as common:
+        own = os.path.normpath(os.path.join(str(checkout), os.fsdecode(named[len(b"gitdir: "):])))
+        with _at(own) as held, _open_up(held) as common:
             back = _pointer("gitdir", held)
-            if back is None or not _names(os.path.join(own, os.fsdecode(back)), top) \
+            # The path itself, not where it leads: a link can stand where another repository once had a worktree.
+            if back is None or os.path.normpath(os.path.join(own, os.fsdecode(back))) != str(checkout / ".git") \
                     or _pointer("commondir", held) != b"../.." or not _is_worktree(common, own, held):
                 raise PlaceError("the checkout's .git names a git directory that does not name this checkout")
             yield common
@@ -111,13 +129,6 @@ def _open_up(held: int) -> Iterator[int]:
         yield common
 
 
-def _names(pointer: str, top: int) -> bool:
-    try:
-        return os.path.basename(pointer) == ".git" and os.path.samestat(os.stat(os.path.dirname(pointer)), os.fstat(top))
-    except OSError:
-        return False
-
-
 def _is_worktree(common: int, own: str, held: int) -> bool:
     try:
         found = os.stat(f"worktrees/{os.path.basename(own)}", dir_fd=common, follow_symlinks=False)
@@ -127,29 +138,31 @@ def _is_worktree(common: int, own: str, held: int) -> bool:
 
 
 def add_packs(common: int, source: Path) -> None:
-    """Copy every pack git indexed in the private directory `source` into the checkout's `objects/pack`."""
+    """Copy every pack git indexed in the private directory `source` into the checkout's `objects/pack`, which must be
+    there already. A pack's files are all copied before the first takes its name: `git gc` removes an old `tmp_*`, but
+    not a pack left without its index."""
     with _below(common, ["objects", "pack"]) as packs:
         for index in sorted(source.glob("pack-*.idx")):
-            for suffix in SUFFIXES:
-                body = index.with_suffix(suffix)
-                if body.exists():  # an older git writes no .rev
-                    _copy(body, packs)
+            # An older git writes no .rev.
+            bodies = [body for body in map(index.with_suffix, SUFFIXES) if body.exists()]
+            copies = [(f"tmp_trimtab_{os.getpid()}{body.suffix}", body) for body in bodies]
+            try:
+                for temporary, body in copies:
+                    _copy(body, temporary, packs)
+                for temporary, body in copies:
+                    os.rename(temporary, body.name, src_dir_fd=packs, dst_dir_fd=packs)
+            except OSError as err:
+                raise PlaceError(f"the checkout's objects/pack cannot be written ({type(err).__name__})") from err
+            finally:
+                for temporary, _ in copies:
+                    _remove(temporary, packs)
 
 
-def _copy(body: Path, packs: int) -> None:
-    temporary = f"tmp_trimtab_{os.getpid()}{body.suffix}"  # `git gc` removes an old tmp_* that a kill left
-    try:
-        with body.open("rb") as given, open(os.open(temporary, CREATE, 0o444, dir_fd=packs), "wb") as out:
-            shutil.copyfileobj(given, out)
-            out.flush()
-            os.fsync(out.fileno())
-        os.rename(temporary, body.name, src_dir_fd=packs, dst_dir_fd=packs)
-    except OSError as err:
-        _remove(temporary, packs)
-        raise PlaceError(f"the checkout's objects/pack cannot be written ({type(err).__name__})") from err
-    except BaseException:
-        _remove(temporary, packs)
-        raise
+def _copy(body: Path, name: str, packs: int) -> None:
+    with body.open("rb") as given, open(os.open(name, CREATE, 0o444, dir_fd=packs), "wb") as out:
+        shutil.copyfileobj(given, out)
+        out.flush()
+        os.fsync(out.fileno())
 
 
 def move_ref(common: int, ref: str, head: str, unmoved: Callable[[], bool]) -> None:
@@ -168,7 +181,11 @@ def move_ref(common: int, ref: str, head: str, unmoved: Callable[[], bool]) -> N
                 out.write(head + "\n")
                 out.flush()
                 os.fsync(out.fileno())
-            os.rename(lock, leaf, src_dir_fd=held, dst_dir_fd=held)  # over a link too, never through it
+            try:
+                os.rename(lock, leaf, src_dir_fd=held, dst_dir_fd=held)  # over a link too, never through it
+            except IsADirectoryError:
+                os.rmdir(leaf, dir_fd=held)  # git clears an empty one too; this fails on any other
+                os.rename(lock, leaf, src_dir_fd=held, dst_dir_fd=held)
         except OSError as err:
             _remove(lock, held)
             raise PlaceError(f"{ref} cannot be written ({type(err).__name__})") from err
