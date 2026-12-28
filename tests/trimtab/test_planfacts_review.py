@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from first_push_fixture import Server
 from gh_fake import FakeGh, path_of, query_of
 from test_enforcement_tools import commit, git
 from test_planfacts import BRANCH, FLOWS, INSTANCE, REPO, Pages, facts, pr_row
@@ -450,15 +451,17 @@ class PartSources(unittest.TestCase):
         self.assertEqual(self.facts().progress_names("0009-other"), ())
 
     def test_every_prs_head_ref_is_read_whatever_its_state(self):
-        rows = [{"head": {"ref": BRANCH}}, {"head": {"ref": "feature/x"}}]
-        f = self.facts({f"repos/{REPO}/pulls": rows})
+        server = Server(self.base, prs=2, refs={0: BRANCH, 1: "feature/x"})
+        f = planfacts.GitHubFacts(REPO, GhApi(server), self.git, self.repo, INSTANCE)
 
         self.assertEqual(f.pr_head_refs(), (BRANCH, "feature/x"))
+        self.assertEqual({q["state"] for q in server.listed}, {"all"})
 
     def test_an_unexpected_shape_refuses(self):
-        f = self.facts({f"repos/{REPO}/pulls": [{"head": {}}]})
+        server = Server(self.base, prs=0, answer=lambda page, rows: [{"head": {}}] if page == 1 else rows)
+        f = planfacts.GitHubFacts(REPO, GhApi(server), self.git, self.repo, INSTANCE)
 
-        with self.assertRaises(FactsError):
+        with self.assertRaisesRegex(FactsError, "unexpected JSON"):
             f.pr_head_refs()
 
 

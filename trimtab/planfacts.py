@@ -44,6 +44,7 @@ RUN_LIMIT = 500  # workflow runs on one branch, every page
 FILE_LIMIT = 2000  # changed paths one diff reads
 COMMENT_LIMIT = 2000  # review comments one PR reads; past it, an error
 PR_LIMIT = 2000  # pull requests in one repository, every state (§6's part numbers)
+PR_PAGES_AT_ONCE = 8  # pages of them in flight, so a first push fits the guard's deadline (Amendment 7)
 MERGEABLE_WAITS = 3  # GitHub computes `mergeable` lazily: a null is asked again
 HUNK = re.compile(r"^@@ -(?P<old>[0-9]+)(,(?P<old_count>[0-9]+))? \+(?P<new>[0-9]+)(,(?P<new_count>[0-9]+))? @@")
 
@@ -106,6 +107,8 @@ class GitHubFacts(Facts):
         self._comment_rows: dict[int, tuple[tuple[planreview.Comment, ...], dict[int, str]]] = {}
         self._conflicts: dict[int, bool] = {}
         self._base_runs: dict[str, list[tuple[planreview.Review, list[planreview.Thread]]]] = {}
+        self._repos: dict[str, object] = {}  # each repository's own record, once read
+        self._heads: dict[str, str | None] = {}  # each branch's head on the server; None where it is not there
         self._default: str | None = None
         self._default_head: str | None = None  # the server's head for it
         self._default_local: str | None = None  # the local ref, once checked against that head
@@ -149,14 +152,26 @@ class GitHubFacts(Facts):
             self._pr[branch] = state
         return self._pr[branch]
 
+    def _repo_row(self, repo: str):
+        if repo not in self._repos:
+            self._repos[repo] = self._json(f"repos/{repo}", "gh api repo")
+        return self._repos[repo]
+
     def _confirm_repo(self, repo: str) -> None:
         """A 404 means absent only if the repository itself answers: a token without access gets 404 for everything."""
         try:
-            self._json(f"repos/{repo}", "gh api repo")
+            self._repo_row(repo)
         except FactsError as err:
             raise FactsError(f"{repo} is not readable with this token") from err
 
     def branch_head(self, branch: str) -> str | None:
+        """The branch's head on the server, or None where it is not there. Read once, so every row that judges one
+        call judges the same head (ENG-6.2); a failed read is not kept."""
+        if branch not in self._heads:
+            self._heads[branch] = self._branch_head(branch)
+        return self._heads[branch]
+
+    def _branch_head(self, branch: str) -> str | None:
         try:
             data = self._json(f"repos/{self.repo}/git/ref/heads/{quote(branch, safe='/')}", "gh api ref", missing_ok=True)
         except NotFound:
@@ -368,7 +383,7 @@ class GitHubFacts(Facts):
 
     def default_branch(self) -> str:
         if self._default is None:
-            data = self._json(f"repos/{self.repo}", "gh api repo")
+            data = self._repo_row(self.repo)
             name = data.get("default_branch") if isinstance(data, dict) else None
             if not isinstance(name, str) or not name:
                 raise FactsError("gh api repo returned no default branch")
@@ -612,12 +627,13 @@ class GitHubFacts(Facts):
 
     def pr_head_refs(self) -> tuple[str, ...]:
         """The head ref of every PR in the repository, open or closed (§6: a closed PR keeps its branch name
-        where a branch-activity event has expired)."""
+        where a branch-activity event has expired). Oldest first, so one opened meanwhile moves no page."""
         try:
-            rows = self._api.all_pages(f"repos/{self.repo}/pulls", {"state": "all"}, PR_LIMIT,
-                                       "gh api pulls (every state)")
+            rows = self._api.pages_at_once(f"repos/{self.repo}/pulls",
+                                           {"state": "all", "sort": "created", "direction": "asc"}, PR_LIMIT,
+                                           "gh api pulls (every state)", PR_PAGES_AT_ONCE)
         except SourceError as err:
-            raise FactsError("the repository's pull requests could not be read") from err
+            raise FactsError(f"the repository's pull requests could not be read: {err}") from err
         out = []
         for row in rows:
             head = row.get("head") if isinstance(row, dict) else None

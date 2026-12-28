@@ -8,8 +8,10 @@ a package installed for the user is not found. `capture/sources.py` re-exports e
 from __future__ import annotations
 
 import json
+import queue
 import re
 import subprocess
+import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -190,6 +192,63 @@ class GhApi:
         rows = self.pages(path, query, limit + 1, what)
         if len(rows) > limit:
             raise SourceError(f"{what} holds more than {limit} rows; refusing to work from a partial list")
+        return rows
+
+    def pages_at_once(self, path: str, query: Mapping, limit: int, what: str, at_once: int) -> list:
+        """`all_pages` with up to `at_once` pages in flight, for a caller with a deadline.
+
+        Pages are asked for before it is known that they exist, so the list must be in an order where a new row
+        joins the end (`sort=created&direction=asc`), and the answers must fit one another: every page before the
+        first short one full, every page after it empty. Anything else is a list that changed while it was read, and
+        an error. A page that fails raises here. So does whatever interrupts the wait (a guard's deadline), at once:
+        the threads are daemons, so neither this call nor the interpreter's exit waits for a request in flight, and
+        a runner that has `stoppable` (`tools.gh_runner`) has its gh processes killed. A caller with a deadline
+        must use such a runner: any other leaves its requests in flight to end by themselves."""
+        if at_once < 1:
+            raise SourceError(f"{what} cannot be read {at_once} pages at a time")
+        last = limit // PER_PAGE + 1  # the page that would hold row `limit + 1`
+        pages: dict[int, list] = {}
+        done: queue.SimpleQueue = queue.SimpleQueue()
+        stoppable = getattr(self._run, "stoppable", None)
+        run, stop = stoppable() if stoppable else (self._run, lambda: None)
+        api = GhApi(run)
+
+        def read(number: int) -> None:
+            try:
+                batch = api.json("GET", path, what, query={**query, "per_page": PER_PAGE, "page": number})
+                if not isinstance(batch, list):
+                    raise SourceError(f"{what} returned unexpected JSON")
+            except BaseException as err:  # noqa: BLE001 - handed to the caller, which raises it
+                done.put((number, err))
+            else:
+                done.put((number, batch))
+
+        asked, ended = 0, False
+        try:
+            while True:
+                while not ended and asked < last and asked - len(pages) < at_once:
+                    asked += 1
+                    threading.Thread(target=read, args=(asked,), daemon=True).start()
+                if len(pages) == asked:
+                    break
+                number, found = done.get()
+                if isinstance(found, BaseException):
+                    raise found
+                pages[number] = found
+                ended = ended or len(found) < PER_PAGE
+        finally:
+            try:
+                stop()
+            except BaseException:  # the deadline landed inside stop: it comes once, so this one finishes
+                stop()
+                raise
+        rows = [row for number in range(1, asked + 1) for row in pages[number]]
+        if len(rows) > limit:
+            raise SourceError(f"{what} holds more than {limit} rows; refusing to work from a partial list")
+        full, rest = divmod(len(rows), PER_PAGE)
+        sizes = [PER_PAGE] * full + [rest] + [0] * asked
+        if any(len(pages[number]) != sizes[number - 1] for number in range(1, asked + 1)):
+            raise SourceError(f"{what} changed while it was read; refusing to work from a partial list")
         return rows
 
 
