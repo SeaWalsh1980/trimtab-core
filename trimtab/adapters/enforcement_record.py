@@ -57,6 +57,8 @@ LOCK = ".lock"
 EPOCH = gate.EPOCH
 PASSED = "passed"
 CLEAR_LOCK_SECONDS = 1.0
+ATTEMPTS = 2  # a merge or a lost connection between the gate's reads and the checkout's fetch gets one more
+RETRY_SECONDS = 5  # both within the 300 s a recorder has
 ROOT_SECONDS = 30.0  # no call waits on a recorder, so it can outwait a busy disk
 EPOCH_SHAPE = gate.EPOCH_SHAPE
 
@@ -158,16 +160,12 @@ def record(project: Path, epoch: str | None = None) -> str:
                 _try_status(config, repository, project, "not passed: the recorder has not finished, or was stopped before "
                                                 "it could")
                 scratch = tools.private_tempdir()
-                facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config,
-                                    git=git, fetch_into=scratch / "head.git")
-                failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
+                facts, failing = _judge(git, repository, project, config, scratch)
                 if failing:
                     line = "not passed: " + " | ".join(failing)
                 elif moved := _epoch_problem(config, expected):
                     line = f"not passed: {moved}"
                 else:
-                    # A pass lets a run work, and E13 then needs the default branch here, which a run may not fetch.
-                    git.track(project, repository, facts.default, facts.pinned[2], scratch / "track.git", tools.GhAuth())
                     # The pass carries its epoch, so a guard refuses it the moment the epoch moves.
                     gate.record_pass(config, repository, project, facts.pinned, expected)
                     # Checked again after the write: an epoch that moved during it voids the pass.
@@ -187,6 +185,27 @@ def record(project: Path, epoch: str | None = None) -> str:
         if not written:
             _try_status(config, repository, project, line)  # the lock itself failed: still say why
     return line
+
+
+def _judge(git: tools.Git, repository: str, project: Path, config: Path,
+           scratch: Path) -> tuple[gate.Facts, list[str]]:
+    """The facts and the rows not shown. Where every row is, the checkout's `origin/<default>` is then at the head
+    they were judged at: a pass lets a run work, and E13 needs the default branch, which a run may not fetch."""
+    for attempt in range(1, ATTEMPTS + 1):
+        facts = gate.gather(repository, project, roots.instance_root(), roots.code_root(), config, git=git,
+                            fetch_into=scratch / f"head-{attempt}.git")
+        failing = [f"{r.id}: {r.problem}" for r in gate.decide(facts) if r.problem]
+        if failing:
+            return facts, failing
+        try:
+            git.track(project, repository, facts.default, facts.pinned[2], scratch / f"track-{attempt}.git",
+                      tools.GhAuth)
+            return facts, []
+        except tools.FetchError:
+            if attempt == ATTEMPTS:
+                raise
+            time.sleep(RETRY_SECONDS)
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def _try_status(config: Path, repository: str | None, checkout: Path, line: str) -> bool:
