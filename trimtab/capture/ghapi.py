@@ -236,7 +236,11 @@ class GhApi:
                 pages[number] = found
                 ended = ended or len(found) < PER_PAGE
         finally:
-            stop()
+            try:
+                stop()
+            except BaseException:  # the deadline landed inside stop: it comes once, so this one finishes
+                stop()
+                raise
         rows = [row for number in range(1, asked + 1) for row in pages[number]]
         if len(rows) > limit:
             raise SourceError(f"{what} holds more than {limit} rows; refusing to work from a partial list")

@@ -59,6 +59,7 @@ OBJECT_LIMIT = 64 << 20  # bytes in one object the gate reads; past it, refused 
 READ_DEADLINE_SECONDS = 10  # for one object from the batch process
 GIT_TIMEOUT_SECONDS = 10
 GH_TIMEOUT_SECONDS = 30
+STOP_WAIT_SECONDS = 0.2  # far longer than starting a gh, and short beside a guard's deadline
 FETCH_TIMEOUT_SECONDS = 60
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -552,7 +553,8 @@ def gh_runner(auth: GhAuth | None = None) -> Callable[[list, str | None], subpro
     """A `run` for GhApi that calls the trusted gh with `auth`'s empty config, host and token.
 
     `run.stoppable()` gives a second `run`, for calls made in other threads, and a `stop` that kills every gh it
-    has running and lets it start no more. An exception in the main thread ends only that thread's own gh."""
+    has running and lets it start no more. An exception in the main thread ends only that thread's own gh. A `stop`
+    that was itself interrupted may be called again."""
     auth = auth or GhAuth()
 
     def command(argv: list) -> list:
@@ -565,12 +567,12 @@ def gh_runner(auth: GhAuth | None = None) -> Callable[[list, str | None], subpro
                               timeout=GH_TIMEOUT_SECONDS, env=auth.env)
 
     def stoppable() -> tuple[Callable[[list, str | None], subprocess.CompletedProcess], Callable[[], None]]:
-        lock, running, stopped = threading.Lock(), set(), threading.Event()
+        lock, running, stopped = threading.Lock(), set(), False
 
         def one(argv: list, stdin: str | None) -> subprocess.CompletedProcess:
             line = command(argv)
             with lock:  # so a stop either sees this gh or keeps it from starting
-                if stopped.is_set():
+                if stopped:
                     raise ToolError("the read this gh call belongs to has ended")
                 child = subprocess.Popen(line, stdin=None if stdin is None else subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=auth.env)
@@ -588,10 +590,16 @@ def gh_runner(auth: GhAuth | None = None) -> Callable[[list, str | None], subpro
             return subprocess.CompletedProcess(line, child.returncode, out, err)
 
         def stop() -> None:
-            stopped.set()
-            with lock:
-                for child in running:
+            nonlocal stopped
+            stopped = True
+            # Waits out a gh that is just starting. Bounded, as a stop that was interrupted may have kept the lock.
+            held = lock.acquire(timeout=STOP_WAIT_SECONDS)
+            try:
+                for child in list(running):
                     child.kill()
+            finally:
+                if held:
+                    lock.release()
 
         return one, stop
 
