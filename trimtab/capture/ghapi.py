@@ -202,7 +202,8 @@ class GhApi:
         first short one full, every page after it empty. Anything else is a list that changed while it was read, and
         an error. A page that fails raises here. So does whatever interrupts the wait (a guard's deadline), at once:
         the threads are daemons, so neither this call nor the interpreter's exit waits for a request in flight, and
-        a runner that has `stoppable` (`tools.gh_runner`) has its gh processes killed."""
+        a runner that has `stoppable` (`tools.gh_runner`) has its gh processes killed. A caller with a deadline
+        must use such a runner: any other leaves its requests in flight to end by themselves."""
         if at_once < 1:
             raise SourceError(f"{what} cannot be read {at_once} pages at a time")
         last = limit // PER_PAGE + 1  # the page that would hold row `limit + 1`

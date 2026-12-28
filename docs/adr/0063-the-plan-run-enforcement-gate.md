@@ -1691,6 +1691,8 @@ the branch's head three times, each a 404 and then a read of the repository to c
   start (`tools.gh_runner`'s `stoppable`). An alarm raises in the main thread only, so without that they would outlive the
   guard, holding the token, with nothing left to time them out. A deadline that lands during the stopping does not cut
   it short.
+- The stopping waits at most 0.2 s for a gh that is just starting, so that the refusal is not held up. One slower
+  than that is killed once it has started. Only if the guard exits first can it outlive the guard.
 - The refusal says why the list could not be read.
 - `GitHubFacts` reads a branch's head and a repository's record once each. A failed read is not kept.
 

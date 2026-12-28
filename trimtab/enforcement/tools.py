@@ -577,6 +577,8 @@ def gh_runner(auth: GhAuth | None = None) -> Callable[[list, str | None], subpro
                 child = subprocess.Popen(line, stdin=None if stdin is None else subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=auth.env)
                 running.add(child)
+                if stopped:  # by a stop that gave up waiting for this start
+                    child.kill()
             try:
                 with child:
                     try:
