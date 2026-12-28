@@ -39,6 +39,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -548,15 +549,53 @@ class Objects:
 
 
 def gh_runner(auth: GhAuth | None = None) -> Callable[[list, str | None], subprocess.CompletedProcess]:
-    """A `run` for GhApi that calls the trusted gh with `auth`'s empty config, host and token."""
+    """A `run` for GhApi that calls the trusted gh with `auth`'s empty config, host and token.
+
+    `run.stoppable()` gives a second `run`, for calls made in other threads, and a `stop` that kills every gh it
+    has running and lets it start no more. An exception in the main thread ends only that thread's own gh."""
     auth = auth or GhAuth()
 
-    def run(argv: list, stdin: str | None) -> subprocess.CompletedProcess:
+    def command(argv: list) -> list:
         if not argv or argv[0] != "gh":
             raise ToolError("the gate runs only gh")
-        return subprocess.run([auth.binary, *argv[1:]], input=stdin, capture_output=True, text=True,
+        return [auth.binary, *argv[1:]]
+
+    def run(argv: list, stdin: str | None) -> subprocess.CompletedProcess:
+        return subprocess.run(command(argv), input=stdin, capture_output=True, text=True,
                               timeout=GH_TIMEOUT_SECONDS, env=auth.env)
 
+    def stoppable() -> tuple[Callable[[list, str | None], subprocess.CompletedProcess], Callable[[], None]]:
+        lock, running, stopped = threading.Lock(), set(), threading.Event()
+
+        def one(argv: list, stdin: str | None) -> subprocess.CompletedProcess:
+            line = command(argv)
+            with lock:  # so a stop either sees this gh or keeps it from starting
+                if stopped.is_set():
+                    raise ToolError("the read this gh call belongs to has ended")
+                child = subprocess.Popen(line, stdin=None if stdin is None else subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=auth.env)
+                running.add(child)
+            try:
+                with child:
+                    try:
+                        out, err = child.communicate(stdin, timeout=GH_TIMEOUT_SECONDS)
+                    except BaseException:
+                        child.kill()
+                        raise
+            finally:
+                with lock:
+                    running.discard(child)
+            return subprocess.CompletedProcess(line, child.returncode, out, err)
+
+        def stop() -> None:
+            stopped.set()
+            with lock:
+                for child in running:
+                    child.kill()
+
+        return one, stop
+
+    run.stoppable = stoppable
     return run
 
 

@@ -633,7 +633,7 @@ class GitHubFacts(Facts):
                                            {"state": "all", "sort": "created", "direction": "asc"}, PR_LIMIT,
                                            "gh api pulls (every state)", PR_PAGES_AT_ONCE)
         except SourceError as err:
-            raise FactsError("the repository's pull requests could not be read") from err
+            raise FactsError(f"the repository's pull requests could not be read: {err}") from err
         out = []
         for row in rows:
             head = row.get("head") if isinstance(row, dict) else None
