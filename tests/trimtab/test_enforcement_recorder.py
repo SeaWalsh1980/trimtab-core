@@ -32,10 +32,8 @@ class RecorderWorld(World):
 
     def setUp(self):
         super().setUp()
-        self.bare = self.tmp / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(self.bare)], check=True)
         git(self.proj, "remote", "add", "origin", f"https://github.com/{PROJECT}.git")
-        git(self.proj, "push", "-q", str(self.bare), "main")
+        self.serve_origin()
         self.fetched = []
 
         def fetch_clean(repository, branch, into, auth):
@@ -51,7 +49,7 @@ class RecorderWorld(World):
         """This world as the installed one: its config dir, roots and git, with GitHub answered by `fake`."""
         with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
                 mock.patch.object(tools, "Git", lambda **kw: self.git), \
-                mock.patch.object(enforcement_record.roots, "instance_root", lambda **kw: self.inst), \
+                mock.patch.object(enforcement_record.roots, "instance_root", lambda *a, **kw: self.inst), \
                 mock.patch.object(enforcement_record.roots, "code_root", lambda: self.code), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config), guardgate.SWITCH: "1"}):
             yield
