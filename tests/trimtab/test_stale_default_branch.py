@@ -6,7 +6,9 @@ GitHub is faked by a bare repository on disk; the checkout, git and the recorder
 import json
 import os
 import re
+import resource
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -196,6 +198,24 @@ class ThePass(Stale):
             line = enforcement_record.record(linked, epoch)
 
         self.assertEqual((line, git(linked, "rev-parse", TRACKING)), ("passed", self.head))
+
+    def test_reaches_a_worktree_linked_by_relative_paths(self):  # as git 2.48 can write them
+        linked = self.tmp / "linked"
+        git(self.proj, "worktree", "add", "-q", str(linked), "-b", "part")
+        (linked / ".git").write_text(f"gitdir: ../{self.proj.name}/.git/worktrees/linked\n")
+        (self.proj / ".git" / "worktrees" / "linked" / "gitdir").write_text("../../../../linked/.git\n")
+        epoch = self.new_epoch()
+
+        with self.installed(self.gh()):
+            line = enforcement_record.record(linked, epoch)
+
+        self.assertEqual((line, git(linked, "rev-parse", TRACKING)), ("passed", self.head))
+
+    def test_is_written_where_an_empty_directory_has_the_refs_name(self):  # git removes one too
+        git(self.proj, "update-ref", "-d", TRACKING)
+        (self.proj / ".git" / TRACKING).mkdir(parents=True)
+
+        self.assertEqual((self.record(self.gh()), self.tracking()), ("passed", self.head))
 
     def test_is_written_for_a_checkout_never_fetched(self):
         git(self.proj, "update-ref", "-d", TRACKING)
@@ -408,6 +428,21 @@ class NoPass(Stale):
                 self.assertTrue(self.record(self.gh()).startswith("not passed"))
                 self.assertFalse(self.has_a_pass())
 
+    def test_when_a_ref_above_the_name_is_there(self):
+        # git keeps no ref both above and below another; these are packed, so no directory shows the clash.
+        other = self.tmp / "other-merged"
+        git(other, "push", "-q", "origin", "main:release/v2")
+        for above, branch in (("refs/remotes/origin/release", "release/v2"), ("refs/remotes/origin", "main")):
+            with self.subTest(above):
+                git(self.proj, "update-ref", "-d", TRACKING)
+                git(self.proj, "update-ref", above, self.old)
+                git(self.proj, "pack-refs", "--all", "--prune")
+
+                with self.installed(self.gh()), self.assertRaisesRegex(tools.ToolError, "moved"):
+                    self.git.track(self.proj, PROJECT, branch, self.head, self.tmp / f"{branch[:4]}.git", tools.GhAuth)
+
+                git(self.proj, "update-ref", "-d", above)
+
     def test_when_another_git_holds_the_ref(self):
         lock = self.proj / ".git" / (TRACKING + ".lock")
         lock.write_text("")
@@ -453,6 +488,51 @@ class NoPass(Stale):
         self.assertIn("does not name this checkout", line)
         self.assertEqual((self.has_a_pass(), contents(other / ".git")), (False, before))
 
+    def test_when_a_directory_above_the_checkout_becomes_a_link(self):
+        # A worktree inside a session's own checkout has parents the session can move.
+        theirs = self.tmp / "theirs" / "victim"
+        shutil.copytree(self.proj, theirs)
+        kept = contents(theirs / ".git")
+        for name, when in (("before", self.after_the_clean_fetch), ("during", self.during_the_fetch)):
+            with self.subTest(name):
+                outer = self.tmp / f"outer-{name}"
+                git(self.proj, "worktree", "add", "-q", str(outer / "victim"), "-b", name)
+
+                def swap(outer=outer):
+                    if not outer.is_symlink():
+                        shutil.move(outer, self.tmp / f"aside-{outer.name}")
+                        outer.symlink_to(theirs.parent)
+
+                when(swap)
+                epoch = self.new_epoch()
+                with self.installed(self.gh()):
+                    line = enforcement_record.record(outer / "victim", epoch)
+
+                self.refused(line, "is a link")
+                self.assertEqual(contents(theirs / ".git"), kept)
+
+    def test_when_a_link_stands_where_another_repository_had_a_worktree(self):
+        other, gone = self.tmp / "theirs", self.tmp / "gone"
+        shutil.copytree(self.proj, other)
+        git(other, "worktree", "add", "-q", str(gone), "-b", "theirs")
+        shutil.rmtree(gone)
+        gone.symlink_to(self.proj)
+        shutil.rmtree(self.proj / ".git")
+        (self.proj / ".git").write_text(f"gitdir: {other}/.git/worktrees/gone\n")
+        kept = contents(other / ".git")
+
+        self.assertIn("does not name this checkout", self.record(self.gh()))
+
+        self.assertEqual((self.has_a_pass(), contents(other / ".git")), (False, kept))
+
+    def test_and_the_reason_is_kept_for_a_checkout_whose_path_is_not_text(self):
+        self.move_the_checkout(os.fsdecode(b"\xff"))
+        (self.proj / ".git" / "shallow").write_text(self.old + "\n")
+
+        self.refused(self.record(self.gh()), "shallow")
+
+        self.assertIn("shallow", self.status())
+
     def test_when_a_link_is_planted_in_a_checkout_whose_path_is_not_text(self):
         self.move_the_checkout(os.fsdecode(b"\xff"))
         inside, outside = self.proj / ".git" / "objects" / "pack", self.tmp / "outside"
@@ -468,6 +548,20 @@ class NoPass(Stale):
         self.after_the_clean_fetch(self.new_epoch)
 
         self.refused(self.record(self.gh()), "new epoch")
+
+    def test_when_a_later_session_starts_while_the_fetch_fails(self):
+        tries = []
+        self.after_the_clean_fetch(lambda: tries.append(1))
+
+        def later_session():
+            self.new_epoch()
+            self.bare = self.tmp / "gone.git"
+
+        self.during_the_fetch(later_session)
+
+        self.refused(self.record(self.gh()), "new epoch")
+
+        self.assertEqual(len(tries), 1)  # the later session's recorder is waiting for this one
 
     def test_when_too_little_time_is_left_for_a_second_try(self):
         tries = []
@@ -536,6 +630,70 @@ class PlacesWhatItHoldsOpen(Stale):
 
         self.assertEqual(git(self.proj, "rev-parse", "refs/heads/main"), self.old)
         self.assertEqual((aside / "main").read_text(), self.head + "\n")
+
+
+class LeavesNothingBehind(Stale):
+    def test_a_pack_that_cannot_be_completed_is_taken_back(self):
+        source = self.tmp / "source.git"
+        subprocess.run(["git", "clone", "-q", "--bare", f"file://{self.bare}", str(source)], check=True)
+        packs = source / "objects" / "pack"
+        pack, index = next(packs.glob("*.pack")).stat().st_size, next(packs.glob("*.idx")).stat().st_size
+        self.assertLess(pack, index)  # so the limit below lets the pack through and stops its index
+        before, limits = contents(self.proj / ".git"), resource.getrlimit(resource.RLIMIT_FSIZE)
+
+        with placing.common_directory(self.proj.resolve()) as common, self.assertRaises(placing.PlaceError):
+            resource.setrlimit(resource.RLIMIT_FSIZE, (index - 1, limits[1]))
+            try:
+                placing.add_packs(common, packs)
+            finally:
+                resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+
+        self.assertEqual(contents(self.proj / ".git"), before)
+
+    def test_a_pointer_that_is_no_file_or_no_path_refuses_and_closes_everything(self):
+        dot_git, kept = self.proj / ".git", self.tmp / "kept"
+        (dot_git / "commondir").mkdir()
+
+        def refuses(why):
+            held = len(os.listdir("/proc/self/fd"))
+            with self.assertRaisesRegex(placing.PlaceError, why), placing.common_directory(self.proj.resolve()):
+                pass
+            self.assertEqual(len(os.listdir("/proc/self/fd")), held)
+
+        refuses("not a file")
+        shutil.move(dot_git, kept)
+        dot_git.write_bytes(b"gitdir: a\0b\n")
+        refuses("not a path")
+
+    def test_a_fetch_that_is_cut_off_takes_what_it_started_with_it(self):
+        held = self.proj / ".git" / "objects" / self.head[:2]
+        held.mkdir(exist_ok=True)
+        os.mkfifo(held / self.head[2:])  # git waits for ever on this object
+
+        def left():
+            found = []
+            for process in Path("/proc").glob("[0-9]*"):
+                try:
+                    given = (process / "environ").read_bytes()
+                except OSError:
+                    continue
+                if b"GIT_ALTERNATE_OBJECT_DIRECTORIES=" in given and os.fsencode(self.proj) in given:
+                    found.append(int(process.name))
+            return found
+
+        def end_them():
+            for pid in left():
+                os.kill(pid, signal.SIGKILL)
+
+        self.addCleanup(end_them)
+        with self.installed(self.gh()), mock.patch.object(tools, "FETCH_TIMEOUT_SECONDS", 1), \
+                self.assertRaisesRegex(tools.FetchError, "TimeoutExpired"):
+            self.git.track(self.proj, PROJECT, "main", self.head, self.tmp / "track.git", tools.GhAuth)
+
+        deadline = time.monotonic() + 5
+        while left() and time.monotonic() < deadline:  # a killed process takes a moment to go
+            time.sleep(0.05)
+        self.assertEqual(left(), [])
 
 
 class StillRefused(unittest.TestCase):
