@@ -16,10 +16,11 @@ import os
 import shutil
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# O_PATH: like git, this needs to enter a directory, not to list it.
+DIRECTORY = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 POINTER_LIMIT = 8192  # bytes of a file that names a directory
@@ -54,11 +55,10 @@ def _directory(name: str, within: int | None = None, make: bool = False) -> Iter
 
 @contextmanager
 def _below(held: int, parts: list[str], make: bool = False) -> Iterator[int]:
-    if not parts:
+    with ExitStack() as opened:
+        for part in parts:
+            held = opened.enter_context(_directory(part, held, make))
         yield held
-        return
-    with _directory(parts[0], held, make) as within, _below(within, parts[1:], make) as last:
-        yield last
 
 
 @contextmanager

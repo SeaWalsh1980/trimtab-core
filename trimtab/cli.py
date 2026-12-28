@@ -1137,10 +1137,17 @@ def cmd_check_plan_scope_job(args) -> int:
 REPORT_SECONDS = 110  # under the two minutes a Bash call gets by default, the wait for a recorder included
 
 
+def _told_to_end(signum, _frame):
+    raise SystemExit(128 + signum)  # unwinds, so the scratch goes and so does a fetch that holds gh's token
+
+
 def cmd_check_enforcement(args) -> int:
     if args.server:
         return _check_enforcement(args)
-    before = signal.signal(signal.SIGALRM, enforcement_guardgate.out_of_time)
+    before = {signal.SIGALRM: signal.signal(signal.SIGALRM, enforcement_guardgate.out_of_time)}
+    for told in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(told) is not signal.SIG_IGN:  # nohup's choice stands
+            before[told] = signal.signal(told, _told_to_end)
     signal.alarm(REPORT_SECONDS)
     try:
         return _check_enforcement(args)
@@ -1150,7 +1157,8 @@ def cmd_check_enforcement(args) -> int:
         return 2
     finally:
         signal.alarm(0)
-        signal.signal(signal.SIGALRM, before)
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
 
 
 def _check_enforcement(args) -> int:

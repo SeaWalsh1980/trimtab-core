@@ -705,7 +705,7 @@ class LeavesNothingBehind(Stale):
         dot_git.write_bytes(b"gitdir: a\0b\n")
         refuses("not a path")
         deep = self.tmp
-        for _ in range(400):
+        for _ in range(900):
             deep = deep / "d"
             deep.mkdir()
         dot_git.write_text(f"gitdir: {deep}\n")

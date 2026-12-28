@@ -263,11 +263,12 @@ class Git:
     def env(self) -> dict[str, str]:
         return dict(self._env)
 
-    def _raw(self, repo: Path, *args: str, env: dict | None = None, timeout: float | None = None) -> bytes:
+    def _raw(self, repo: Path, *args: str, env: dict | None = None, timeout: float | None = None,
+             whole: bool = False) -> bytes:
         argv, env = self.argv(repo, *args), env or self._env
         try:
-            done = _run_whole(argv, env, timeout) if timeout else \
-                subprocess.run(argv, capture_output=True, timeout=self._timeout, env=env)
+            done = _run_whole(argv, env, timeout or self._timeout) if whole else \
+                subprocess.run(argv, capture_output=True, timeout=timeout or self._timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as err:
             raise ToolError(f"git {_command(args)} in {repo.name} failed ({type(err).__name__})") from err
         if done.returncode != 0:
@@ -395,7 +396,7 @@ class Git:
         env = {**self._env, **remote.env, **lent}
         self._raw(into, *remote.pins, "-c", "fetch.fsckObjects=true", *pins, "fetch", "--no-tags", "--quiet",
                   *options, remote.url, f"+refs/heads/{branch}:refs/heads/{branch}", env=env,
-                  timeout=FETCH_TIMEOUT_SECONDS)
+                  timeout=FETCH_TIMEOUT_SECONDS, whole=True)
         tip = self._raw(into, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{branch}^{{commit}}",
                         env=env).decode("ascii", "replace").strip()
         if not SHA.fullmatch(tip):

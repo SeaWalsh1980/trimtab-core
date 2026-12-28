@@ -1802,12 +1802,15 @@ network (2026-12-28). The report's own fetch and a whole download were not measu
   ordinary `git fetch` does the same, but this move has no reflog entry.
 - **`placing` depends on how git's files backend stores a ref and a pack.** Another ref store refuses, and the ref and
   its commit are read back through git before a pass is written.
-- `placing` does less than git in three cases. It ignores `core.sharedRepository`, so under a tight umask other members
+- `placing` does less than git in some cases. It ignores `core.sharedRepository`, so under a tight umask other members
   of a group cannot read what it wrote. A ref's name held by empty directories inside one another refuses, where git
-  clears them. A directory moved elsewhere in the same repository while it is held open takes the write with it; the
-  ref is then not where it is read back, so there is no pass unless the session moves it back.
+  clears them. A directory the session moves while it is held open takes the write with it, to where the session could
+  itself have written; the ref is then not where it is read back, so there is no pass unless it is moved back.
 - A checkout made at the very path where another repository still lists a deleted worktree counts as that repository's
   worktree, as git counts it.
+- **A linked worktree that is behind and whose `.git` names a path now reached through a link gets no pass**, for example
+  after its repository moved and left a link behind. `git worktree repair` does not change that file; making the
+  worktree again does.
 - **A submodule, a `--separate-git-dir` checkout or a linked `.git` that is behind gets no pass.**
 - **Only the default branch is brought up to date.** Where a checkout's copy of the part's own branch is behind, E13
   refuses every write, `git fetch` included, and the operator fetches.
@@ -1820,17 +1823,19 @@ network (2026-12-28). The report's own fetch and a whole download were not measu
 - A checkout that was never fetched downloads the whole history, within the clean fetch's 60 s. One too large for that
   never gets there by itself, and the operator fetches once. A kill can leave a `tmp_*` file among the packs, which
   `git gc` removes; a pack without its index, which it does not; or the ref's `.lock`. The operator removes those two.
-  A recorder that ignored its first signal and is killed outright can leave its fetch running.
+  A rename that fails part-way can leave such a pack too. A recorder or report that is killed outright can leave its
+  fetch running for as long as the server or the disk holds it.
 - The report now makes a network fetch each time.
 - **A session that moves the ref itself while a pass holds still locks itself out**: E13 refuses, and no recorder starts
   while the pass holds. The next move of the default branch, or a new session, mends it.
 
 **Tests.** `test_stale_default_branch`: the report on a checkout that is behind, and that it changes no ref; E13 after a
-pass; the history whole; nothing else moved; a linked worktree; a checkout never fetched; a planted configuration that
-runs nothing; planted symbolic refs; planted links, and a directory swapped for one during the write; a git directory
-that is not the checkout's own, or is reached through a link; what a failed copy or a fetch cut off leaves; a merge
-between the two fetches; no pass where the server keeps moving, the fetch or the import failed, the ref moved or was
-locked meanwhile, the clone is shallow or a row is not shown; and `git fetch` still refused under E21.
-`test_enforcement_gate.TheCommand`: a checkout of another project. Taking out any one of the head comparison, the check
-of the checkout, the refusal of links, the worktree's back-pointer, the ref's lock or the comparison with the ref's
-earlier value fails one of them.
+pass; the history whole; nothing else moved; a linked worktree, by whole or relative paths; a checkout never fetched, or
+whose path is not text; a branch name with a slash; an empty directory or another ref in the ref's way; a planted
+configuration that runs nothing; planted symbolic refs; planted links, and a directory swapped for one during the write;
+a git directory that is not the checkout's own, or is reached through a link; what a failed copy or a fetch cut off
+leaves; a merge between the two fetches; no pass where the server keeps moving, the fetch or the import failed, the ref
+moved or was locked meanwhile, the clone is shallow, a row is not shown, a later session has begun or the time is up;
+and `git fetch` still refused under E21. `test_enforcement_gate.TheCommand`: a checkout of another project. Taking out
+any one of the head comparison, the check of the checkout, the refusal of links, the worktree's back-pointer, the ref's
+lock or the comparison with the ref's earlier value fails one of them.
