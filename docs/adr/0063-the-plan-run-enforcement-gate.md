@@ -1665,3 +1665,55 @@ PR #256, a parallel fix of Amendment 5's two faults, found the eviction, and tha
   worktree cases in `GuardStarted`, and the reason-and-status case in `TheRecorderProcess`. Naming the reason and
   status files by repository alone fails the reason-and-status test. Clearing nothing when no repository is given
   fails the four clear-every-pass tests.
+
+## Amendment 7: a new part's pull-request list is read several pages at a time (2026-12-28)
+
+Status: proposed; accepted when the PR that adds it merges. No row changes, and no fact a row rests on. §6 still takes
+the highest part from the same three sources, the head refs of every pull request (`state=all`) among them, and a failed
+read of any still refuses. guard-github's 6 s deadline is unchanged. The rest of Amendments 1 to 6 stands.
+
+**Context.** The first push of a part, and only that one, reads every pull request in the repository (§6). It read them
+100 at a time, one after another. In a consuming project with 1,418 pull requests guard-github refused that push with
+`OutOfTime`, four times out of four. The same call also read the branch's head three times, each a 404 and then a read of
+the repository to confirm it.
+
+**Decision.**
+
+- `GhApi.pages_at_once` reads the list with up to 8 pages in flight. It asks for pages before it knows they exist, so
+  the list is sorted oldest first, where a new pull request joins the end and moves no page. Every page before the first
+  short one must be full and every page after it empty; otherwise the list changed while it was read, which refuses. A
+  page that fails or has the wrong shape refuses, as does a list past the limit.
+- The deadline ends the wait at once. The requests run in daemon threads, so neither the guard nor the interpreter's
+  exit waits for one in flight.
+- `GitHubFacts` reads a branch's head and a repository's record once each. A failed read is not kept.
+
+**Options rejected.**
+
+- *Raise the deadline.* The hook's own timeout is 10 s (ADR 0110), and the time grows with the repository.
+- *Ask only for pull requests with this part's head ref.* It says whether this part exists, not which is the highest, so
+  a later part would go unseen. That is a weaker fact than §6 names.
+- *List the branches instead.* A merged part's branch may be deleted; its pull request keeps the name (§6).
+- *Keep the list between calls.* The session could write the file it is kept in.
+- *Read the number of pages from the first answer, then the rest.* It costs one more round trip in series.
+- *More pages in flight.* 12 and 16 gave no clear gain over 8 (below).
+
+**Measurements.** The whole decision on a part's first push, 1,418 pull requests.
+
+- Before, `tests/trimtab/bench_first_push.py` (gh faked, with the delay of each call as measured one at a time): refused at
+  6 s; 15.4 s with no deadline.
+- After, the same benchmark: 4.4 s. It does not model GitHub answering more slowly when asked for several pages at once.
+- After, with real reads of about 2 MB a page, three runs each: 4.0 to 5.1 s with 8 in flight, 4.4 to 4.7 s with 12, 4.0
+  to 4.8 s with 16. That includes E21's `ls-remote` and not the hook's own start.
+
+**Consequences.**
+
+- **About 1 s is left at the slowest run.** A loaded machine or a slow GitHub can still pass the deadline. That refuses,
+  as before, and the call may be made again.
+- Up to seven requests past the end of the list, each answered with an empty page. A small repository pays them too.
+- **The list still refuses past 2,000 pull requests**, so a repository that reaches that many can start no new part.
+  Raising it, or reading less, is a decision of its own.
+- A branch created on the server while one call is judged is not seen by that call. Three reads narrowed that gap and did
+  not close it; E13 and E22 read the server's events afterwards.
+
+**Tests.** `test_first_push.FirstPush` (the whole decision: allowed, a later part on any page, an unread page, each read
+made once) and `test_first_push.EveryPage` (order, limit, the bound, a list that changed, a failed page, the deadline).
