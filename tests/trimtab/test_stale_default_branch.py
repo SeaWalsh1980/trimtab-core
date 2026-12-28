@@ -5,6 +5,7 @@ GitHub is faked by a bare repository on disk; the checkout, git and the recorder
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -76,6 +77,11 @@ class Stale(RecorderWorld):
         patched = mock.patch.object(tools, "github_remote", remote)
         patched.start()
         self.addCleanup(patched.stop)
+
+    def move_the_checkout(self, name):
+        moved = self.tmp / name
+        shutil.move(self.proj, moved)
+        self.proj = moved
 
     def after_the_clean_fetch(self, act):
         fetch = self.git.fetch_clean
@@ -211,7 +217,8 @@ class ThePass(Stale):
         forged = self.tmp / "forged.git"
         subprocess.run(["git", "clone", "-q", "--bare", str(self.bare), str(forged)], check=True)
         git(forged, "update-ref", "refs/heads/main", self.old)  # so a fetch that follows the rewrite is refused
-        for key, value in (("core.hooksPath", str(planted)), ("core.fsmonitor", command),
+        for key, value in (("hook.x.event", "reference-transaction"), ("hook.x.command", command),  # git 2.54
+                           ("core.hooksPath", str(planted)), ("core.fsmonitor", command),
                            ("core.sshCommand", command), ("core.alternateRefsCommand", command),
                            ("credential.helper", "!" + command), ("remote.origin.uploadpack", command),
                            (f"url.file://{forged}.insteadOf", f"file://{self.bare}"),
@@ -240,6 +247,37 @@ class ThePass(Stale):
 
         linked = subprocess.run(["git", "-C", str(self.proj), "symbolic-ref", "-q", TRACKING], capture_output=True)
         self.assertEqual(linked.returncode, 1)  # a link would follow the session's branch while the pass holds
+
+    def test_is_written_whatever_the_checkouts_path_holds(self):
+        for name in ("a:b", 'a"b', "a\\b", os.fsdecode(b"\xff")):  # git splits a list of paths on a colon
+            with self.subTest(ascii(name)):
+                git(self.proj, "update-ref", TRACKING, self.old)
+                self.move_the_checkout(name)
+
+                self.assertEqual((self.record(self.gh()), self.tracking()), ("passed", self.head))
+
+    def test_is_written_after_a_server_that_did_not_answer_once(self):
+        real, said = self.bare, []
+
+        def goes_and_comes_back():
+            said.append(self.status())
+            self.bare = real if len(said) == 2 else self.tmp / "gone.git"
+
+        fetch = self.git.fetch_clean
+
+        def clean(*args):
+            self.bare = real
+            tip = fetch(*args)
+            goes_and_comes_back()
+            return tip
+
+        self.git.fetch_clean = clean
+
+        self.assertEqual((self.record(self.gh()), self.tracking()), ("passed", self.head))
+
+        # What a recorder killed during its second try leaves behind.
+        self.assertIn("gone.git", said[1])
+        self.assertIn("trying once more", said[1])
 
     def test_needs_no_second_fetch_where_the_checkout_is_current(self):
         git(self.proj, "fetch", "-q", str(self.bare), f"main:{TRACKING}")
@@ -276,15 +314,36 @@ class ThePass(Stale):
         self.assertIn(f"have {self.old}", said)
         self.assertNotIn(private, said)
 
-    def test_logs_the_move_under_no_name_the_checkout_chose(self):
-        for key in ("user.name", "committer.name"):
-            git(self.proj, "config", key, "x; planted; #")
+    def test_writes_no_log_so_a_linked_one_takes_nothing_outside(self):
+        git(self.proj, "worktree", "add", "-q", str(self.tmp / "linked"), "-b", "part")
+        for name in ("logs/" + TRACKING, "logs/HEAD", "worktrees/linked/logs/HEAD"):
+            with self.subTest(name):
+                git(self.proj, "update-ref", TRACKING, self.old)
+                log, other = self.proj / ".git" / name, self.tmp / "other"
+                shutil.move(log, other)
+                log.symlink_to(other)
+                before = other.read_text()
+                where = self.tmp / "linked" if name.startswith("worktrees") else self.proj
 
+                with self.installed(self.gh()):
+                    line = enforcement_record.record(where, self.new_epoch())
+
+                self.assertEqual((line, self.tracking(), other.read_text()), ("passed", self.head, before))
+                log.unlink()
+                shutil.move(other, log)
+
+    def test_is_written_where_the_refs_are_packed(self):
+        git(self.proj, "pack-refs", "--all", "--prune")
+
+        self.assertEqual((self.record(self.gh()), self.tracking()), ("passed", self.head))
+
+    def test_leaves_only_whole_packs_and_refs_behind(self):
         self.record(self.gh())
 
-        last = (self.proj / ".git" / "logs" / TRACKING).read_text().splitlines()[-1]
-        self.assertIn(self.head, last)
-        self.assertNotIn("planted", last)
+        packs = [p.name for p in (self.proj / ".git" / "objects" / "pack").iterdir()]
+        self.assertTrue(packs)
+        self.assertEqual([p for p in packs if not re.fullmatch(r"pack-[0-9a-f]{40}\.(pack|idx|rev)", p)], [])
+        self.assertEqual([p.name for p in (self.proj / ".git" / "refs" / "remotes" / "origin").iterdir()], ["main"])
 
 
 class NoPass(Stale):
@@ -296,14 +355,16 @@ class NoPass(Stale):
         self.assertEqual((self.has_a_pass(), self.tracking()), (False, self.old))
 
     def test_when_the_server_keeps_moving(self):
-        names = iter(f"later-{n}" for n in range(9))
+        merged = []
 
         def merge():
-            self.head = self.merge_elsewhere(next(names))
+            merged.append(f"later-{len(merged)}")
+            self.head = self.merge_elsewhere(merged[-1])
 
         self.after_the_clean_fetch(merge)
 
         self.refused(self.record(self.github), "not the head")
+        self.assertEqual(len(merged), 2)
 
     def test_when_the_fetch_fails(self):
         served = self.bare
@@ -332,24 +393,77 @@ class NoPass(Stale):
         git(self.proj, "update-ref", "-d", TRACKING)
         self.during_the_fetch(lambda: git(self.proj, "update-ref", TRACKING, self.old))
 
-        self.refused(self.record(self.gh()), "update-ref")
+        self.refused(self.record(self.gh()), "moved")
 
     def test_when_only_a_ref_below_the_name_is_at_the_head(self):
         git(self.proj, "fetch", "-q", str(self.bare), "main:refs/heads/ahead")
         git(self.proj, "update-ref", "-d", TRACKING)
         git(self.proj, "update-ref", TRACKING + "/x", self.head)
 
-        self.assertTrue(self.record(self.gh()).startswith("not passed"))
-        self.assertFalse(self.has_a_pass())
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                if packed:
+                    git(self.proj, "pack-refs", "--all", "--prune")
 
-    def test_when_git_would_split_the_checkouts_path(self):
-        for name in ("a:b", 'a"b'):
+                self.assertTrue(self.record(self.gh()).startswith("not passed"))
+                self.assertFalse(self.has_a_pass())
+
+    def test_when_another_git_holds_the_ref(self):
+        lock = self.proj / ".git" / (TRACKING + ".lock")
+        lock.write_text("")
+
+        self.refused(self.record(self.gh()), "main.lock")
+
+        self.assertTrue(lock.exists())  # it is that git's to remove
+
+    def test_when_the_git_directory_is_not_the_checkouts_own(self):
+        real, elsewhere = self.proj / ".git", self.tmp / "elsewhere"
+        shutil.copytree(real, elsewhere)
+        spaced = self.proj / ".gd "  # git keeps the space, and a careless reader drops it
+        shutil.copytree(real, spaced)
+        shutil.copytree(real, self.proj / ".gd")
+        shutil.move(real, self.tmp / "kept")
+        before = contents(elsewhere)
+        for name, plant in (("a link", lambda: real.symlink_to(elsewhere)),
+                            ("a file", lambda: real.write_text(f"gitdir: {elsewhere}\n")),
+                            ("a name ending in a space", lambda: real.write_text(f"gitdir: {spaced}\n"))):
             with self.subTest(name):
-                moved = self.tmp / name
-                shutil.move(self.proj, moved)
-                self.proj = moved
+                plant()
 
-                self.refused(self.record(self.gh()), "object directory")
+                self.refused(self.record(self.gh()), "git directory")
+
+                real.unlink()
+        self.assertEqual(contents(elsewhere), before)
+        shutil.move(self.tmp / "kept", real)
+        (real / "commondir").write_text(str(elsewhere) + "\n")
+
+        self.refused(self.record(self.gh()), "git directory")
+        self.assertEqual(contents(elsewhere), before)
+
+    def test_when_a_link_is_planted_in_a_checkout_whose_path_is_not_text(self):
+        self.move_the_checkout(os.fsdecode(b"\xff"))
+        inside, outside = self.proj / ".git" / "objects" / "pack", self.tmp / "outside"
+        shutil.move(inside, outside)
+        inside.symlink_to(outside)
+        git(self.proj, "update-ref", "-d", TRACKING)
+
+        self.assertIn("is a link", self.record(self.gh()))
+
+        self.assertEqual((self.has_a_pass(), contents(outside)), (False, {}))
+
+    def test_when_a_later_session_starts_before_the_checkout_is_touched(self):
+        self.after_the_clean_fetch(self.new_epoch)
+
+        self.refused(self.record(self.gh()), "new epoch")
+
+    def test_when_too_little_time_is_left_for_a_second_try(self):
+        tries = []
+        self.after_the_clean_fetch(lambda: tries.append(setattr(self, "bare", self.tmp / "gone.git")))
+
+        with mock.patch.object(enforcement_record, "RETRY_WITHIN", -1, create=True):
+            self.refused(self.record(self.gh()), "gone.git")
+
+        self.assertEqual(len(tries), 1)
 
     @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
     def test_when_the_objects_cannot_be_written(self):
@@ -357,14 +471,7 @@ class NoPass(Stale):
         packs.chmod(0o500)
         self.addCleanup(packs.chmod, 0o700)
 
-        self.refused(self.record(self.gh()), "index-pack")
-
-    def test_when_the_config_names_a_hook_of_its_own(self):
-        # git 2.54 runs these, and core.hooksPath does not reach them.
-        git(self.proj, "config", "hook.x.event", "reference-transaction")
-        git(self.proj, "config", "hook.x.command", "true")
-
-        self.refused(self.record(self.gh()), "hook")
+        self.refused(self.record(self.gh()), "objects/pack")
 
     def test_when_the_refs_are_not_kept_in_files(self):
         shutil.rmtree(self.proj / ".git" / "logs")  # git 2.47 migrates no reflog
@@ -375,23 +482,11 @@ class NoPass(Stale):
 
         self.refused(self.record(self.gh()), "reftable")
 
-    def test_when_the_log_is_another_file_under_a_second_name(self):
-        log, other = self.proj / ".git" / "logs" / TRACKING, self.tmp / "other"
-        other.write_text("kept\n")
-        log.unlink()
-        os.link(other, log)
-
-        self.refused(self.record(self.gh()), "logs")
-
-        self.assertEqual(other.read_text(), "kept\n")
-
-    def test_when_a_path_git_would_write_is_a_link(self):
+    def test_when_a_directory_it_would_write_in_is_a_link(self):
         # Each would take the recorder's write outside the checkout, or to another ref.
-        for path in ("logs/" + TRACKING, "logs/refs/remotes/origin", "logs", "refs/remotes/origin", "objects",
-                     "objects/pack"):
+        for path in ("refs/remotes/origin", "refs/remotes", "objects", "objects/pack"):
             with self.subTest(path):
-                inside, outside = self.proj / ".git" / path, self.tmp / "outside" / path
-                outside.parent.mkdir(parents=True, exist_ok=True)
+                inside, outside = self.proj / ".git" / path, self.tmp / path.replace("/", "-")
                 shutil.move(inside, outside)
                 inside.symlink_to(outside)
                 before = contents(outside)
@@ -410,6 +505,25 @@ class NoPass(Stale):
 
     def test_when_a_row_is_not_shown(self):
         self.refused(self.record(self.gh(failing="E3")), "E3")
+
+
+class PlacesWhatItHoldsOpen(Stale):
+    """A session's own process may swap a directory for a link at any moment, so nothing is opened by path twice."""
+
+    def test_a_directory_swapped_for_a_link_takes_the_ref_nowhere_else(self):
+        origin, aside = self.proj / ".git" / "refs" / "remotes" / "origin", self.tmp / "aside"
+
+        def swapped_now():
+            shutil.move(origin, aside)
+            origin.symlink_to("../heads")
+            return True
+
+        from trimtab.enforcement import placing
+        with placing.common_directory(self.proj) as common:
+            placing.move_ref(common, TRACKING, self.head, swapped_now)
+
+        self.assertEqual(git(self.proj, "rev-parse", "refs/heads/main"), self.old)
+        self.assertEqual((aside / "main").read_text(), self.head + "\n")
 
 
 class StillRefused(unittest.TestCase):
