@@ -41,7 +41,7 @@ class Stale(RecorderWorld):
         self.old, self.server = self.head, None
         self.head = self.merge_elsewhere("merged")
         (self.inst / "rules").mkdir()
-        quick = mock.patch.object(enforcement_record, "RETRY_SECONDS", 0, create=True)
+        quick = mock.patch.object(enforcement_record, "RETRY_SECONDS", 0)
         quick.start()
         self.addCleanup(quick.stop)
 
@@ -142,7 +142,7 @@ class TheReport(Stale):
 
         self.git.fetch_clean = stalled
 
-        with mock.patch.object(cli, "REPORT_SECONDS", 1, create=True):
+        with mock.patch.object(cli, "REPORT_SECONDS", 1):
             code, out, err, left = self.report_with_scratch(self.gh())
 
         self.assertEqual((code, out, left), (2, "", []))
@@ -375,9 +375,20 @@ class NoPass(Stale):
 
         self.refused(self.record(self.gh()), "reftable")
 
+    def test_when_the_log_is_another_file_under_a_second_name(self):
+        log, other = self.proj / ".git" / "logs" / TRACKING, self.tmp / "other"
+        other.write_text("kept\n")
+        log.unlink()
+        os.link(other, log)
+
+        self.refused(self.record(self.gh()), "logs")
+
+        self.assertEqual(other.read_text(), "kept\n")
+
     def test_when_a_path_git_would_write_is_a_link(self):
         # Each would take the recorder's write outside the checkout, or to another ref.
-        for path in ("logs/" + TRACKING, "logs/refs/remotes/origin", "logs", "refs/remotes/origin", "objects/pack"):
+        for path in ("logs/" + TRACKING, "logs/refs/remotes/origin", "logs", "refs/remotes/origin", "objects",
+                     "objects/pack"):
             with self.subTest(path):
                 inside, outside = self.proj / ".git" / path, self.tmp / "outside" / path
                 outside.parent.mkdir(parents=True, exist_ok=True)
