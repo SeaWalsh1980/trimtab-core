@@ -1666,11 +1666,81 @@ PR #256, a parallel fix of Amendment 5's two faults, found the eviction, and tha
   status files by repository alone fails the reason-and-status test. Clearing nothing when no repository is given
   fails the four clear-every-pass tests.
 
+## Amendment 7: a new part's pull-request list is read several pages at a time (2026-12-28)
+
+Status: proposed; accepted when the PR that adds it merges. No row changes, and no fact a row rests on. §6 still takes
+the highest part from the same three sources, the head refs of every pull request (`state=all`) among them, and a failed
+read of any still refuses. guard-github's 6 s deadline is unchanged. Amendments 1 to 3 call that budget unmeasured:
+this measures it for a part's first push only. The rest of Amendments 1 to 6 stands.
+
+**Context.** Whatever starts a part's ledger reads every pull request in the repository (§6): the part's first push, or a
+review pass recorded before it, whose recorder has a 6 s deadline of its own. So does a push with no ledger to a branch
+already on the remote, which is then refused. They were read 100 at a time, one after another. In a consuming project
+with 1,418 pull requests guard-github refused that push with `OutOfTime`, four times out of four. The same call also read
+the branch's head three times, each a 404 and then a read of the repository to confirm it.
+
+**Decision.**
+
+- `GhApi.pages_at_once` reads the list with up to 8 pages in flight. It asks for pages before it knows they exist, so
+  the list is sorted oldest first, where a new pull request joins the end and moves no page. Every page before the first
+  short one must be full and every page after it empty; otherwise the list changed while it was read, which refuses. A
+  pull request opened meanwhile leaves the pages fitting, and may not be seen, as before. A page that fails or has the
+  wrong shape refuses, as does a list past the limit.
+- The deadline ends the wait at once. The requests run in daemon threads, so neither the guard nor the interpreter's
+  exit waits for one in flight. However the read ends, the gh processes it still has running are killed and no more
+  start (`tools.gh_runner`'s `stoppable`). An alarm raises in the main thread only, so without that they would outlive the
+  guard, holding the token, with nothing left to time them out. A deadline that lands during the stopping does not cut
+  it short.
+- The stopping waits at most 0.2 s for a gh that is just starting, so that the refusal is not held up. One slower
+  than that is killed once it has started. Only if the guard exits first can it outlive the guard.
+- The refusal says why the list could not be read.
+- `GitHubFacts` reads a branch's head and a repository's record once each. A failed read is not kept.
+
+**Options rejected.**
+
+- *Raise the deadline.* The hook's own timeout is 10 s (ADR 0110), and the time grows with the repository.
+- *Ask only for pull requests with this part's head ref.* It says whether this part exists, not which is the highest, so
+  a later part would go unseen. That is a weaker fact than §6 names.
+- *List the branches instead.* A merged part's branch may be deleted; its pull request keeps the name (§6).
+- *Keep the list between calls.* The session could write the file it is kept in.
+- *Read the number of pages from the first answer, then the rest.* It costs one more round trip in series.
+- *More pages in flight.* 12 and 16 gave no clear gain over 8 (below).
+- *Stop at the first short page, without waiting for the pages past it, or forgive one of them that fails.* Those pages
+  show that the list did not change while it was read. The time it would save was not measured.
+
+**Measurements.** The whole decision on a part's first push, 1,418 pull requests.
+
+- Before, `tests/trimtab/bench_first_push.py` (gh faked, with the delay of each call as measured one at a time): refused at
+  6 s; 15.4 s with no deadline. Of that, 11.3 s is the 15 pages in series, 3.6 s nine small reads and 0.55 s E21's
+  reads and the token.
+- After, the same benchmark: 4.4 s. It does not model GitHub answering more slowly when asked for several pages at once,
+  and it charges an empty page as much as a full one, which is likely too much.
+- After, with real reads of about 2 MB a page, three runs each: 4.0 to 5.1 s with 8 in flight, 4.4 to 4.7 s with 12, 4.0
+  to 4.8 s with 16. Those came before the stopping of gh processes was added; with it, 8 in flight took 4.1 to 5.0 s and,
+  in its final form, 3.7 to 4.5 s, five runs each. That includes E21's `ls-remote` and not the hook's own start. A script outside the repository timed
+  them, by calling the guard's decision on a local checkout: nothing was pushed. The recorder was not timed.
+
+**Consequences.**
+
+- **About 1 s is left at the slowest run.** A loaded machine or a slow GitHub can still pass the deadline. That refuses,
+  as before, and the call may be made again.
+- Up to eight requests past the end of the list, each answered with an empty page. A small repository pays them too, and
+  one of them that fails refuses the part's start, where the serial read had already stopped. The call may be made again.
+- **The list still refuses past 2,000 pull requests**, so a repository that reaches that many can start no new part.
+  Raising it, or reading less, is a decision of its own.
+- A branch created on the server while one call is judged is not seen by that call. Three reads narrowed that gap and did
+  not close it; E13 and E22 read the server's events afterwards.
+
+**Tests.** `test_first_push.FirstPush` (the whole decision: allowed, a later part on any page, an unread page, each read
+made once) and `test_first_push.EveryPage` (order, limit, the bound, a list that changed, a failed page, the deadline).
+`test_first_push.StoppedRequests` (no gh process outlives a failed page, the deadline or both) and `test_first_push.ReadOnce`
+(a failed read is not kept).
+
 ## Amendment 8: a moved default branch no longer locks a run (2026-12-28)
 
 Status: proposed; accepted when the PR that adds it merges. No row changes, and E21 and E13 refuse what they refused.
-Amendment 7 is a separate change, in a PR of its own. This replaces one point of Amendment 5: that the report asks for a
-`git fetch` where the checkout is behind, and a run then stops. The rest of Amendments 1 to 6 stands.
+This replaces one point of Amendment 5: that the report asks for a
+`git fetch` where the checkout is behind, and a run then stops. The rest of Amendments 1 to 7 stands.
 
 **Context.** A merge moves the default branch on the server and leaves the checkout's `origin/<default>` behind. A run
 may not run `git fetch` while the gate fails (E21), so nothing it could do brought the ref up to date. That cost it twice.
