@@ -458,9 +458,10 @@ class PartSources(unittest.TestCase):
         self.assertEqual({q["state"] for q in server.listed}, {"all"})
 
     def test_an_unexpected_shape_refuses(self):
-        f = self.facts({f"repos/{REPO}/pulls": [{"head": {}}]})
+        server = Server(self.base, prs=0, answer=lambda page, rows: [{"head": {}}] if page == 1 else rows)
+        f = planfacts.GitHubFacts(REPO, GhApi(server), self.git, self.repo, INSTANCE)
 
-        with self.assertRaises(FactsError):
+        with self.assertRaisesRegex(FactsError, "unexpected JSON"):
             f.pr_head_refs()
 
 

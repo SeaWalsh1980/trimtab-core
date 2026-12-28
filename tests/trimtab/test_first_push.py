@@ -1,24 +1,32 @@
 """A part's first push is judged inside guard-github's deadline in a repository of many pull requests
 (ADR 0063 §6, Amendment 7), from the same complete list as before."""
 
+import json
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import plan_fixture
 from first_push_fixture import BRANCH, PULLS, REPO, Server, checkout, first_push
-from gh_fake import query_of
+from gh_fake import path_of, query_of
+from test_enforcement_tools import FIXTURE_TOKEN
 from test_scrub import isolate_git
+from trimtab import planfacts
 from trimtab.adapters.guard_github import ALLOW, BLOCK
 from trimtab.capture.ghapi import GhApi, SourceError
-from trimtab.enforcement import guardgate
+from trimtab.enforcement import guardgate, tools
+from trimtab.planrows import FactsError
 
 BOUND = 8  # requests in flight at once
-WAIT = 10  # seconds before a test that waits on another thread gives up
+WAIT = 10  # seconds before a test that waits on another thread or process gives up
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def setUpModule():
@@ -47,6 +55,16 @@ class FirstPush(unittest.TestCase):
 
     def test_the_next_part_is_allowed_in_a_repository_of_many_pull_requests(self):
         self.assertEqual(self.push(), (ALLOW, ""))
+
+    def test_the_list_is_read_several_pages_at_a_time(self):
+        together = threading.Barrier(BOUND)
+
+        def answer(page, rows):
+            if page <= BOUND:
+                together.wait(WAIT)  # breaks, failing the read, unless eight are in flight at once
+            return rows
+
+        self.assertEqual(self.push(answer=answer), (ALLOW, ""))
 
     def test_a_later_part_on_any_page_refuses(self):
         for number in (0, 850, 1599):
@@ -93,6 +111,7 @@ class EveryPage(unittest.TestCase):
     def test_pages_are_read_together_up_to_the_bound(self):
         server, lock = Server("", prs=1600), threading.Lock()
         together, state = threading.Barrier(BOUND), {"now": 0, "most": 0}
+        ninth = threading.Event()
 
         def run(argv, stdin):
             with lock:
@@ -100,6 +119,9 @@ class EveryPage(unittest.TestCase):
                 state["most"] = max(state["most"], state["now"])
             if int(query_of(argv)["page"]) <= BOUND:
                 together.wait(WAIT)  # breaks, failing the read, unless the first eight are in flight at once
+                ninth.wait(0.3)  # time for one too many to show itself
+            else:
+                ninth.set()
             try:
                 return server(argv, stdin)
             finally:
@@ -128,26 +150,181 @@ class EveryPage(unittest.TestCase):
             self.read(answer=broken)
 
     def test_the_guards_deadline_ends_the_read_while_a_request_hangs(self):
-        release, hanging = threading.Event(), threading.Event()
+        release, returned = threading.Event(), threading.Event()
         self.addCleanup(release.set)
+        before = signal.signal(signal.SIGALRM, guardgate.out_of_time)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
         server = Server("", prs=1600)
 
         def run(argv, stdin):
             if query_of(argv)["page"] == "2":
-                hanging.set()
+                os.kill(os.getpid(), signal.SIGALRM)
                 release.wait(WAIT)
+                returned.set()
             return server(argv, stdin)
 
-        real = GhApi._next_page
-
-        def deadline(done):
-            if hanging.wait(WAIT) and not release.is_set():
-                raise guardgate.OutOfTime("the guard's deadline passed")
-            return real(done)
-
-        with mock.patch.object(GhApi, "_next_page", staticmethod(deadline)), self.assertRaises(guardgate.OutOfTime):
+        with self.assertRaises(guardgate.OutOfTime):
             self.read(run=run)
-        self.assertFalse(release.is_set())  # it did not wait for the hanging request
+        self.assertFalse(returned.is_set())  # it did not wait for the hanging request
+
+    def test_the_interpreter_exits_while_a_request_hangs(self):
+        code = ("import os, signal, time\n"
+                "from trimtab.capture.ghapi import GhApi\n"
+                "from trimtab.enforcement import guardgate\n"
+                "signal.signal(signal.SIGALRM, guardgate.out_of_time)\n"
+                "def run(argv, stdin):\n"
+                "    os.kill(os.getpid(), signal.SIGALRM)\n"
+                f"    time.sleep({6 * WAIT})\n"
+                "try:\n"
+                "    GhApi(run).pages_at_once('repos/o/r/pulls', {}, 100, 'the list', 1)\n"
+                "except guardgate.OutOfTime:\n"
+                "    print('out of time')\n")
+
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=WAIT)
+
+        self.assertEqual((done.returncode, done.stdout), (0, "out of time\n"), done.stderr)
+
+    def test_no_page_is_asked_for_past_the_end_or_the_limit(self):
+        short, long = Server("", prs=1), Server("", prs=5000)
+
+        self.read(run=short)
+        with self.assertRaises(SourceError):
+            self.read(run=long)
+
+        self.assertEqual(len(short.listed), BOUND)
+        self.assertEqual(max(int(q["page"]) for q in long.listed), 21)
+
+    def test_a_bound_below_one_refuses_rather_than_reading_nothing(self):
+        with self.assertRaises(SourceError):
+            GhApi(Server("", prs=5)).pages_at_once(PULLS, {}, 2000, "the list", 0)
+
+
+class StoppedRequests(unittest.TestCase):
+    """A read that ends early leaves none of its gh processes running. A script stands in for gh: page 1 waits
+    for the other seven to start, then ends the read; each of them would run for a minute."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+        self.pids = self.tmp / "pids"
+        self.pids.mkdir()
+        self.addCleanup(self.kill_all)
+
+    def started(self):
+        return [int(p.name) for p in self.pids.iterdir()]
+
+    def kill_all(self):
+        for pid in self.started():
+            if self.alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def runner(self, first):
+        gh = self.tmp / "gh"
+        gh.write_text(f"""#!/bin/sh
+case "$*" in
+*"&page=1")
+    while [ "$(ls '{self.pids}' | wc -l)" -lt {BOUND - 1} ]; do sleep 0.02; done
+    {first} ;;
+esac
+: > '{self.pids}'/$$
+exec sleep 60
+""", encoding="utf-8")
+        gh.chmod(0o700)
+        return tools.gh_runner(tools.GhAuth(environ={"GH_TOKEN": FIXTURE_TOKEN}, binary=str(gh)))
+
+    def all_end(self):
+        give_up = time.monotonic() + WAIT
+        while any(self.alive(pid) for pid in self.started()):
+            if time.monotonic() > give_up:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def read(self, first):
+        GhApi(self.runner(first)).pages_at_once(PULLS, {"state": "all"}, 2000, "the list", BOUND)
+
+    def test_a_failed_page_stops_the_others(self):
+        with self.assertRaises(SourceError):
+            self.read("echo boom >&2; exit 1")
+
+        self.assertGreaterEqual(len(self.started()), BOUND - 1)
+        self.assertTrue(self.all_end())
+
+    def test_the_deadline_stops_them_all(self):
+        before = signal.signal(signal.SIGALRM, guardgate.out_of_time)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+
+        with self.assertRaises(guardgate.OutOfTime):
+            self.read("kill -ALRM $PPID")
+
+        self.assertGreaterEqual(len(self.started()), BOUND - 1)
+        self.assertTrue(self.all_end())
+
+    def test_a_stopped_group_starts_nothing_more_and_the_runner_still_answers(self):
+        run = tools.gh_runner(tools.GhAuth(environ={"GH_TOKEN": FIXTURE_TOKEN}, binary="/bin/echo"))
+        grouped, stop = run.stoppable()
+
+        self.assertEqual(grouped(["gh", "api"], None).stdout, "api\n")
+        stop()
+        with self.assertRaises(tools.ToolError):
+            grouped(["gh", "api"], None)
+        with self.assertRaises(tools.ToolError):
+            run.stoppable()[0](["git", "push"], None)
+        self.assertEqual(run(["gh", "api"], None).stdout, "api\n")
+
+
+class ReadOnce(unittest.TestCase):
+    """`GitHubFacts` keeps a branch's head and the repository's record once read, and never a failure to read."""
+
+    def facts(self, broken=()):
+        self.broken, self.asked = set(broken), []
+        heads = {f"repos/{REPO}/git/ref/heads/{name}": {"object": {"sha": sha * 40, "type": "commit"}}
+                 for name, sha in (("one", "1"), ("two", "2"))}
+
+        def run(argv, stdin):
+            path = path_of(argv)
+            self.asked.append(path)
+            if path in self.broken:
+                self.broken.remove(path)
+                return subprocess.CompletedProcess(argv, 1, "", "gh: Server Error (HTTP 500)")
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**heads, f"repos/{REPO}": {
+                "default_branch": "main"}}[path]), "")
+
+        return planfacts.GitHubFacts(REPO, GhApi(run), None, Path("."), None)
+
+    def test_each_branch_has_its_own_head_read_once(self):
+        f = self.facts()
+
+        self.assertEqual([f.branch_head(b) for b in ("one", "two", "one", "two")], ["1" * 40, "2" * 40] * 2)
+        self.assertEqual(len(self.asked), 2)
+
+    def test_a_head_that_could_not_be_read_is_asked_for_again(self):
+        f = self.facts(broken=[f"repos/{REPO}/git/ref/heads/one"])
+
+        with self.assertRaises(FactsError):
+            f.branch_head("one")
+        self.assertEqual(f.branch_head("one"), "1" * 40)
+
+    def test_a_repository_that_could_not_be_read_is_asked_for_again(self):
+        f = self.facts(broken=[f"repos/{REPO}"])
+
+        with self.assertRaises(FactsError):
+            f.default_branch()
+        self.assertEqual(f.default_branch(), "main")
+
+    def test_a_list_that_cannot_be_read_says_why(self):
+        f = planfacts.GitHubFacts(REPO, GhApi(Server("", prs=2001)), None, Path("."), None)
+
+        with self.assertRaisesRegex(FactsError, "more than 2000"):
+            f.pr_head_refs()
 
 
 if __name__ == "__main__":
