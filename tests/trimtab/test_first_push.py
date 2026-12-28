@@ -309,6 +309,27 @@ exec sleep 60
         self.assertEqual(len(self.started()), 1)
         self.assertTrue(self.all_end())
 
+    def test_one_too_slow_to_start_for_the_stop_to_wait_is_ended_once_started(self):
+        real, starting, go = subprocess.Popen, threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(*args, **kw):
+            child = real(*args, **kw)
+            starting.set()
+            go.wait(WAIT)
+            return child
+
+        grouped, stop = self.runner("").stoppable()
+        with mock.patch.object(tools.subprocess, "Popen", slow):
+            thread = threading.Thread(target=grouped, args=(["gh", "api"], None), daemon=True)
+            thread.start()
+            self.assertTrue(starting.wait(WAIT))
+            stop()  # gives up waiting for the start, which is still held
+            go.set()
+            thread.join(WAIT)
+
+        self.assertFalse(thread.is_alive())  # its gh would have run for a minute
+
     def test_a_grouped_request_is_given_its_body(self):
         auth = tools.GhAuth(environ={"GH_TOKEN": FIXTURE_TOKEN}, binary="/bin/cat")
         grouped, _ = tools.gh_runner(auth).stoppable()
