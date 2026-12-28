@@ -140,6 +140,10 @@ class EveryPage(unittest.TestCase):
             with self.subTest(name), self.assertRaises(SourceError):
                 self.read(answer=lambda page, rows: body if page == 5 else rows)
 
+    def test_a_page_that_is_not_a_list_is_never_an_empty_one(self):
+        with self.assertRaisesRegex(SourceError, "unexpected JSON"):
+            self.read(rows=0, answer=lambda page, rows: {} if page == 1 else rows)
+
     def test_a_fault_nobody_expected_is_raised_and_never_a_shorter_list(self):
         def broken(page, rows):
             if page == 2:
@@ -268,6 +272,49 @@ exec sleep 60
         self.assertGreaterEqual(len(self.started()), BOUND - 1)
         self.assertTrue(self.all_end())
 
+    def test_a_deadline_that_lands_while_they_are_being_stopped_leaves_none(self):
+        before = signal.signal(signal.SIGALRM, guardgate.out_of_time)
+        self.addCleanup(signal.signal, signal.SIGALRM, before)
+        real, fired = subprocess.Popen.kill, []
+
+        def kill(child):
+            if not fired:
+                fired.append(True)
+                os.kill(os.getpid(), signal.SIGALRM)
+            real(child)
+
+        with mock.patch.object(subprocess.Popen, "kill", kill), self.assertRaises(guardgate.OutOfTime):
+            self.read("echo boom >&2; exit 1")
+
+        self.assertTrue(fired)
+        self.assertGreaterEqual(len(self.started()), BOUND - 1)
+        self.assertTrue(self.all_end())
+
+    def test_a_grouped_request_that_hangs_is_ended_at_the_timeout(self):
+        grouped, _ = self.runner("").stoppable()
+        ended = []
+
+        def call():
+            try:
+                grouped(["gh", "api"], None)
+            except subprocess.TimeoutExpired as err:
+                ended.append(err)
+
+        with mock.patch.object(tools, "GH_TIMEOUT_SECONDS", 0.5):
+            thread = threading.Thread(target=call, daemon=True)
+            thread.start()
+            thread.join(WAIT)
+
+        self.assertEqual(len(ended), 1)
+        self.assertEqual(len(self.started()), 1)
+        self.assertTrue(self.all_end())
+
+    def test_a_grouped_request_is_given_its_body(self):
+        auth = tools.GhAuth(environ={"GH_TOKEN": FIXTURE_TOKEN}, binary="/bin/cat")
+        grouped, _ = tools.gh_runner(auth).stoppable()
+
+        self.assertEqual(grouped(["gh"], "body").stdout, "body")
+
     def test_a_stopped_group_starts_nothing_more_and_the_runner_still_answers(self):
         run = tools.gh_runner(tools.GhAuth(environ={"GH_TOKEN": FIXTURE_TOKEN}, binary="/bin/echo"))
         grouped, stop = run.stoppable()
@@ -319,6 +366,18 @@ class ReadOnce(unittest.TestCase):
         with self.assertRaises(FactsError):
             f.default_branch()
         self.assertEqual(f.default_branch(), "main")
+
+    def test_one_repository_answering_says_nothing_of_another(self):
+        def run(argv, stdin):
+            if path_of(argv) == f"repos/{REPO}":
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"default_branch": "main"}), "")
+            return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
+
+        f = planfacts.GitHubFacts(REPO, GhApi(run), None, Path("."), None)
+
+        self.assertEqual(f.default_branch(), "main")
+        with self.assertRaisesRegex(FactsError, "not readable"):
+            f.pr_head(7, "other/repo")
 
     def test_a_list_that_cannot_be_read_says_why(self):
         f = planfacts.GitHubFacts(REPO, GhApi(Server("", prs=2001)), None, Path("."), None)
