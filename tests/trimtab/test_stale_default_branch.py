@@ -156,6 +156,27 @@ class TheReport(Stale):
         self.assertEqual((code, out, left), (2, "", []))
         self.assertIn("did not finish within 1 s", err)
 
+    def test_cleans_up_when_it_is_told_to_end(self):
+        for told in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(told.name):
+                reached = []
+                self.addCleanup(signal.signal, told, signal.signal(told, lambda *_: reached.append(told)))
+
+                def stalled(*_args, told=told):
+                    os.kill(os.getpid(), told)
+                    raise tools.ToolError("the signal ended nothing")
+
+                self.git.fetch_clean = stalled
+                scratch = self.tmp / f"scratch-{told.name}"
+                scratch.mkdir()
+
+                with mock.patch.object(tempfile, "tempdir", str(scratch)), self.assertRaises(SystemExit) as ended:
+                    self.report(self.gh())
+
+                self.assertEqual((ended.exception.code, list(scratch.iterdir()), reached), (128 + told, [], []))
+                os.kill(os.getpid(), told)
+                self.assertEqual(reached, [told])  # what was there before the report is back
+
 
 class ThePass(Stale):
     def facts(self):
@@ -210,6 +231,24 @@ class ThePass(Stale):
             line = enforcement_record.record(linked, epoch)
 
         self.assertEqual((line, git(linked, "rev-parse", TRACKING)), ("passed", self.head))
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists anything")
+    def test_is_written_where_a_directory_above_may_be_entered_and_not_listed(self):
+        outer = self.tmp / "outer"
+        outer.mkdir()
+        self.move_the_checkout("outer/project")
+        outer.chmod(0o311)
+        self.addCleanup(outer.chmod, 0o700)
+
+        self.assertEqual((self.record(self.gh()), self.tracking()), ("passed", self.head))
+
+    def test_reaches_a_default_branch_with_a_slash_in_its_name(self):
+        git(self.tmp / "other-merged", "push", "-q", str(self.bare), "main:release/v2")
+
+        with self.installed(self.gh()):
+            self.git.track(self.proj.resolve(), PROJECT, "release/v2", self.head, self.tmp / "track.git", tools.GhAuth)
+
+        self.assertEqual(git(self.proj, "rev-parse", "refs/remotes/origin/release/v2"), self.head)
 
     def test_is_written_where_an_empty_directory_has_the_refs_name(self):  # git removes one too
         git(self.proj, "update-ref", "-d", TRACKING)
@@ -439,7 +478,8 @@ class NoPass(Stale):
                 git(self.proj, "pack-refs", "--all", "--prune")
 
                 with self.installed(self.gh()), self.assertRaisesRegex(tools.ToolError, "moved"):
-                    self.git.track(self.proj, PROJECT, branch, self.head, self.tmp / f"{branch[:4]}.git", tools.GhAuth)
+                    self.git.track(self.proj.resolve(), PROJECT, branch, self.head, self.tmp / f"{branch[:4]}.git",
+                                   tools.GhAuth)
 
                 git(self.proj, "update-ref", "-d", above)
 
@@ -625,7 +665,7 @@ class PlacesWhatItHoldsOpen(Stale):
             origin.symlink_to("../heads")
             return True
 
-        with placing.common_directory(self.proj) as common:
+        with placing.common_directory(self.proj.resolve()) as common:
             placing.move_ref(common, TRACKING, self.head, swapped_now)
 
         self.assertEqual(git(self.proj, "rev-parse", "refs/heads/main"), self.old)
@@ -664,6 +704,12 @@ class LeavesNothingBehind(Stale):
         shutil.move(dot_git, kept)
         dot_git.write_bytes(b"gitdir: a\0b\n")
         refuses("not a path")
+        deep = self.tmp
+        for _ in range(400):
+            deep = deep / "d"
+            deep.mkdir()
+        dot_git.write_text(f"gitdir: {deep}\n")
+        refuses("does not name this checkout")
 
     def test_a_fetch_that_is_cut_off_takes_what_it_started_with_it(self):
         held = self.proj / ".git" / "objects" / self.head[:2]
