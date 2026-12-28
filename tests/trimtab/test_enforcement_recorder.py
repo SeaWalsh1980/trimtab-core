@@ -1,6 +1,7 @@
 """The recorder is the one writer of the pass, and leaves none behind unless every row is shown (ADR 0063 §2).
 
-GitHub, a true external system, is faked: gh by FakeGh, and the clean fetch by a local depth-1 clone."""
+GitHub, a true external system, is faked: gh by FakeGh, the clean fetch by a local depth-1 clone, and the fetch
+that brings the checkout up to date by a bare repository on disk."""
 
 import errno
 import json
@@ -32,7 +33,6 @@ class RecorderWorld(World):
 
     def setUp(self):
         super().setUp()
-        git(self.proj, "remote", "add", "origin", f"https://github.com/{PROJECT}.git")
         self.serve_origin()
         self.fetched = []
 

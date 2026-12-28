@@ -203,6 +203,7 @@ class World(unittest.TestCase):
     def serve_origin(self):
         """GitHub as a bare repository on disk, which the gate's own fetches read in its place (TST-2)."""
         self.bare = self.tmp / "origin.git"
+        git(self.proj, "remote", "add", "origin", f"https://github.com/{PROJECT}.git")
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
         git(self.proj, "push", "-q", str(self.bare), "main")
         served = mock.patch.object(tools, "github_remote", lambda repository, auth: tools.Remote(
@@ -871,6 +872,12 @@ class TheCommand(World):
         code, out = self.main(self.gh(), inside)
 
         self.assertEqual((code, "disableAllHooks" in out), (1, True), out)
+
+    def test_exits_2_in_a_checkout_of_another_project(self):
+        git(self.proj, "remote", "set-url", "origin", "https://github.com/owner/another.git")
+
+        self.assertEqual(self.main(self.gh()), (2, ""))
+        self.assertIn("owner/another", self.said)
 
     def test_exits_2_where_there_is_no_checkout(self):
         self.assertEqual(self.main(self.gh(), self.tmp)[0], 2)
