@@ -10,6 +10,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -740,6 +741,21 @@ class LeavesNothingBehind(Stale):
         while left() and time.monotonic() < deadline:  # a killed process takes a moment to go
             time.sleep(0.05)
         self.assertEqual(left(), [])
+
+
+class WithoutLinuxsOwnFlag(unittest.TestCase):
+    def test_the_command_line_and_the_walk_still_work(self):  # macOS has no O_PATH
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            subprocess.run(["git", "init", "-q", str(top)], check=True)
+            code = ("import os, sys; from pathlib import Path; del os.O_PATH; import trimtab.cli; "
+                    "from trimtab.enforcement import placing\n"
+                    "with placing.common_directory(Path(sys.argv[1])): print('held')")
+
+            done = subprocess.run([sys.executable, "-c", code, str(top)], capture_output=True, text=True,
+                                  cwd=Path(cli.__file__).parents[1])
+
+        self.assertEqual((done.returncode, done.stdout), (0, "held\n"), done.stderr)
 
 
 class StillRefused(unittest.TestCase):
