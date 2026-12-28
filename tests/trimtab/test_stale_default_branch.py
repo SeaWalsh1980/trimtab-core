@@ -180,17 +180,16 @@ class NoPass(Stale):
         self.refused(self.record(self.gh()), "not the head")
 
     def test_when_the_fetch_fails(self):
-        with mock.patch.object(self, "bare", self.tmp / "gone.git"):
-            fetch, self.git.fetch_clean = self.git.fetch_clean, self.from_the_real_origin(self.bare)
-            self.refused(self.record(self.gh()), "git fetch")
-            self.git.fetch_clean = fetch
+        fetch = self.git.fetch_clean
 
-    def from_the_real_origin(self, _gone):
-        def fetch(repository, branch, into, auth):
-            subprocess.run(["git", "clone", "-q", "--bare", "--depth", "1", f"file://{self.tmp / 'origin.git'}",
-                            str(into)], check=True)
-            return git(into, "rev-parse", f"refs/heads/{branch}")
-        return fetch
+        def then_the_server_is_gone(*args):
+            tip = fetch(*args)
+            self.bare = self.tmp / "gone.git"
+            return tip
+
+        self.git.fetch_clean = then_the_server_is_gone
+
+        self.refused(self.record(self.gh()), "gone.git")
 
     def test_when_the_checkout_is_shallow(self):
         (self.proj / ".git" / "shallow").write_text(self.old + "\n")

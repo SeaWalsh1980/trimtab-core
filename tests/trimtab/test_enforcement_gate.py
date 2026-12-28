@@ -206,7 +206,7 @@ class World(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.bare)], check=True)
         git(self.proj, "push", "-q", str(self.bare), "main")
         served = mock.patch.object(tools, "github_remote", lambda repository, auth: tools.Remote(
-            f"file://{self.bare}", ("-c", "protocol.file.allow=always"), {}), create=True)
+            f"file://{self.bare}", ("-c", "protocol.file.allow=always"), {}))
         served.start()
         self.addCleanup(served.stop)
 

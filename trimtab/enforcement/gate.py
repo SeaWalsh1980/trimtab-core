@@ -112,6 +112,7 @@ class Facts:
     live: Mapping[str, str | None] | None  # hook file -> why it is not live, or None; None in --server
     project_jobs: Mapping[str, str | None]  # row id -> why its job is not a pass, or None; only rows named
     pinned: tuple[str, str, str, str]  # (trimtab_sha, base_sha, default head, install digest): the cache key
+    default: str = ""  # the default branch's name; "" in --server, which records no pass
 
 
 @dataclass(frozen=True)
@@ -753,7 +754,7 @@ def _gather(reads: _Reads, repository: str, project: Path, instance_root: Path, 
     checkout = checkout_problem(reads, code, held.base_sha, install)
     live = liveness(code, config, install, hooks)
     return Facts(rows, entries, base_ci, checkout, live, project_jobs,
-                 (lock.trimtab_sha, held.base_sha, head, install_digest(install)))
+                 (lock.trimtab_sha, held.base_sha, head, install_digest(install)), default)
 
 
 # --- the cache E21 reads -----------------------------------------------------------------

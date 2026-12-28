@@ -1665,3 +1665,64 @@ PR #256, a parallel fix of Amendment 5's two faults, found the eviction, and tha
   worktree cases in `GuardStarted`, and the reason-and-status case in `TheRecorderProcess`. Naming the reason and
   status files by repository alone fails the reason-and-status test. Clearing nothing when no repository is given
   fails the four clear-every-pass tests.
+
+## Amendment 8: a moved default branch no longer locks a run (2026-12-28)
+
+Status: proposed; accepted when the PR that adds it merges. No row changes, and E21 and E13 refuse what they refused.
+Amendment 7 is a separate change, in a PR of its own. This replaces one point of Amendment 5: that the report asks for a
+`git fetch` where the checkout is behind, and a run then stops. The rest of Amendments 1 to 6 stands.
+
+**Context.** A merge moves the default branch on the server and leaves the checkout's `origin/<default>` behind. A run
+may not run `git fetch` while the gate fails (E21), so nothing it could do brought the ref up to date. That cost it twice.
+
+- **The report showed no row.** `check-enforcement` read the lock through the checkout's own ref, found it behind, and
+  exited 2 asking for the refused `git fetch`. The rows that really failed stayed hidden. The recorder did not have
+  this fault: it fetches into a repository of its own (§2).
+- **A pass did not free the run.** Once a part's branch is on the server, E13 reads the merge-base with the default
+  branch, and refuses where the local ref is not the server's head (§5). The recorder's pass left that ref as it was, so
+  every write, `git fetch` among them, was refused with a pass in place.
+  `test_leaves_e13_a_default_branch_it_can_judge` shows it.
+
+**Decision.**
+
+- **The report reads as the recorder does.** `check-enforcement` fetches the default branch into a temporary repository
+  and removes it afterwards. It changes nothing in the checkout. `--server` is unchanged: CI fetches its own checkout.
+- **The recorder brings `origin/<default>` to the server's head before it writes a pass**, with its history
+  (`tools.Git.track`). It does so only once every row is shown. If it cannot, there is no pass, and the status says why.
+- **No fetch runs in the checkout**, whose configuration a session can write. git fetches into a new repository, with
+  the clean fetch's pinned configuration, reading the checkout's objects so as not to download them again. The checkout
+  then takes the packs by `index-pack` and the ref by `update-ref`: neither uses a remote, and hooks are pinned off.
+- **The ref moves only to the head the rows were judged at**, only from the value read before the fetch, and never
+  through a symbolic ref to another branch. A shallow or partial clone, grafts or alternates refuse, as they do for
+  every read of history.
+- The guards' next step no longer mentions a `git fetch`, which the report no longer asks for.
+
+**Options rejected.**
+
+- *Allow `git fetch origin` while the gate fails.* Amendment 5 rejected it: it writes to the checkout and runs what its
+  configuration names.
+- *Run the fetch in the checkout with pinned options.* A `url.<base>.insteadOf` cannot be pinned off by name, and each
+  new git setting that names a command would need its own pin.
+- *Let E13 read the temporary repository.* It would have to outlive the recorder, where the session could write it.
+- *Drop E13's comparison with the server's head.* It is what stops a session moving the ref itself (§5).
+- *Have the guard fetch.* It has 6 s, and refuses when they pass.
+
+**Measurement.** Bringing a clone of this repository from eight merges behind to the head took 0.6 s and 0.6 MB, over the
+network (2026-12-28).
+
+**Consequences.**
+
+- The recorder now writes to the checkout: objects, and one remote-tracking ref, which its linked worktrees share. An
+  ordinary `git fetch` does the same.
+- **A checkout that is behind and is shallow, a partial clone, or has grafts or alternates now gets no pass.** It got one
+  before, which E13 then refused as soon as the part's branch was on the server.
+- A default branch that moves again between the two fetches gives no pass. The next refused call starts another recorder.
+- A checkout that was never fetched downloads the whole history, within the clean fetch's 60 s and in memory.
+- **A session that moves the ref itself while a pass holds still locks itself out**: E13 refuses, and no recorder starts
+  while the pass holds. The next move of the default branch, or a new session, mends it.
+
+**Tests.** `test_stale_default_branch`: the report on a checkout that is behind, and that it changes no ref; E13 after a
+pass; the history whole; nothing else moved; a linked worktree; a checkout never fetched; a planted configuration that
+runs nothing; a planted symbolic ref; no pass where the server moved again, the fetch failed, the clone is shallow or a
+row is not shown; and `git fetch` still refused under E21. Taking out the head comparison, `--no-deref`, the check of the
+checkout or the hooks pin each fails one of them.

@@ -12,7 +12,8 @@ nothing and writes no pass (it removes nothing either: a pass is only accepted u
 epoch, which such a recorder does not hold). Otherwise it holds one lock for its whole run, removes
 this checkout's cached pass once it knows which project it is for and before it reads anything else (another
 checkout's pass of the same project is left: Amendment 6), fetches the default branch into a fresh
-repository, runs the gate, and writes a pass only when every row is shown and the epoch it was
+repository, runs the gate, and writes a pass only when every row is shown, the checkout's own
+`origin/<default>` has been brought to the server's head (`tools.Git.track`, Amendment 8) and the epoch it was
 handed is still current, checked before and after the write (so a recorder an earlier session
 left running, or still waiting on the lock, cannot write after a later session's clear). It
 writes its status line under the lock too. Every other way out leaves this checkout no pass: an error,
@@ -165,6 +166,8 @@ def record(project: Path, epoch: str | None = None) -> str:
                 elif moved := _epoch_problem(config, expected):
                     line = f"not passed: {moved}"
                 else:
+                    # A pass lets a run work, and E13 then needs the default branch here, which a run may not fetch.
+                    git.track(project, repository, facts.default, facts.pinned[2], scratch / "track.git", tools.GhAuth())
                     # The pass carries its epoch, so a guard refuses it the moment the epoch moves.
                     gate.record_pass(config, repository, project, facts.pinned, expected)
                     # Checked again after the write: an epoch that moved during it voids the pass.

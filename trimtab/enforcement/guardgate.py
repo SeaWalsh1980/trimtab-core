@@ -92,8 +92,8 @@ def next_steps(override: str, also: str = "") -> str:
     if report and PLAIN_PATH.fullmatch(str(report)):
         pause = (f"run `{report} check-enforcement --repository OWNER/NAME` as the whole command, with the project "
                  "named above, or this checkout's own if none is named, then ")
-        after = ("report the `trimtab:` lines and the report's output, even if it shows every row, is itself refused, "
-                 "or asks for a `git fetch`, which is refused here too")
+        after = ("report the `trimtab:` lines and the report's output, even if it shows every row or is itself "
+                 "refused")
     else:
         pause, after = "", "report the `trimtab:` lines"
     return (f"Act on the last `trimtab:` line above; if both guards refused this call, `{STOP}` wins over `{WAIT}`, "

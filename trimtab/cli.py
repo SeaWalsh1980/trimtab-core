@@ -1135,6 +1135,7 @@ def cmd_check_plan_scope_job(args) -> int:
 
 def cmd_check_enforcement(args) -> int:
     config = enforcement_gate.guardstate.config_dir()
+    scratch = None
     try:
         # --server runs in a project's CI, which has no instance checkout (ADR 0015): the rows come from the lock.
         repo = Path(args.repo)
@@ -1144,9 +1145,12 @@ def cmd_check_enforcement(args) -> int:
             # The checkout the guards and the recorder judge, not the directory inside it the command ran in.
             git = enforcement_gate.tools.Git()
             repo = enforcement_gate.checkout_root(git, repo, enforcement_gate.tools.GIT_TIMEOUT_SECONDS)
+            # As the recorder reads it: the checkout may be behind, and a run may not fetch (Amendment 8).
+            scratch = enforcement_gate.tools.private_tempdir()
         facts = enforcement_gate.gather(args.repository, repo, None if args.server else _instance(args),
                                         roots.code_root(),
-                                        config, server=args.server)
+                                        config, server=args.server,
+                                        fetch_into=scratch / "head.git" if scratch else None)
         results = enforcement_gate.decide(facts)
     except (enforcement_gate.GateError, enforcement_gate.tools.ToolError) as err:
         print(f"error: {err}; nothing is vouched for", file=sys.stderr)
@@ -1156,6 +1160,9 @@ def cmd_check_enforcement(args) -> int:
     except Exception as err:  # noqa: BLE001 - reported; exit 1 would read as a verdict on the rows
         print(f"error: {type(err).__name__} while checking; nothing is vouched for", file=sys.stderr)
         return 2
+    finally:
+        if scratch:
+            enforcement_gate.tools.remove_tree(scratch)
     for r in results:
         print(f"{r.id} shown" if r.problem is None else f"{r.id} not shown: {r.problem}")
     # Report only: the pass the guards read is written by the recorder alone, which the session-mode hook or a
