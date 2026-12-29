@@ -127,16 +127,24 @@ def complete_rounds(ctx: Context, heads: Sequence[str]) -> list[str]:
 
     The selection is recomputed here from each head's diff. Heads no pass was recorded on are not asked about,
     so a part with no round starts no reader."""
-    recorded = [h for h in ctx.ledger.round_heads() if h in set(heads)]
+    asked = set(heads)
+    recorded = [h for h in ctx.ledger.round_heads() if h in asked]
     if not recorded:
         return []
     found = ctx.facts.triage_selection(recorded)
     return ctx.ledger.complete_rounds({h: reviewround.widened(*found[h]) for h in recorded})
 
 
-def is_pass(ctx: Context, head: str, skill: str) -> bool:
-    """Whether `skill` is a pass of a round on `head` (E11): one triage selects there, or a substitute for one."""
-    return reviewround.selects(reviewround.widened(*ctx.facts.triage_selection([head], verified=False)[head]), skill)
+def is_pass(ctx: Context, head: str, skill: str, *, verified: bool) -> bool:
+    """Whether `skill` is a pass of a round on `head` (E11): one triage selects there, or a substitute for one.
+
+    A skill triage could select for no diff at all is answered from the table alone, so a triage that cannot be
+    recomputed never refuses it. `verified` is `triage_selection`'s."""
+    possible = ctx.facts.possible_passes()
+    if possible is not None and not reviewround.selects(possible, skill):
+        return False
+    found = ctx.facts.triage_selection([head], verified=verified)[head]
+    return reviewround.selects(reviewround.widened(*found), skill)
 
 
 # ---- the ready mark: E5, E7, E8, E9, E19 -------------------------------------------------------

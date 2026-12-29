@@ -276,7 +276,7 @@ def round_recorded(support, branch: str, head: str, pass_name: str, *, before_dr
     if not planrows.plan_branch(branch):
         return
     ctx = _ctx(support, branch, **kw)
-    if not planchecks.is_pass(ctx, head, pass_name):
+    if not planchecks.is_pass(ctx, head, pass_name, verified=False):
         return
     _start(ctx, ctx.facts.branch_head(branch) or ZERO)
     first = _before_draft(ctx) if before_draft is None else before_draft
@@ -296,7 +296,7 @@ def round_starting(support, branch: str, head: str, pass_name: str, **kw) -> Non
     if not ctx.ledger.exists():
         return  # the part's first pass starts the ledger when it completes, so there is nothing to count
     verdict = planchecks.round_start(ctx, head)
-    if not verdict.ok and planchecks.is_pass(ctx, head, pass_name) and _before_draft(ctx):
+    if not verdict.ok and planchecks.is_pass(ctx, head, pass_name, verified=True) and _before_draft(ctx):
         _refuse(verdict, ctx)
 
 

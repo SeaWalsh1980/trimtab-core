@@ -28,8 +28,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from trimtab.registry import harness
-
 FILE = "review-triage.json"
 SCHEMA_VERSION = 1
 MAX_BYTES = 64 * 1024
@@ -165,6 +163,8 @@ def parse(text: str, harness_ids: frozenset[str]) -> TriageConfig:
 
 def harness_ids(instance: Path) -> frozenset[str]:
     """The IDs the instance's HARNESS.md lists. A missing or empty index is an error."""
+    from trimtab.registry import harness  # it needs PyYAML, which a guard reading `possible_skills` does not have
+
     path = Path(instance) / harness.FILENAME
     try:
         text = path.read_text(encoding="utf-8")
@@ -201,6 +201,27 @@ def load(instance: Path) -> TriageConfig | None:
     except OSError as err:
         raise TriageConfigError(f"{FILE} cannot be examined ({type(err).__name__})") from err
     return parse(_read(path), harness_ids(instance))
+
+
+def possible_skills(instance: Path) -> frozenset[str]:
+    """Every skill the file names for any row: more than one diff selects, and never fewer. Read without the
+    harness index, so a guard can tell a skill that can be no pass at all from one that needs a triage run
+    (ADR 0063 Amendment 9). No file names none."""
+    path = Path(instance) / FILE
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return frozenset()
+    except OSError as err:
+        raise TriageConfigError(f"{FILE} cannot be examined ({type(err).__name__})") from err
+    try:
+        data = json.loads(_read(path), object_pairs_hook=_no_duplicates)
+    except json.JSONDecodeError as err:
+        raise TriageConfigError(f"{FILE} is not JSON ({err.msg} at line {err.lineno})") from err
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), dict):
+        raise TriageConfigError(f"{FILE} `rows` must be an object")
+    found = [_row(row, value) for row, value in data["rows"].items()]
+    return frozenset(s for r in found for s in (*r.recommended, *r.alternatives))
 
 
 def check(instance: Path) -> TriageConfig | None:

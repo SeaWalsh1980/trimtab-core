@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from trimtab import actions, planreview, planscope, reviewround, roots
+from trimtab import actions, planreview, planscope, review_triage_config, reviewround, roots
 from trimtab.actions import ActionsError, Job
 from trimtab.capture.ghapi import GhApi, NotFound, SourceError
 from trimtab.enforcement.tools import Git, ToolError
@@ -508,6 +508,14 @@ class GitHubFacts(Facts):
         push creating it asks `merge_base_of` for the commit being sent instead."""
         return self.merge_base_of(self.branch_sha(branch))
 
+    def possible_passes(self) -> frozenset[str] | None:
+        """Every skill triage could select for some diff: the fixed passes and all the instance's table names.
+        None where the table cannot be read, so the caller asks triage itself."""
+        try:
+            return reviewround.FALLBACK_PASSES | review_triage_config.possible_skills(roots.instance_root())
+        except (review_triage_config.TriageConfigError, roots.InstanceError):
+            return None
+
     def triage_selection(self, heads: Sequence[str], *, verified: bool = True
                          ) -> dict[str, tuple[frozenset[reviewround.Requirement], str]]:
         """Each head's rows as triage selects them for its diff from the merge-base, and why triage failed, or "".
@@ -515,7 +523,7 @@ class GitHubFacts(Facts):
         Recomputed from git by the review loop's own reader (`reviewround_reader.Facts.required`), in a process of
         its own because the rule corpus is YAML and this hook runs without site-packages (ADR 0105 decision 9).
         Nothing the session says takes part. `verified` measures from the server's default-branch head, which
-        every decision needs. The recorder passes False: what it records counts for nothing until a decision
+        every decision needs. Recording a pass uses False: what is recorded counts for nothing until a decision
         recomputes the selection, and a pass must not go unrecorded because the default branch moved."""
         base = self.default_sha() if verified else f"origin/{self.default_branch()}"
         code = roots.code_root()

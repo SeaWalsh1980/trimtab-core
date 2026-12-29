@@ -1877,9 +1877,10 @@ without a pass triage had selected.
    holds the restated text's hashes. An instance without the restating record keeps the first text of the four, which no
    longer matches, so they are not shown and no run starts.
 
-**A decision measures from the server's default-branch head; the recorder from the local copy.** A pass must not go
+**A decision measures from the server's default-branch head; recording a pass, from the local copy.** A pass must not go
 unrecorded because the default branch moved during it. A session that moves its local copy can only have more or fewer
-skills recorded: what counts is recomputed from the server's head when a draft or a re-request is judged.
+skills recorded: what counts is recomputed from the server's head when a draft or a re-request is judged. The eleventh
+round's refusal is a decision, so it uses the server's head.
 
 **Options rejected.**
 
@@ -1900,8 +1901,9 @@ A larger repository was not measured.
 
 - A reader that fails or takes over 3 s refuses the act. In the recorder it leaves the pass unrecorded, and the pass is
   run again.
-- Each completed Skill call on a `plan/*` branch now costs the reader and one GitHub read. A call before a pass costs
-  neither until ten heads have rounds.
+- Each completed call on a `plan/*` branch of a skill the triage table names, or of a fixed pass, now costs the reader
+  and one GitHub read. A call before a pass costs neither until ten heads have rounds. Any other skill is answered from
+  the table alone, so a reader that fails does not refuse it; where the table cannot be read, triage is asked.
 - **A row whose only skill cannot run in the session can never be met**, so its round never completes. The run stops, and
   the operator installs the skill or names a substitute in the instance's triage table.
 - A ledger holding a pass outside the fixed three is refused by a base from before this change, so moving the base back
