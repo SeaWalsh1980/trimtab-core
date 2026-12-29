@@ -964,10 +964,32 @@ class Verdicts(Command):
         self.assertEqual((code, json.loads(out)["code"]), (0, "off_scope_blocker"), err)
 
     def plan_run(self, finding):
-        self.bind()
+        """The verdict on one finding with the change on a plan item's branch, whose ledger is its own."""
+        branch = "plan/0001-x/item-01-part1"
+        git(self.repo, "branch", "-m", branch)
+        self.ledger = Ledger(self.cfg, REPO, branch, clock=lambda: NOW)
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
         self.full_round(self.head, findings={"code-review": [finding]})
+        return self.verdict()
+
+    def test_the_run_flag_in_the_environment_keeps_the_stop_on_an_old_finding(self):
+        """Only the branch the ledger is kept for loosens the stop: a command can set its own environment."""
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [{**OFF_LINES_CRITICAL, "origin": "pre-existing"}]})
+
         with mock.patch.dict(os.environ, {"TRIMTAB_PLAN_RUN": "1"}):
-            return self.verdict()
+            self.assertEqual(self.verdict()["code"], "off_scope_blocker")
+
+    def test_a_second_copy_of_an_old_line_in_a_file_git_shows_no_lines_for_stops_a_plan_run(self):
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, ".gitattributes", "app/hidden.py -diff\n")
+        commit(self.repo, "app/hidden.py", "try_it()\n")
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.head = commit(self.repo, "app/hidden.py", "try_it()\nother()\ntry_it()\n")
+        found = {**OFF_LINES_CRITICAL, "path": "app/hidden.py", "line": 3, "origin": "pre-existing"}
+
+        self.assertEqual(self.plan_run(found)["code"], "off_scope_blocker")
 
     def test_an_old_finding_does_not_stop_a_plan_run(self):
         v = self.plan_run({**OFF_LINES_CRITICAL, "origin": "pre-existing"})
@@ -978,7 +1000,7 @@ class Verdicts(Command):
 
     def test_an_old_finding_in_a_file_git_shows_no_lines_for_stops_a_plan_run(self):
         """A file marked `-diff` shows no added line, so only the merge-base says whether its lines are old."""
-        self.bind(self.head, commit(self.repo, ".gitattributes", "app/hidden.py -diff\n"))
+        commit(self.repo, ".gitattributes", "app/hidden.py -diff\n")
         self.head = commit(self.repo, "app/hidden.py", "try_it()\n")
 
         v = self.plan_run({**OFF_LINES_CRITICAL, "path": "app/hidden.py", "origin": "pre-existing"})

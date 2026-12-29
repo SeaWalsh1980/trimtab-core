@@ -857,6 +857,23 @@ class OldFindingsInAPlanRun(unittest.TestCase):
 
         self.assertEqual(decide([self.round(*found)], run=True, plan=True).code, "off_scope_blocker")
 
+    def test_an_old_finding_never_hides_a_new_one_with_the_same_text(self):
+        key = "s" * 64
+        for new_line, old_line in ((4, 5), (5, 4)):
+            with self.subTest(new_line=new_line):
+                found = (finding(line=new_line, key=key, origin="introduced"), self.old(line=old_line, key=key))
+
+                v = decide([self.round(*found, at_base=((FILE, 4), (FILE, 5)))], run=True, plan=True)
+
+                self.assertEqual((v.kind, v.code), ("stop", "off_scope_blocker"))
+
+    def test_two_old_findings_with_the_same_text_are_both_listed(self):
+        rounds = (self.round(self.old(line=4, key="s" * 64), self.old(line=5, key="s" * 64),
+                             at_base=((FILE, 4), (FILE, 5))),)
+
+        self.assertEqual([f.line for f in rr.old_findings(rounds)], [4, 5])
+        self.assertEqual(len(decide(rounds, run=True, plan=True).decisions), 2)
+
     def test_on_a_line_the_change_adds_it_is_fixed(self):
         v = decide([self.round(self.old(line=2), at_base=((FILE, 2),))], run=True, plan=True)
 
