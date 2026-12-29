@@ -49,9 +49,8 @@ What the guard holds you to (E8, E9):
 
 - **Fixed** cites, by full SHA, a commit on the branch after the thread's commit that changes at
   least one line in the thread's hunk.
-- **Deferral** is accepted only below HIGH, only on a line outside the head side of the branch's
-  diff from its merge-base, and only when a CI review of the merge-base's exact tree raised the
-  same finding. Where the project has no such review, a deferral is refused, so every
-  out-of-scope thread is a stop. Accepted as the strict reading (trimtab-core ADR 0063).
+- **Deferral** is accepted only below HIGH, and only on a line the change does not add: one outside
+  the head side of the branch's diff from its merge-base (trimtab-core ADR 0063 Amendment 9). A
+  finding the item caused on such a line is still in scope, so fix it and never defer it.
 - A reply needing a push (fixed, deferral) on a ready PR returns it to draft first
   (plan-pr/SKILL.md step 4).
