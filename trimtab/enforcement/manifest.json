@@ -66,7 +66,7 @@
       }
     },
     "E8": {
-      "row_sha256": "61a69b7a2d2a075627cca55d48ed67caf700ff06b7587558999df3c6babaa8e6",
+      "row_sha256": "ffc63b48b0e4963e1c4a67268bb48857f1a365417129063a8594ca2801f136d7",
       "hooks": [
         {
           "file": "guard-github.sh",
@@ -370,7 +370,7 @@
       }
     },
     "E20": {
-      "row_sha256": "f9bf2291e51af9074da88fb5b0264025e9ce341312ae3660aa4722091ff96a14",
+      "row_sha256": "c84d171bd220ff5b7ad306300d4b9a22870e3cbb435a1ab7757e846222cf2564",
       "hooks": [],
       "tests": [
         "test_enforcement_gate.Decides.test_e22_needs_its_base_entry",

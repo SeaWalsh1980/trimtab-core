@@ -180,12 +180,10 @@ def check_e7(head: str, reviews: Sequence[Review], register_after: Callable[[str
 
 # ---- E8, E9 ------------------------------------------------------------------------------------
 
-def deferral_allowed(thread: Thread, *, outside_diff: bool, merge_base_keys: frozenset[str],
-                     recomputed_key: str | None) -> bool:
-    """A deferral reply is accepted only below HIGH, for a line outside the head side of the diff from the
-    merge-base, whose key this base recomputed and an E2 run on the merge-base's tree also listed."""
-    return (thread.severity not in HIGH_OR_ABOVE and outside_diff and recomputed_key is not None
-            and thread.key == recomputed_key and thread.key in merge_base_keys)
+def deferral_allowed(thread: Thread, *, outside_diff: bool) -> bool:
+    """A deferral reply is accepted only below HIGH, and only on a line the change does not add: one outside the
+    head side of the diff from the merge-base (E8, ADR 0063 Amendment 9)."""
+    return thread.severity not in HIGH_OR_ABOVE and outside_diff
 
 
 def accepted_reply(thread: Thread, replies: Sequence[Comment], agent: str, tags: dict[str, str],

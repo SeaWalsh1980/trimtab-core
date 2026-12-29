@@ -177,7 +177,7 @@ class ReadyCheck(Base):
 
         # With the file named, E7 is satisfied and the next row decides; without it, E7 itself refuses.
         self.assertNotIn("E7", with_name.refusal or "")
-        self.assertIn("E7", without.refusal)
+        self.assertIn("E7", without.refusal or "")
 
     def test_a_register_file_is_named_as_a_whole_path_not_as_a_piece_of_another(self):
         entry = "docs/" + "plans/unauthorised/0008-slug/item-02-part1-01.md"

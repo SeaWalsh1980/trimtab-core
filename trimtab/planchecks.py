@@ -164,21 +164,9 @@ def ready(ctx: Context, head: str) -> Verdict:
             raise
         planreview.check_e7(head, reviews, lambda h: _register_answer(ctx, h, head, threads, agent))
 
-        merge_base = ctx.facts.merge_base(ctx.branch)
-        base_tree = ctx.facts.tree_of(merge_base)
-        # A review whose tree is the merge-base's ran on the default branch, not on this part's branch, so
-        # its facts are read by commit as well as from the branch's own runs (E8).
-        base_runs = [*runs, *ctx.facts.facts_runs_for(merge_base)]
-        base_keys = frozenset(t.key for r, threads_of in base_runs if r.tree == base_tree
-                              for t in threads_of)
-
         def deferral_ok(thread: planreview.Thread) -> bool:
-            # The key is recomputed here at the merge-base and compared with the facts job's (E8).
-            text = ctx.facts.line_text(merge_base, thread.path, thread.line)
-            recomputed = None if text is None else planreview.thread_key(thread.path, thread.category, text)
             return planreview.deferral_allowed(
-                thread, outside_diff=ctx.facts.outside_diff(ctx.branch, head, thread.path, thread.line),
-                merge_base_keys=base_keys, recomputed_key=recomputed)
+                thread, outside_diff=ctx.facts.outside_diff(ctx.branch, head, thread.path, thread.line))
 
         planreview.check_e8(threads, comments, agent, dict(ctx.tags), deferral_ok)
         planreview.check_e9(threads, lines, comments, agent, dict(ctx.tags),

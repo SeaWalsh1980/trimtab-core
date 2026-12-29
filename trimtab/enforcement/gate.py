@@ -494,20 +494,35 @@ def _instance(reads: _Reads, root: Path, sha: str) -> instance.InstanceFile:
 
 
 def _record_rows(reads: _Reads, root: Path, trimtab_sha: str, path: str) -> tuple[Row, ...]:
+    """E1-E23 as merged: the doctrine record's rows, with the four the restating record holds in their place.
+
+    An instance without that record keeps the first text of all, which a manifest written for the restated text
+    does not match, so those rows are then not shown (SEC-2.5)."""
+    text = _as_merged(reads, root, trimtab_sha, path)
+    if text is None:  # the record must be there now, not only once
+        raise GateError(f"the instance has no {path} at {trimtab_sha[:12]}")
+    restated = _as_merged(reads, root, trimtab_sha, record_mod.RESTATED)
+    try:
+        rows = record_mod.parse(text)
+        newer = {} if restated is None else {r.id: r for r in record_mod.parse_restated(restated)}
+    except record_mod.RecordError as err:
+        raise GateError(f"the doctrine record as merged: {err}") from err
+    return tuple(newer.get(r.id, r) for r in rows)
+
+
+def _as_merged(reads: _Reads, root: Path, trimtab_sha: str, path: str) -> str | None:
+    """A record's text as merged, or None where the instance holds no such file at `trimtab_sha`."""
     try:
         objects = reads.objects(root)
-        if objects.entry(trimtab_sha, path) is None:  # the record must be there now, not only once
-            raise GateError(f"the instance has no {path} at {trimtab_sha[:12]}")
+        if objects.entry(trimtab_sha, path) is None:
+            return None
         added = objects.last_added(trimtab_sha, path)
     except tools.ToolError as err:
         raise GateError(f"the instance's history: {err}") from err
     if added is None:
         raise GateError(f"the instance's history at {trimtab_sha[:12]} never added {path}")
     # The latest first-parent commit that added it: the merge that put the current file there.
-    try:
-        return record_mod.parse(reads.file(root, added, path, "the instance"))
-    except record_mod.RecordError as err:
-        raise GateError(f"the doctrine record as merged: {err}") from err
+    return reads.file(root, added, path, "the instance")
 
 
 def _entries(reads: _Reads, code: Path, base_sha: str) -> Mapping[str, manifest_mod.Entry]:

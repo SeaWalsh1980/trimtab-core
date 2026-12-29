@@ -49,7 +49,7 @@ COMMENT_LIMIT = 2000  # review comments one PR reads; past it, an error
 PR_LIMIT = 2000  # pull requests in one repository, every state (§6's part numbers)
 PR_PAGES_AT_ONCE = 8  # pages of them in flight, so a first push fits the guard's deadline (Amendment 7)
 MERGEABLE_WAITS = 3  # GitHub computes `mergeable` lazily: a null is asked again
-# The triage recompute's share of a guard's 6 s. Measured at 0.3 s to start and 0.05 s a head (ADR 0063 Amendment 9).
+# The triage recompute's share of a guard's 6 s. Measured at 0.5 s for one head and 0.9 s for eight (ADR 0063 Amendment 9).
 TRIAGE_SECONDS = 3.0
 HUNK = re.compile(r"^@@ -(?P<old>[0-9]+)(,(?P<old_count>[0-9]+))? \+(?P<new>[0-9]+)(,(?P<new_count>[0-9]+))? @@")
 
@@ -111,7 +111,6 @@ class GitHubFacts(Facts):
         self._activity: dict[str, tuple[planreview.Activity, ...]] = {}
         self._comment_rows: dict[int, tuple[tuple[planreview.Comment, ...], dict[int, str]]] = {}
         self._conflicts: dict[int, bool] = {}
-        self._base_runs: dict[str, list[tuple[planreview.Review, list[planreview.Thread]]]] = {}
         self._repos: dict[str, object] = {}  # each repository's own record, once read
         self._heads: dict[str, str | None] = {}  # each branch's head on the server; None where it is not there
         self._default: str | None = None
@@ -345,36 +344,6 @@ class GitHubFacts(Facts):
             out.append((found, filled))
         return out
 
-    def facts_runs_for(self, head: str) -> list[tuple[planreview.Review, list[planreview.Thread]]]:
-        """Each E3 facts run on one commit, whatever branch it ran for, oldest first.
-
-        E8's deferral needs the facts of a review whose `tree` is the merge-base's, and such a review runs
-        on the default branch, never on the part's own branch, so it is read by head here and not through
-        `_rows(branch)`. The threads carry no anchor commit: only their keys are compared."""
-        review = self._instance.review if self._instance else None
-        if review is None:
-            raise FactsError("the instance names no review key, so the E3 facts cannot be read")
-        if head not in self._base_runs:
-            try:
-                runs = [r for event in ("push", "pull_request") for r in self._reader.runs(self.repo, head, event)
-                        if r.path == review.facts.workflow and r.head_sha == head]
-            except (ActionsError, SourceError) as err:
-                raise FactsError("the facts runs for a commit could not be read") from err
-            out = []
-            for run in sorted(runs, key=lambda r: r.id):
-                try:
-                    jobs = [j for j in self._reader.jobs(self.repo, run.id) if j.name == review.facts.job]
-                except (ActionsError, SourceError) as err:
-                    raise FactsError("the facts job's records could not be read") from err
-                latest = latest_attempts(jobs)
-                if len(latest) != 1 or latest[0].id is None:
-                    raise FactsError("a facts run holds no single job of the name the instance gives")
-                if not latest[0].passed:
-                    continue  # a superseded or cancelled run holds no facts to read
-                out.append(planreview.parse_facts(self._log(latest[0].id)))
-            self._base_runs[head] = out
-        return self._base_runs[head]
-
     def _log(self, job_id: int) -> str:
         """One job's log, as text. Only the fixed lines of §4 are read from it, by `planreview.parse_facts`."""
         try:
@@ -578,13 +547,6 @@ class GitHubFacts(Facts):
         """The change `source` makes against `base`: E18's own-change for a push that creates the branch,
         and for a merge of the default branch its diff from the default-branch parent (§5a)."""
         return self._diff(base, source)
-
-    def tree_of(self, commit: str) -> str:
-        """A commit's tree, which E8 compares with the tree an E2 run reviewed."""
-        sha = self._text("rev-parse", "--verify", "--end-of-options", f"{commit}^{{tree}}").strip()
-        if not SHA.fullmatch(sha):
-            raise FactsError("a commit's tree could not be read")
-        return sha
 
     def branch_commits(self, branch: str) -> tuple[str, ...]:
         """`origin/<default>..origin/<branch>`, oldest first: the commits E13 must find inside ledger
