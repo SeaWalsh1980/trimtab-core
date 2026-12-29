@@ -14,7 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from enforcement_fixture import OWNERS, record_text, row_line
+from enforcement_fixture import OWNERS, record_text, restated_text, row_line
 from gh_fake import FakeGh, path_of, query_of
 from test_scrub import isolate_git
 from trimtab import cli, guardstate
@@ -211,10 +211,10 @@ class World(unittest.TestCase):
         served.start()
         self.addCleanup(served.stop)
 
-    def merge_record(self, text, branch="add-record"):
+    def merge_record(self, text, branch="add-record", path=RECORD):
         git(self.inst, "checkout", "-q", "-b", branch)
         (self.inst / "docs" / "adr").mkdir(parents=True, exist_ok=True)
-        (self.inst / RECORD).write_text(text)
+        (self.inst / path).write_text(text)
         commit_all(self.inst, "add the record")
         git(self.inst, "checkout", "-q", "main")
         git(self.inst, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "merge", "-q", "--no-ff",
@@ -334,6 +334,35 @@ class Gathers(World):
         self.head = self.commit_lock(self.merge_record(record_text(lines=lines), branch="re-add"))
 
         self.assertEqual(list(self.found()), ["E7"])  # the manifest was written for the first text
+
+    def test_reads_the_restated_rows_from_the_record_that_restates_them(self):
+        self.head = self.commit_lock(self.merge_record(restated_text(), "restate", record.RESTATED))
+
+        self.assertEqual(list(self.found()), ["E8", "E11", "E20", "E23"])  # the manifest holds the first text
+
+    def test_shows_the_restated_rows_once_the_manifest_is_written_for_their_text(self):
+        entries = every_base_entry()
+        for row in record.parse_restated(restated_text()):
+            entries[row.id]["row_sha256"] = row.sha256
+        self.write_manifest(entries)
+        self.base_sha = commit_all(self.code, "the restated text")
+        self.commit_instance()
+        self.head = self.commit_lock(self.merge_record(restated_text(), "restate", record.RESTATED))
+
+        self.assertEqual(self.found(), {})
+
+    def test_reads_the_restatement_as_merged_not_as_edited_later(self):
+        self.merge_record(restated_text(), "restate", record.RESTATED)
+        (self.inst / record.RESTATED).write_text(restated_text(condition="condition E8"))
+        self.head = self.commit_lock(commit_all(self.inst, "edit the restatement"))
+
+        self.assertEqual(list(self.found()), ["E8", "E11", "E20", "E23"])
+
+    def test_refuses_a_restating_record_it_cannot_parse(self):
+        self.head = self.commit_lock(self.merge_record("# no table\n", "restate", record.RESTATED))
+
+        with self.assertRaises(GateError):
+            self.gather()
 
     def test_refuses_a_record_deleted_at_the_locks_commit(self):
         git(self.inst, "rm", "-q", RECORD)

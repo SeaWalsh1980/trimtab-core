@@ -293,11 +293,10 @@ class GitReaders(unittest.TestCase):
         self.assertEqual((f.default_branch(), f.default_branch()), ("main", "main"))
         self.assertEqual(len(f.fake.calls), 1)
 
-    def test_the_merge_base_and_its_tree(self):
+    def test_the_merge_base(self):
         f = self.facts()
 
         self.assertEqual(f.merge_base(BRANCH), self.base)
-        self.assertEqual(f.tree_of(self.base), git(self.repo, "rev-parse", f"{self.base}^{{tree}}"))
 
     def in_instance(self):
         """The reader runs for real, against an instance of this test's own."""

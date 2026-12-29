@@ -107,26 +107,14 @@ class E8(unittest.TestCase):
 
 
 class Deferral(unittest.TestCase):
-    def allowed(self, **kw):
-        base = dict(outside_diff=True, merge_base_keys=frozenset({"k"}), recomputed_key="k")
-        return rv.deferral_allowed(thread(), **{**base, **kw})
+    def test_a_line_the_change_does_not_add_is_allowed(self):
+        self.assertTrue(rv.deferral_allowed(thread(), outside_diff=True))
 
-    def test_a_line_outside_the_diff_with_a_matching_merge_base_key_is_allowed(self):
-        self.assertTrue(self.allowed())
-
-    def test_a_line_inside_the_diff_is_not(self):
-        self.assertFalse(self.allowed(outside_diff=False))
-
-    def test_a_key_the_merge_base_review_never_listed_is_not(self):
-        self.assertFalse(self.allowed(merge_base_keys=frozenset({"other"})))
-
-    def test_a_key_that_does_not_recompute_is_not(self):
-        self.assertFalse(self.allowed(recomputed_key="changed"))
-        self.assertFalse(self.allowed(recomputed_key=None))
+    def test_a_line_the_change_adds_is_not(self):
+        self.assertFalse(rv.deferral_allowed(thread(), outside_diff=False))
 
     def test_high_is_never_deferred(self):
-        self.assertFalse(rv.deferral_allowed(thread(severity="high"), outside_diff=True,
-                                             merge_base_keys=frozenset({"k"}), recomputed_key="k"))
+        self.assertFalse(rv.deferral_allowed(thread(severity="high"), outside_diff=True))
 
 
 class Key(unittest.TestCase):

@@ -78,10 +78,6 @@ class FakeFacts(Facts):
         self._read("changes")
         return self._changes
 
-    def facts_runs_for(self, head):
-        self._read("facts_runs_for")
-        return []
-
     def progress_names(self, plan):
         self._read("progress_names")
         return ()

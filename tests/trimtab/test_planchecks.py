@@ -56,11 +56,11 @@ class FakeFacts:
         self.values = {
             "open_pr": planrows.PrState(7, True, "2026-11-12T10:00:00Z", "main"),
             "branch_head": H1, "secret_scan": "pass", "runs": [], "comments": [], "merge_base": MB,
-            "tree_of": {MB: "m" * 40}, "line_text": {}, "branch_commits": (), "activity": (),
+            "branch_commits": (), "activity": (),
             "push_commits": {}, "last_answer": None, "on_default": (), "outside_diff": True,
             "fix_valid": True, "changes": (), "register_answer": False, "conflicted": False,
             "commit_of": H2, "pr_heads": {7: BRANCH}, "local_plan_branches": (),
-            "progress_names": (), "pr_head_refs": (), "parents": (MB,), "base_runs": [],
+            "progress_names": (), "pr_head_refs": (), "parents": (MB,),
             "change_from": None, "on_default": (MB,),
             "triage": {}, "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
         }
@@ -84,9 +84,6 @@ class FakeFacts:
     def change_from(self, base, source):
         found = self._value("change_from")
         return self._value("changes") if found is None else found
-    def facts_runs_for(self, head): return self._value("base_runs")
-    def tree_of(self, commit): return self._value("tree_of")[commit]
-    def line_text(self, commit, path, line): return self._value("line_text").get((path, line))
     def branch_commits(self, branch): return self._value("branch_commits")
     def activity(self, branch): return self._value("activity")
     def push_commits(self, old, new, base): return self._value("push_commits").get((old, new), frozenset())
@@ -216,56 +213,24 @@ class ReadyCheck(Base):
 
         self.assertIn("E9", got.refusal)
 
-    def test_a_deferral_is_accepted_only_against_a_review_of_the_merge_bases_tree(self):
-        key = planreview.thread_key("src/a.py", "correctness", "two")
-        low = thread(severity="low", key=key)
-        runs = [(review(head=H1, tree="m" * 40), [low]),
-                (review(head=H1, run="43"), [thread(severity="low", key=key, state="resolved", by=REVIEWER,
-                                                    run="43")])]
+    def deferred(self, severity="low", **facts):
+        """The ready check where the only finding is answered with the deferral tag and closed by a later run."""
+        runs = [(review(head=H1), [thread(severity=severity)]),
+                (review(head=H1, run="43"), [thread(severity=severity, state="resolved", by=REVIEWER, run="43")])]
         comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=runs, comments=comments, line_text={("src/a.py", 2): "two"})
+        return planchecks.ready(self.context(self.facts(runs=runs, comments=comments, **facts)), H1)
 
-        got = planchecks.ready(self.context(facts), H1)
+    def test_a_deferral_is_accepted_on_a_line_the_change_does_not_add(self):
+        # Whether a review of the merge-base also found it is not asked (instance ADR 0055, E8).
+        got = self.deferred(outside_diff=True)
 
         self.assertEqual((got.refusal, got.unreadable), (None, None))
 
-    def test_a_deferral_is_accepted_against_a_review_that_ran_on_the_merge_base_commit(self):
-        # Such a review runs on the default branch, so it is in `facts_runs_for`, never in the branch's
-        # own runs (ADR 0063 §5, E8).
-        key = planreview.thread_key("src/a.py", "correctness", "two")
-        low = thread(severity="low", key=key)
-        runs = [(review(head=H1, tree="b" * 40), [low]),
-                (review(head=H1, run="43", tree="b" * 40),
-                 [thread(severity="low", key=key, state="resolved", by=REVIEWER, run="43")])]
-        base_runs = [(review(head=MB, run="7", tree="m" * 40), [thread(severity="low", key=key, run="7")])]
-        comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=runs, base_runs=base_runs, comments=comments,
-                           line_text={("src/a.py", 2): "two"})
+    def test_a_deferral_on_a_line_the_change_adds_refuses(self):
+        self.assertIn("E8", self.deferred(outside_diff=False).refusal)
 
-        got = planchecks.ready(self.context(facts), H1)
-
-        self.assertEqual((got.refusal, got.unreadable), (None, None))
-
-    def test_a_deferral_with_no_review_of_the_merge_base_refuses(self):
-        key = planreview.thread_key("src/a.py", "correctness", "two")
-        low = thread(severity="low", key=key)
-        comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=[(review(head=H1, tree="b" * 40), [low])], base_runs=[], comments=comments,
-                           line_text={("src/a.py", 2): "two"})
-
-        got = planchecks.ready(self.context(facts), H1)
-
-        self.assertIn("E8", got.refusal)
-
-    def test_a_deferral_whose_key_this_base_recomputes_differently_refuses(self):
-        low = thread(severity="low", key="9" * 64)
-        comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=[(review(head=H1, tree="m" * 40), [low])], comments=comments,
-                           line_text={("src/a.py", 2): "two"})
-
-        got = planchecks.ready(self.context(facts), H1)
-
-        self.assertIn("E8", got.refusal)
+    def test_a_high_finding_is_never_deferred(self):
+        self.assertIn("E8", self.deferred(severity="high", outside_diff=True).refusal)
 
     def test_a_pending_or_failing_secret_scan_refuses_ready(self):
         closed = [(review(head=H1), [thread()]),
