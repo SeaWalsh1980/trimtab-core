@@ -580,7 +580,7 @@ class Scan(Command):
 class Submit(Command):
     """`submit` checks a pass's findings file and says whether the hook recorded it (ADR 0105 decision 4)."""
 
-    ROW = "| high | app/x.py | 2 | naming | ENG-1 | Return says nothing. | Name it. |"
+    ROW = "| high | app/x.py | 2 | naming | ENG-1 | introduced | Return says nothing. | Name it. |"
 
     def body(self, *rows):
         return "\n".join((reviewround.OPEN, *reviewround.HEADER, *rows, reviewround.CLOSE)) + "\n"
@@ -958,6 +958,39 @@ class Verdicts(Command):
     def test_the_run_flag_keeps_the_judgement_stop(self):
         self.bind()
         self.full_round(self.head, findings={"code-review": [OFF_LINES_CRITICAL]})
+
+        code, out, err = self.run_cli("verdict", "--run")
+
+        self.assertEqual((code, json.loads(out)["code"]), (0, "off_scope_blocker"), err)
+
+    def plan_run(self, finding):
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [finding]})
+        with mock.patch.dict(os.environ, {"TRIMTAB_PLAN_RUN": "1"}):
+            return self.verdict()
+
+    def test_an_old_finding_does_not_stop_a_plan_run(self):
+        v = self.plan_run({**OFF_LINES_CRITICAL, "origin": "pre-existing"})
+
+        self.assertNotEqual(v["code"], "off_scope_blocker")
+        self.assertEqual([(f["path"], f["severity"], f["security"]) for f in v["pre_existing"]],
+                         [("app/base.py", "critical", False)])
+
+    def test_an_old_finding_in_a_file_git_shows_no_lines_for_stops_a_plan_run(self):
+        """A file marked `-diff` shows no added line, so only the merge-base says whether its lines are old."""
+        commit(self.repo, ".gitattributes", "app/hidden.py -diff\n")
+        self.head = commit(self.repo, "app/hidden.py", "try_it()\n")
+
+        v = self.plan_run({**OFF_LINES_CRITICAL, "path": "app/hidden.py", "origin": "pre-existing"})
+
+        self.assertEqual((v["code"], v["pre_existing"]), ("off_scope_blocker", []))
+
+    def test_a_finding_recorded_without_an_origin_still_stops_a_plan_run(self):
+        self.assertEqual(self.plan_run(OFF_LINES_CRITICAL)["code"], "off_scope_blocker")
+
+    def test_the_run_flag_alone_keeps_the_stop_on_an_old_finding(self):
+        self.bind()
+        self.full_round(self.head, findings={"code-review": [{**OFF_LINES_CRITICAL, "origin": "pre-existing"}]})
 
         code, out, err = self.run_cli("verdict", "--run")
 

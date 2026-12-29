@@ -32,7 +32,7 @@ def block(*rows):
     return "\n".join((reviewround.OPEN, *reviewround.HEADER, *rows, reviewround.CLOSE)) + "\n"
 
 
-ROW = "| high | a.py | 1 | naming | ENG-1 | The name says little. | Name it for what it holds. |"
+ROW = "| high | a.py | 1 | naming | ENG-1 | pre-existing | The name says little. | Name it for what it holds. |"
 
 
 class Checkout(unittest.TestCase):
@@ -139,6 +139,13 @@ class CallRecorder(Checkout):
         items = self.submitted()["code-review"]
         self.assertEqual((done.returncode, [(i["path"], i["line"], i["severity"]) for i in items]),
                          (0, [("a.py", 1, "high")]))
+
+    def test_a_submission_records_where_each_finding_came_from(self):
+        self.ledger.triage(self.head)
+
+        self.submit(block(ROW))
+
+        self.assertEqual([f["origin"] for f in self.submitted()["code-review"]], ["pre-existing"])
 
     def test_an_empty_submission_records_a_pass_that_found_nothing(self):
         self.ledger.triage(self.head)
