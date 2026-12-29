@@ -1,14 +1,18 @@
 """The review loop's recorders, end to end through the real hooks (ADR 0104 decisions 5-6, ADR 0105)."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hook_fixture import without_hook_overrides
 from trimtab import reviewround
+from trimtab.adapters import guard_github
 from trimtab.adapters import review_round_record as rrr
+from trimtab.enforcement import guardgate
 from trimtab.reviewround_ledger import Ledger, session_hash
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -234,6 +238,78 @@ class CallRecorder(Checkout):
 
         self.assertEqual((done.returncode, "needs --skill and --file" in done.stderr), (2, True))
 
+    def test_a_quoted_here_document_that_only_mentions_a_submission_passes(self):
+        self.ledger.triage(self.head)
+        line = "trimtab review-round submit --skill code-review --file findings.md"
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        for command in ("python3 - <<'E'\ns = \"the guard refused `trimtab review-round submit` twice\"\nE",
+                        f"cat > notes.md <<'E'\n{line}\nE", f"cat > notes.md <<'E'\n{line}\nE\ngit status"):
+            with self.subTest(command):
+                done = self.hook(command)
+
+                self.assertEqual((done.returncode, done.stderr, self.calls(), self.submitted()), (0, "", [], {}))
+
+    def test_a_submission_the_shell_runs_in_or_beside_a_here_document_is_refused(self):
+        self.ledger.triage(self.head)
+        line = "trimtab review-round submit --skill code-review --file findings.md"
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        for command in (f"bash <<'E'\n{line}\nE", f"cat <<'E' | sh\n{line}\nE", f"cat > n.md <<'E'\ntext\nE\n{line}",
+                        f"cat > n.md <<E\n$({line})\nE", f"cat > n.md <<E\n`{line}`\nE",
+                        f"eval \"$(cat <<'E'\n{line}\nE\n)\""):
+            with self.subTest(command):
+                done = self.hook(command)
+
+                self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+
+class PlanBranch(Checkout):
+    """A plan run's loop is recorded like any other branch's (ADR 0105 Amendment 1). The recorders are called in
+    process with E21's gate standing passed: the gate has tests of its own (test_plan_gate)."""
+
+    def setUp(self):
+        super().setUp()
+        branch = "plan/0001-x/item-01-part1"
+        git(self.repo, "switch", "-qc", branch)
+        self.ledger = Ledger(self.config, REPO, branch, clock=lambda: FIXED_TIME)
+        for patch in (mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config)}),
+                      mock.patch.object(guardgate, "holds", lambda *a, **kw: True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def skill(self, name, event):
+        return rrr.decide({"hook_event_name": event, "tool_name": "Skill", "tool_input": {"skill": name},
+                           "cwd": str(self.repo), "session_id": SESSION}, self.config)
+
+    def submit(self):
+        (self.repo / "findings.md").write_text(block(ROW))
+        return guard_github.decide({"tool_name": "Bash", "cwd": str(self.repo), "session_id": SESSION, "tool_input": {
+            "command": "trimtab review-round submit --skill code-review --file findings.md"}})
+
+    def test_a_round_its_pass_and_its_submission_are_recorded(self):
+        opened = self.skill("review-triage", "PreToolUse")
+        passed = self.skill("code-review", "PostToolUse")
+        submitted = self.submit()
+
+        self.assertEqual((opened, passed, submitted), ((0, ""), (0, ""), (0, "")))
+        self.assertEqual([[(e["type"], e.get("skill"), e["head"]) for e in r] for r in self.ledger.rounds()],
+                         [[("triage", None, self.head), ("pass", "code-review", self.head),
+                           ("findings", "code-review", self.head)]])
+        self.assertEqual([(e["type"], e["session"]) for e in self.ledger.session_events()],
+                         [("call", session_hash(SESSION))])
+
+    def test_a_submission_with_no_round_open_says_to_run_triage(self):
+        code, message = self.submit()
+
+        self.assertEqual((code, "run /review-triage first" in message), (2, True))
+
+    def test_the_plan_runs_own_ledger_is_not_written(self):
+        self.skill("review-triage", "PreToolUse")
+        self.skill("code-review", "PostToolUse")
+
+        self.assertEqual([p.name for p in (self.config / "guard-state").glob("*")], ["review-rounds"])
+
 
 class SkillRecorder(Checkout):
     """guard-paths on the Skill tool: review-triage opens a round, and a skill completing on its head is a
@@ -282,11 +358,6 @@ class SkillRecorder(Checkout):
         self.hook("review-triage", "PreToolUse")
 
         self.assertEqual(len(self.rounds()), 2)
-
-    def test_a_plan_branch_records_nothing_here(self):
-        git(self.repo, "switch", "-qc", "plan/0001-x/item-01-part1")
-
-        self.assertIsNone(rrr.checkout(self.repo))
 
     def test_an_eleventh_round_is_refused(self):
         for n in range(10):

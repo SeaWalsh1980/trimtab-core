@@ -754,6 +754,28 @@ class Status(Command):
 
         self.assertTrue(any(p.startswith("the ledger is unreadable") for p in json.loads(out)["problems"]))
 
+    def unrecordable(self, *extra: str) -> list[str]:
+        code, out, _ = self.run_cli("status", *extra)
+        self.assertEqual(code, 1)
+        return [p for p in json.loads(out)["problems"] if p.startswith("the recorders")]
+
+    def test_a_checkout_the_recorders_key_is_no_problem(self):
+        for branch in (BRANCH, "plan/0001-x/item-01-part1"):
+            with self.subTest(branch):
+                git(self.repo, "switch", "-q", "-C", branch)
+
+                self.assertEqual(self.unrecordable(), [])
+
+    def test_a_checkout_the_recorders_cannot_key_is_a_problem(self):
+        git(self.repo, "switch", "-q", "--detach")
+
+        self.assertEqual(len(self.unrecordable("--branch", BRANCH)), 1)
+
+    def test_a_branch_other_than_the_one_the_recorders_key_is_a_problem(self):
+        found = self.unrecordable("--branch", "feat/other")
+
+        self.assertEqual([(BRANCH in p, "feat/other" in p) for p in found], [(True, True)])
+
     def test_the_report_carries_its_version(self):
         _, out, _ = self.run_cli("status")
 
