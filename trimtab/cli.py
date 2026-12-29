@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import subprocess
+import signal
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -16,7 +17,7 @@ from trimtab import bump
 from trimtab import config as project_config
 from trimtab import dependabot
 from trimtab import guardstate, instance, mergeauthority, planacts, planauth, planchecks, planguard, policymerge
-from trimtab import planinflight, planlabels, planledger, planrecord, planrecordauth
+from trimtab import planfacts, planinflight, planlabels, planledger, planrecord, planrecordauth
 from trimtab import planscope, propose, review_triage, review_triage_config, reviewfindings_reader, reviewround_reader, roots, routines
 from trimtab import scrub, upstream
 from trimtab.capture import citations, ingest
@@ -1133,8 +1134,36 @@ def cmd_check_plan_scope_job(args) -> int:
     return 0
 
 
+REPORT_SECONDS = 110  # under the two minutes a Bash call gets by default, the wait for a recorder included
+
+
+def _told_to_end(signum, _frame):
+    raise SystemExit(128 + signum)  # unwinds, so the scratch goes and so does a fetch that holds gh's token
+
+
 def cmd_check_enforcement(args) -> int:
+    if args.server:
+        return _check_enforcement(args)
+    before = {signal.SIGALRM: signal.signal(signal.SIGALRM, enforcement_guardgate.out_of_time)}
+    for told in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(told) is not signal.SIG_IGN:  # nohup's choice stands
+            before[told] = signal.signal(told, _told_to_end)
+    signal.alarm(REPORT_SECONDS)
+    try:
+        return _check_enforcement(args)
+    except enforcement_guardgate.OutOfTime:
+        print(f"error: the report did not finish within {REPORT_SECONDS} s, any wait for "
+              "a recorder included; nothing is vouched for", file=sys.stderr)
+        return 2
+    finally:
+        signal.alarm(0)
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+
+
+def _check_enforcement(args) -> int:
     config = enforcement_gate.guardstate.config_dir()
+    scratch = None
     try:
         # --server runs in a project's CI, which has no instance checkout (ADR 0015): the rows come from the lock.
         repo = Path(args.repo)
@@ -1144,11 +1173,18 @@ def cmd_check_enforcement(args) -> int:
             # The checkout the guards and the recorder judge, not the directory inside it the command ran in.
             git = enforcement_gate.tools.Git()
             repo = enforcement_gate.checkout_root(git, repo, enforcement_gate.tools.GIT_TIMEOUT_SECONDS)
+            # The fetch below reads whatever is named, so the name must be this checkout's: its settings are judged too.
+            here = planfacts.repository_of(git.config_get(repo, "remote.origin.url"))
+            if here.casefold() != args.repository.casefold():
+                raise enforcement_gate.GateError(f"this checkout is {here}'s, not {args.repository}'s")
+            # As the recorder reads it: the checkout may be behind, and a run may not fetch (Amendment 8).
+            scratch = enforcement_gate.tools.private_tempdir()
         facts = enforcement_gate.gather(args.repository, repo, None if args.server else _instance(args),
                                         roots.code_root(),
-                                        config, server=args.server)
+                                        config, server=args.server,
+                                        fetch_into=scratch / "head.git" if scratch else None)
         results = enforcement_gate.decide(facts)
-    except (enforcement_gate.GateError, enforcement_gate.tools.ToolError) as err:
+    except (enforcement_gate.GateError, enforcement_gate.tools.ToolError, planchecks.FactsError) as err:
         print(f"error: {err}; nothing is vouched for", file=sys.stderr)
         return 2
     except roots.InstanceError:
@@ -1156,6 +1192,10 @@ def cmd_check_enforcement(args) -> int:
     except Exception as err:  # noqa: BLE001 - reported; exit 1 would read as a verdict on the rows
         print(f"error: {type(err).__name__} while checking; nothing is vouched for", file=sys.stderr)
         return 2
+    finally:
+        if scratch:
+            signal.alarm(0)  # the time limit must not cut the cleanup short
+            enforcement_gate.tools.remove_tree(scratch)
     for r in results:
         print(f"{r.id} shown" if r.problem is None else f"{r.id} not shown: {r.problem}")
     # Report only: the pass the guards read is written by the recorder alone, which the session-mode hook or a
@@ -1706,7 +1746,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "minute, while a recorder is running. Reports only: it never writes the pass the "
                              "guards read")
     ce.add_argument("--repository", required=True, metavar="OWNER/NAME", help="the project the run is in")
-    ce.add_argument("--repo", default=".", metavar="DIR", help="the project's checkout, fetched (default: .)")
+    ce.add_argument("--repo", default=".", metavar="DIR", help="the project's checkout, fetched if --server (default: .)")
     ce.add_argument("--server", action="store_true", help="run in the project's CI: no liveness, no cache")
     ce.set_defaults(func=cmd_check_enforcement)
 

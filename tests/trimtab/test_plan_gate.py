@@ -487,7 +487,7 @@ class TheRefusalsNextStep(unittest.TestCase):
                 last = message[message.index("Refused again after that: stop"):]
 
                 self.assertIn("even if it shows every row", last)
-                self.assertIn("`git fetch`, which is refused here too", last)
+                self.assertNotIn("git fetch", last)  # the report fetches for itself (Amendment 8)
 
     def test_with_no_report_command_the_next_step_still_ends_in_stopping(self):
         for report in (None, Path("/a base/bin/trimtab")):  # the second is a path the gate would refuse

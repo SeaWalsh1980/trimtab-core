@@ -25,6 +25,8 @@ variables and put programs on PATH. So:
 - **The fetch** goes to an explicit `https://github.com/<owner>/<name>.git`, into a fresh bare
   repository under a private temporary directory, with no config but what is pinned here, only the
   https protocol, and gh (with `GhAuth`'s empty config) as the one credential helper.
+- **One thing is written to a checkout**: `Git.track` fetches into such a repository, then `placing` puts the packs
+  and `origin/<default>` into the checkout, past no link and with no git command (Amendment 8).
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -43,7 +46,9 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import NamedTuple
 
+from trimtab.enforcement import placing
 from trimtab.planscope import GIT_PINNED
 
 SYSTEM_DIRS = ("/usr/bin", "/bin")
@@ -132,6 +137,34 @@ def git_env(environ: Mapping[str, str] = os.environ) -> dict[str, str]:
     return env
 
 
+class FetchError(ToolError):
+    """The server did not give the head it had reported: it moved, or did not answer. Another try may."""
+
+
+def _command(args: tuple[str, ...]) -> str:
+    """The git command among `args`, past the `-c` options before it, for a message."""
+    at = 0
+    while args[at] == "-c":
+        at += 2
+    return args[at]
+
+
+def _run_whole(argv: list, env: Mapping[str, str], timeout: float) -> subprocess.CompletedProcess:
+    """`subprocess.run` for a git that starts others: whatever cuts it off ends them too. One of a fetch's holds gh's
+    token, and could wait for ever on what a session put among the objects it reads."""
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                          start_new_session=True) as child:
+        try:
+            out, err = child.communicate(timeout=timeout)
+        except BaseException:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # all of them had ended
+            raise
+    return subprocess.CompletedProcess(argv, child.returncode, out, err)
+
+
 def _stderr(done: subprocess.CompletedProcess) -> str:
     text = done.stderr.decode("utf-8", "replace") if isinstance(done.stderr, bytes) else (done.stderr or "")
     text = " ".join(text.split())
@@ -176,6 +209,23 @@ class GhAuth:
         return done.stdout.strip()
 
 
+class Remote(NamedTuple):
+    """How one clean fetch reaches a repository on GitHub: its URL, git's options for it, and gh's environment."""
+
+    url: str
+    pins: tuple[str, ...]
+    env: Mapping[str, str]
+
+
+def github_remote(repository: str, auth: GhAuth) -> Remote:
+    """github.com/`repository` over https alone, with gh's token from its pinned credential helper."""
+    return Remote(f"https://github.com/{repository}.git",
+                  ("-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.sshCommand=",
+                   "-c", "credential.helper=", "-c", f"credential.helper=!{auth.binary} auth git-credential",
+                   "-c", "http.sslVerify=true"),
+                  {k: auth.env[k] for k in ("GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN")})
+
+
 class Git:
     """Hardened git, checking each repository once for alternates, grafts and shallowness."""
 
@@ -213,21 +263,22 @@ class Git:
     def env(self) -> dict[str, str]:
         return dict(self._env)
 
-    def _raw(self, repo: Path, *args: str, stdin: bytes | None = None, env: dict | None = None,
-             timeout: float | None = None) -> bytes:
+    def _raw(self, repo: Path, *args: str, env: dict | None = None, timeout: float | None = None,
+             whole: bool = False) -> bytes:
+        argv, env = self.argv(repo, *args), env or self._env
         try:
-            done = subprocess.run(self.argv(repo, *args), capture_output=True, timeout=timeout or self._timeout,
-                                  env=env or self._env, input=stdin)
+            done = _run_whole(argv, env, timeout or self._timeout) if whole else \
+                subprocess.run(argv, capture_output=True, timeout=timeout or self._timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as err:
-            raise ToolError(f"git {args[0]} in {repo.name} failed ({type(err).__name__})") from err
+            raise ToolError(f"git {_command(args)} in {repo.name} failed ({type(err).__name__})") from err
         if done.returncode != 0:
-            raise ToolError(f"git {args[0]} in {repo.name} exited {done.returncode}{_stderr(done)}") \
+            raise ToolError(f"git {_command(args)} in {repo.name} exited {done.returncode}{_stderr(done)}") \
                 from killed(done.returncode)
         return done.stdout
 
     def _path(self, repo: Path, name: str) -> Path:
-        return Path(self._raw(repo, "rev-parse", "--path-format=absolute", "--git-path", name)
-                    .decode("utf-8", "replace").strip())
+        return Path(os.fsdecode(self._raw(repo, "rev-parse", "--path-format=absolute", "--git-path", name))
+                    .removesuffix("\n"))
 
     def check(self, repo: Path, allow_shallow: bool = False) -> None:
         key = (str(repo.resolve()), allow_shallow)
@@ -328,23 +379,103 @@ class Git:
     def fetch_clean(self, repository: str, branch: str, into: Path, auth: GhAuth) -> str:
         """Fetch `branch` of github.com/`repository` into a new bare repository at `into`, depth 1, with
         nothing but pinned config. Returns the fetched tip. The caller compares it with the server's."""
+        self._fetchable(repository, branch)
+        self._raw(into.parent, "init", "-q", "--bare", str(into))
+        return self._fetch(github_remote(repository, auth), branch, into, {}, (), ("--depth=1",))
+
+    @staticmethod
+    def _fetchable(repository: str, branch: str) -> None:
         if not REPOSITORY.fullmatch(repository) or ".." in repository:
             raise ToolError("not owner/name to fetch")
         if not BRANCH.fullmatch(branch) or ".." in branch or branch.endswith((".", "/", ".lock")):
             raise ToolError("not a branch name to fetch")
-        env = {**self._env, **{k: auth.env[k] for k in ("GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN")}}
-        self._raw(into.parent, "init", "-q", "--bare", str(into), env=env)
-        fetch_pins = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.sshCommand=",
-                      "-c", "credential.helper=", "-c", f"credential.helper=!{auth.binary} auth git-credential",
-                      "-c", "http.sslVerify=true", "-c", "fetch.fsckObjects=true"]
-        url = f"https://github.com/{repository}.git"
-        self._raw(into, *fetch_pins, "fetch", "--no-tags", "--quiet", "--depth=1", url,
-                  f"+refs/heads/{branch}:refs/heads/{branch}", env=env, timeout=FETCH_TIMEOUT_SECONDS)
+
+    def _fetch(self, remote: Remote, branch: str, into: Path, lent: Mapping[str, str], pins: tuple[str, ...],
+               options: tuple[str, ...]) -> str:
+        """Fetch `branch` into the bare repository at `into`, whose configuration nobody else wrote."""
+        env = {**self._env, **remote.env, **lent}
+        self._raw(into, *remote.pins, "-c", "fetch.fsckObjects=true", *pins, "fetch", "--no-tags", "--quiet",
+                  *options, remote.url, f"+refs/heads/{branch}:refs/heads/{branch}", env=env,
+                  timeout=FETCH_TIMEOUT_SECONDS, whole=True)
         tip = self._raw(into, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{branch}^{{commit}}",
                         env=env).decode("ascii", "replace").strip()
         if not SHA.fullmatch(tip):
             raise ToolError("the fetched tip is not a commit")
         return tip
+
+    def track(self, repo: Path, repository: str, branch: str, head: str, into: Path,
+              auth: Callable[[], GhAuth]) -> None:
+        """Bring `repo`'s `refs/remotes/origin/<branch>` to `head`, the head the server reported, with its history,
+        or raise and leave the ref as it was (ADR 0063 Amendment 8). FetchError where another try may do better.
+
+        No fetch runs in `repo`, whose configuration the session can write: git fetches into the new bare repository
+        at `into`, reading `repo`'s objects only so as not to download them again. Nor does any git command write in
+        `repo`: `placing` puts the packs and the ref there."""
+        ref = f"refs/remotes/origin/{branch}"
+        old, linked = self._ref(repo, ref)
+        if old == head and not linked and self._holds(repo, head):
+            return
+        self._fetchable(repository, branch)
+        self._refs_in_files(repo)
+        self._checked.discard((str(repo.resolve()), False))  # an earlier answer may be out of date
+        self.check(repo)  # a shallow or partial clone, grafts or alternates: its history is not to be built on
+        objects = str(self._path(repo, "objects"))
+        # Quoted as git reads it: it splits this variable on a colon.
+        quoted = objects.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        lent = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{quoted}"'}
+        self._raw(into.parent, "init", "-q", "--bare", str(into))
+        if old and self._holds(repo, old):  # what the server is told is already here
+            self._raw(into, "update-ref", "refs/have/old", old, env={**self._env, **lent})
+        # A small fetch stays a pack (git 2.47 keeps one anyway where it checks objects; one that did not would refuse
+        # below), and none of `repo`'s own refs is offered to the server.
+        pins = ("-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1", "-c", "core.alternateRefsCommand=true")
+        remote = github_remote(repository, auth())
+        try:
+            tip = self._fetch(remote, branch, into, lent, pins, ("--no-auto-maintenance",))
+        except ToolError as err:
+            raise FetchError(str(err)) from err
+        if tip != head:
+            raise FetchError(f"the fetched {branch} is not the head the server reported")
+        try:
+            with placing.common_directory(repo) as common:
+                placing.add_packs(common, into / "objects" / "pack")
+                placing.move_ref(common, ref, head, lambda: self._unmoved(repo, ref, (old, linked)))
+        except placing.PlaceError as err:
+            if self._ref(repo, ref) != (head, False):  # another fetch may have brought it here meanwhile
+                raise ToolError(str(err)) from err
+        if self._ref(repo, ref) != (head, False) or not self._holds(repo, head):
+            raise ToolError(f"{repo.name}'s {ref} did not move to the head the server reported")
+
+    def _unmoved(self, repo: Path, ref: str, before: tuple[str, bool]) -> bool:
+        """Whether the ref is as it was read, with no other ref in the way: git refuses a ref below or above one."""
+        parts = ref.split("/")
+        above = ["/".join(parts[:n]) for n in range(3, len(parts))]
+        return self._ref(repo, ref) == before and not self._raw(repo, "for-each-ref", ref + "/") \
+            and not any(self._ref(repo, name)[0] for name in above)
+
+    def _ref(self, repo: Path, ref: str) -> tuple[str, bool]:
+        """(the SHA a ref holds, or "" where there is none; whether it is a link to another ref). A git that failed
+        raises."""
+        out = self._raw(repo, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
+        for line in out.decode("utf-8", "replace").splitlines():
+            name, sha, link = line.split(" ", 2)
+            if name == ref:  # the pattern also matches every ref below the name
+                return sha, bool(link)
+        return "", False
+
+    def _refs_in_files(self, repo: Path) -> None:
+        for entry in self._raw(repo, "config", "--list", "-z").decode("utf-8", "replace").split("\0"):
+            name, _, value = entry.partition("\n")
+            if name.lower() == "extensions.refstorage" and value.lower() != "files":
+                raise ToolError(f"{repo.name} keeps its refs as {value[:20]!r}, not as files (reftable or another)")
+
+    def _holds(self, repo: Path, sha: str) -> bool:
+        """Whether `repo` has the commit; a ref can name one it has not."""
+        try:
+            self._raw(repo, "cat-file", "-e", f"{sha}^{{commit}}")
+        except ToolError:
+            return False  # not there, or not readable: fetched again, or refused there
+        return True
 
 
 class Objects:

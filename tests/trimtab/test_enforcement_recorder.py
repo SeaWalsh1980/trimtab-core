@@ -1,6 +1,7 @@
 """The recorder is the one writer of the pass, and leaves none behind unless every row is shown (ADR 0063 §2).
 
-GitHub, a true external system, is faked: gh by FakeGh, and the clean fetch by a local depth-1 clone."""
+GitHub, a true external system, is faked: gh by FakeGh, the clean fetch by a local depth-1 clone, and the fetch
+that brings the checkout up to date by a bare repository on disk."""
 
 import errno
 import json
@@ -32,10 +33,7 @@ class RecorderWorld(World):
 
     def setUp(self):
         super().setUp()
-        self.bare = self.tmp / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(self.bare)], check=True)
-        git(self.proj, "remote", "add", "origin", f"https://github.com/{PROJECT}.git")
-        git(self.proj, "push", "-q", str(self.bare), "main")
+        self.serve_origin()
         self.fetched = []
 
         def fetch_clean(repository, branch, into, auth):
@@ -51,7 +49,7 @@ class RecorderWorld(World):
         """This world as the installed one: its config dir, roots and git, with GitHub answered by `fake`."""
         with mock.patch.object(tools, "gh_runner", lambda auth=None: fake), mock.patch.object(tools, "GhAuth", lambda: None), \
                 mock.patch.object(tools, "Git", lambda **kw: self.git), \
-                mock.patch.object(enforcement_record.roots, "instance_root", lambda **kw: self.inst), \
+                mock.patch.object(enforcement_record.roots, "instance_root", lambda *a, **kw: self.inst), \
                 mock.patch.object(enforcement_record.roots, "code_root", lambda: self.code), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.config), guardgate.SWITCH: "1"}):
             yield

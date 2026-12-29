@@ -495,6 +495,16 @@ class Fetches(Repo):
     def auth(self):
         return tools.GhAuth(environ={"GH_TOKEN": FIXTURE_TOKEN}, binary="/bin/true")
 
+    def test_reaches_github_over_https_alone_with_ghs_own_credentials(self):
+        auth = self.auth()
+        url, pins, env = tools.github_remote("owner/repo", auth)
+
+        self.assertEqual(url, "https://github.com/owner/repo.git")
+        self.assertEqual(pins[1::2], ("protocol.allow=never", "protocol.https.allow=always", "core.sshCommand=",
+                                      "credential.helper=", "credential.helper=!/bin/true auth git-credential",
+                                      "http.sslVerify=true"))
+        self.assertEqual(env, {k: auth.env[k] for k in ("GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN")})
+
     def test_refuses_a_branch_name_that_could_be_an_option(self):
         with self.assertRaises(ToolError):
             self.git.fetch_clean("owner/repo", "--upload-pack=x", self.tmp / "into.git", self.auth())

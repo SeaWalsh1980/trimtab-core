@@ -36,7 +36,7 @@ SWITCH = "TRIMTAB_ENFORCEMENT_RECORDER"  # `0` stops the session-mode hook's sta
 # The verdict each refusal's last line opens with, and `next_steps` tells the run how to act on.
 RETRY, STOP, WAIT = "Retry once", "Do not retry", "Wait and retry"
 RECORDER_SECONDS = 300  # as the session-mode hook's own start: a recorder holds the locks for its whole life
-# How long the report waits for a recorder at work. Under the two minutes a Bash call gets by default, with time
+# How long the report waits for a recorder at work. Under the report's own limit (`cli.REPORT_SECONDS`), with time
 # left for the report itself; the five waits `next_steps` allows, and the retry's own, outlast RECORDER_SECONDS.
 WAIT_SECONDS = 60
 # A path bash reads as typed, with at least one slash and nothing it expands: the only spelling of the report
@@ -92,8 +92,8 @@ def next_steps(override: str, also: str = "") -> str:
     if report and PLAIN_PATH.fullmatch(str(report)):
         pause = (f"run `{report} check-enforcement --repository OWNER/NAME` as the whole command, with the project "
                  "named above, or this checkout's own if none is named, then ")
-        after = ("report the `trimtab:` lines and the report's output, even if it shows every row, is itself refused, "
-                 "or asks for a `git fetch`, which is refused here too")
+        after = ("report the `trimtab:` lines and the report's output, even if it shows every row or is itself "
+                 "refused")
     else:
         pause, after = "", "report the `trimtab:` lines"
     return (f"Act on the last `trimtab:` line above; if both guards refused this call, `{STOP}` wins over `{WAIT}`, "
