@@ -127,6 +127,13 @@ class Facts:
     def added(self, base: str, head: str) -> dict[str, frozenset[int]]:
         return reviewround.added_lines(self._patch(base, head))
 
+    def added_as_text(self, base: str, head: str, paths: list[str]) -> dict[str, frozenset[int]]:
+        """`added` for these files with git told to read each as text, so neither an attribute (`-diff`) nor a
+        file it takes for binary hides a line the change adds (ADR 0112)."""
+        return reviewround.added_lines(self._git(
+            *review_triage.GIT_DIFF_CONFIG, "diff", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv",
+            "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, head, "--", *paths))
+
     def touched(self, old: str, new: str) -> dict[str, frozenset[int]]:
         """The lines of `old` that `old..new` changes: what a round-ten fix commit touched (ADR 0107)."""
         return reviewround.touched_lines(self._patch(old, new))
@@ -330,16 +337,19 @@ class Facts:
 
 def _at_base(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]],
              submitted: dict[str, tuple[reviewround.Finding, ...]]) -> frozenset[tuple[str, int]]:
-    """Each place a pass raised a `pre-existing` CRITICAL or HIGH off the change's lines, where the same file holds
-    that line's text at the merge-base (ADR 0112). Git's diff alone does not say so: it shows no added line for a
-    file it treats as binary. A blank line shows nothing."""
+    """Each place a pass raised a `pre-existing` CRITICAL or HIGH off the change's lines, where the line is one the
+    file already had at the merge-base (ADR 0112): a diff that reads the file as text does not add it, and the file
+    there holds its text. The change's own diff does not say so: it shows no added line for a file git treats as
+    binary. A blank line shows nothing."""
     places = sorted({(f.path, f.line) for found in submitted.values() for f in found
                      if f.severity in reviewround.BLOCKING and f.origin == PRE_EXISTING
                      and f.line not in added.get(f.path, frozenset())})
     if not places:
         return frozenset()
-    read_line, old = facts.line_reader(head), facts.lines_at(base, sorted({path for path, _ in places}))
-    return frozenset((path, line) for path, line in places if read_line(path, line) in old[path])
+    paths = sorted({path for path, _ in places})
+    read_line, old, new = facts.line_reader(head), facts.lines_at(base, paths), facts.added_as_text(base, head, paths)
+    return frozenset((path, line) for path, line in places
+                     if line not in new.get(path, frozenset()) and read_line(path, line) in old[path])
 
 
 def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
@@ -794,11 +804,12 @@ def main(argv: list[str], environ=os.environ) -> int:
         # read only after round ten, the one place a fix commit is judged without a round (ADR 0107)
         touched = (facts.touched(rounds[-1].head, head)
                    if len(rounds) == reviewround.MAX_ROUNDS and rounds[-1].head != head else None)
-        # A run keeps the judgement stops (ADR 0107). Any signal turns it on and none turns it off: each only adds
-        # stops, so an agent-written one cannot loosen anything.
-        # `--run` alone may be an issue run, which stops on an old finding too (ADR 0112).
-        plan = environ.get(PLAN_RUN) == "1" or plan_branch(branch)
-        run = args.run or plan
+        # A run keeps the judgement stops (ADR 0107). Any signal turns `run` on and none turns it off: each only
+        # adds stops, so an agent-written one cannot loosen anything.
+        # `plan` loosens one stop (ADR 0112), so only the branch turns it on: the rounds judged are the ledger's for
+        # that branch, and a `plan/*` branch brings the plan run's own guards. The flag and `--run` do not.
+        plan = plan_branch(branch)
+        run = args.run or environ.get(PLAN_RUN) == "1" or plan
         v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched, run=run, plan=plan)
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
             v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found),

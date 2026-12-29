@@ -18,8 +18,8 @@ ADR 0104 decision 4. Neither record is rewritten.
 ## Decision
 
 1. **In a plan run, an old CRITICAL or HIGH is filed and the run goes on.** It is old only when both hold:
-   - the command finds the finding's line, by its text, in the same file at the merge-base, and the change does not
-     add that line;
+   - the file already had the finding's line at the merge-base: a diff that reads the file as text, whatever its
+     attributes, does not add the line, and the same file there holds its text;
    - every finding any pass raised at that place carries the origin `pre-existing`.
 2. **The findings block becomes version 2**, with an `origin` column after `rule`: `introduced`, `worsened`,
    `pre-existing` or `unknown`. Version 1 is still read, with every origin `unknown`. The ledger's items gain an
@@ -30,8 +30,10 @@ ADR 0104 decision 4. Neither record is rewritten.
    change adds, it is judged afresh as in scope. That also holds outside a run.
 5. **The verdict JSON gains `pre_existing`**: every such finding over all rounds, which the plan skills put at the top
    of the PR body. Each is also a decision for the reviewer in the loop's comment.
-6. **Unchanged:** a secret scan that does not pass, a security finding due to be filed on a repository not known to be
-   private, the CI review's own verdict (E7, E8), and an issue run, which `--run` alone marks.
+6. **Only a `plan/*` branch turns this on.** `TRIMTAB_PLAN_RUN` and `--run` still only add stops. A command can set its
+   own environment, while the rounds judged are the ledger's for the branch.
+7. **Unchanged:** a secret scan that does not pass, a security finding due to be filed on a repository not known to be
+   private, the CI review's own verdict (E7, E8), and an issue run off a `plan/*` branch.
 
 ## Options considered
 
@@ -49,6 +51,8 @@ ADR 0104 decision 4. Neither record is rewritten.
   the block, so it could write a false one; that is the residual ADR 0104 accepts for finding text. The PR body and
   the reviewer are the check.
 - A PR can reach review with a known old CRITICAL or HIGH, listed at its top.
+- An issue run on a `plan/*` branch would be treated as a plan run, since no code fact identifies one (ADR 0107). No
+  issue run can start today, and the plan-run guards hold that branch.
 - An old finding that the CI review raises still stops the run.
 - A findings file without the new column stops a run as before, so passes must be told to state an origin.
 - An older base refuses a ledger line that holds an origin. A branch reviewed under this version cannot go back to an

@@ -191,7 +191,9 @@ class _Replay:
     filed_kind: dict[tuple[str, int, str, str], str] = field(default_factory=dict)
     filed_blocking: set[str] = field(default_factory=set)  # keys filed at CRITICAL or HIGH: named once, at filing
     left_open: set[str] = field(default_factory=set)  # keys already named as a filed finding come back blocking
-    old: dict[str, Finding] = field(default_factory=dict)  # each blocker filed as older than the change, by filed key
+    # each blocker filed as older than the change, by (key, line): a key holds no line, so two may share one
+    old: dict[tuple[str, int], Finding] = field(default_factory=dict)
+    old_keys: set[str] = field(default_factory=set)  # the keys those were filed under
 
     def filed_key(self, f: Finding, *, in_scope: bool) -> str | None:
         """The key `f` was filed under, matched on its key or on what it is apart from its line's text.
@@ -359,36 +361,39 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
     as a decision for the reviewer, and the loop goes on. The code is the stop a run makes on it."""
     fix: list[Finding] = []
     file: list[Finding] = []
-    # one decision per finding a round, by key: a stuck one names why it was filed
-    named: dict[str, tuple[str, str]] = {}
+    # one decision per finding a round, by key and line, so no finding's point hides another's that shares its
+    # key: a stuck one names why it was filed
+    named: dict[tuple[str, int], tuple[str, str]] = {}
     for f in _findings(r):
-        blocking = f.severity in BLOCKING
+        blocking, place = f.severity in BLOCKING, (f.key, f.line)
         in_scope = f.line in r.added.get(f.path, frozenset())
         filed = state.filed_key(f, in_scope=in_scope)
         old = blocking and not in_scope and _is_old(r, f)
-        if in_scope and blocking and filed in state.old:
+        if in_scope and blocking and filed in state.old_keys:
             filed = None  # it was filed as off the change's lines, and a fix has since put it on one: judged afresh
-        if old and (filed is None or filed not in state.old):
-            state.old[filed or f.key] = f
-            named[f.key] = (OLD_POINT, f"round {r.number}: a {f.severity} finding older than the change was filed, "
+        if old and place not in state.old:
+            state.old[place] = f
+            state.old_keys.add(filed or f.key)
+            named[place] = (OLD_POINT, f"round {r.number}: a {f.severity} finding older than the change was filed, "
                                        f"not fixed: {f.category} at {f.path}:{f.line}")
-        elif blocking and not in_scope and not old and filed in state.old and filed not in state.left_open:
+        elif blocking and not in_scope and not old and filed in state.old_keys \
+                and filed not in state.left_open:
             state.left_open.add(filed)
-            named[f.key] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding filed as older than the "
+            named[place] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding filed as older than the "
                                                  f"change is no longer shown to be, and is left open: {f.category} "
                                                  f"at {f.path}:{f.line}")
         if filed is not None:
             # RVL-1: a filed finding is neither fixed nor filed again. Back as a blocker when it was filed lower,
             # the reviewer decides it; named once, never again each round.
             if blocking and filed not in state.filed_blocking and filed not in state.left_open \
-                    and filed not in state.old:
+                    and filed not in state.old_keys:
                 state.left_open.add(filed)
-                named[f.key] = ("filed_blocker", f"round {r.number}: a filed finding came back {f.severity} and "
+                named[place] = ("filed_blocker", f"round {r.number}: a filed finding came back {f.severity} and "
                                                  f"is left open: {f.category} at {f.path}:{f.line}")
             continue  # filed once, never filed again and never stuck (RVL-1)
         if not in_scope:
             if blocking and not old:
-                named[f.key] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding off the lines "
+                named[place] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding off the lines "
                                                      f"the change adds was filed, not fixed: {f.category} at "
                                                      f"{f.path}:{f.line}")
             file.append(f)
@@ -400,7 +405,7 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
     stuck = [f for f in (*fix, *file)
              if f.key in state.last_fix or (f.path, f.line, f.category, f.rule) in state.last_fix_kind]
     for f in stuck:
-        named[f.key] = ("stuck", f"round {r.number}: a {f.severity} finding came back after its fix (stuck) "
+        named[(f.key, f.line)] = ("stuck", f"round {r.number}: a {f.severity} finding came back after its fix (stuck) "
                                  f"and was filed: {f.category} at {f.path}:{f.line}")
     fix = [f for f in fix if f not in stuck]
     file = [f for f in file if f not in stuck] + stuck
