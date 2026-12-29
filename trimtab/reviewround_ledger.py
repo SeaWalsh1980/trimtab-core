@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from trimtab import guardstate
-from trimtab.reviewround_shape import CATEGORY, MAX_ITEMS, MAX_ROUNDS, MAX_TEXT, PRINTABLE, RULE, SEVERITIES
+from trimtab.reviewround_shape import CATEGORY, MAX_ITEMS, MAX_ROUNDS, MAX_TEXT, ORIGINS, PRINTABLE, RULE, SEVERITIES
 
 VERSION = 1
 SUBDIR = "review-rounds"
@@ -57,6 +57,8 @@ FINDINGS_TYPES = {
 }
 ITEM_FIELDS = {"severity": str, "path": str, "line": int, "category": str, "rule": str, "key": str,
                "text": str, "fix": str}
+# Fields an item may leave out: `origin`, absent from a finding whose pass did not state one (ADR 0112).
+OPTIONAL_FIELDS = {"origin": str}
 
 
 class LedgerError(Exception):
@@ -82,11 +84,12 @@ def skill_file(n: int, skill: str) -> str:
 
 def check_item(item: object) -> dict:
     """One finding as the ledger holds it; any field out of shape raises."""
-    if not isinstance(item, dict) or set(item) != set(ITEM_FIELDS):
+    if not isinstance(item, dict) or set(item) - set(OPTIONAL_FIELDS) != set(ITEM_FIELDS):
         raise LedgerError("a finding has missing or extra fields")
-    if not all(type(item[f]) is kind for f, kind in ITEM_FIELDS.items()):
+    if not all(type(item[f]) is kind for f, kind in {**ITEM_FIELDS, **OPTIONAL_FIELDS}.items() if f in item):
         raise LedgerError("a finding field has the wrong type")
-    if item["severity"] not in SEVERITIES or not PATH.fullmatch(item["path"]) \
+    if item["severity"] not in SEVERITIES or item.get("origin", ORIGINS[-1]) not in ORIGINS \
+            or not PATH.fullmatch(item["path"]) \
             or any(seg in ("", ".", "..") for seg in item["path"].split("/")) \
             or not 1 <= item["line"] <= 9_999_999 or not CATEGORY.fullmatch(item["category"]) \
             or not RULE.fullmatch(item["rule"]) or not HEX64.fullmatch(item["key"]):

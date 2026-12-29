@@ -9,6 +9,10 @@ from __future__ import annotations
 import re
 
 SEVERITIES = ("critical", "high", "medium", "low")
+# Where the pass that raised a finding says it came from (ADR 0112): the change caused it, made it worse, or the
+# merge-base has it and the change does not make it worse; `unknown` when the pass cannot tell or did not say.
+PRE_EXISTING = "pre-existing"
+ORIGINS = ("introduced", "worsened", PRE_EXISTING, "unknown")
 CATEGORY = re.compile(r"[a-z0-9-]{1,64}")
 RULE = re.compile(r"-|[A-Z]{2,6}-[0-9]+(?:\.[0-9]+)?")
 PRINTABLE = re.compile(r"[\x20-\x7e]*")

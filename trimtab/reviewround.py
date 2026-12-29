@@ -24,16 +24,21 @@ from trimtab.planreview import TEST_FILE, check_e18, thread_key
 from trimtab.planrows import Change, FactsError, Refusal
 from trimtab.reviewfindings import path_ok
 # One source for the shape of a finding: the block and the ledger hold the same values (ENG-4).
-from trimtab.reviewround_shape import CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_TEXT, PRINTABLE, RULE, SEVERITIES
+from trimtab.reviewround_shape import (CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_TEXT, ORIGINS, PRE_EXISTING,
+                                       PRINTABLE, RULE, SEVERITIES)
 
 # Each contract's version (ADR 0104 decision 10): the command's JSON, the findings block, the PR comment. The
 # ledger's lines carry their own (`reviewround_ledger.VERSION`).
 OUTPUT_VERSION = 1
-BLOCK_VERSION = 1
+BLOCK_VERSION = 2
 COMMENT_VERSION = 1
 OPEN = f"<!-- trimtab-round-findings v{BLOCK_VERSION} -->"
+OLD_POINT = "pre_existing"  # the point `_classify` settles for a blocker the merge-base already has (ADR 0112)
 CLOSE = "<!-- /trimtab-round-findings -->"
-HEADER = ("| severity | path | line | category | rule | finding | fix |", "|---|---|---|---|---|---|---|")
+HEADER = ("| severity | path | line | category | rule | origin | finding | fix |", "|---|---|---|---|---|---|---|---|")
+# Version 1 had no origin. It is still read, each finding's origin then unknown (ADR 0112).
+OPEN_V1 = "<!-- trimtab-round-findings v1 -->"
+HEADER_V1 = ("| severity | path | line | category | rule | finding | fix |", "|---|---|---|---|---|---|---|")
 COMMENT_MARKER = f"<!-- trimtab-review-round v{COMMENT_VERSION} -->"
 BLOCKING = ("critical", "high")
 FIX_ALL_ROUNDS = 3  # rounds 1-3 fix every in-scope finding; 4-10 only CRITICAL and HIGH (RVL-1)
@@ -100,6 +105,7 @@ class Finding:
     key: str
     text: str
     fix: str
+    origin: str = "unknown"  # where the pass says it came from, one of `ORIGINS` (ADR 0112)
 
 
 @dataclass(frozen=True)
@@ -122,6 +128,9 @@ class Round:
     submitted: Mapping[str, tuple[Finding, ...]]  # each pass's findings, by the skill that submitted them
     added: Mapping[str, frozenset[int]]  # lines the change adds, merge-base to this head
     triage_failed: str = ""  # why the recomputed triage failed closed, or ""
+    # The (path, line) at this head whose text the same file holds at the merge-base, read for the blockers off the
+    # change's lines (ADR 0112). A place not here is not shown to be old.
+    at_base: frozenset[tuple[str, int]] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -182,6 +191,7 @@ class _Replay:
     filed_kind: dict[tuple[str, int, str, str], str] = field(default_factory=dict)
     filed_blocking: set[str] = field(default_factory=set)  # keys filed at CRITICAL or HIGH: named once, at filing
     left_open: set[str] = field(default_factory=set)  # keys already named as a filed finding come back blocking
+    old: dict[str, Finding] = field(default_factory=dict)  # each blocker filed as older than the change, by filed key
 
     def filed_key(self, f: Finding, *, in_scope: bool) -> str | None:
         """The key `f` was filed under, matched on its key or on what it is apart from its line's text.
@@ -206,13 +216,16 @@ class _Replay:
 
 # ---- the findings block --------------------------------------------------------------------------------------
 
-def _row(raw: str) -> tuple[str, str, int, str, str, str, str]:
+def _row(raw: str, *, origins: bool) -> tuple[str, str, int, str, str, str, str, str]:
     if not (raw.startswith("| ") and raw.endswith(" |")):
         raise FactsError("a findings row is not a table row")
     cells = [c.strip() for c in raw[2:-2].split(" | ")]
-    if len(cells) != 7 or any("|" in c for c in cells):
-        raise FactsError("a findings row must have exactly seven cells")
+    if len(cells) != (8 if origins else 7) or any("|" in c for c in cells):
+        raise FactsError(f"a findings row must have exactly {'eight' if origins else 'seven'} cells")
+    origin = cells.pop(5) if origins else "unknown"
     severity, path, line, category, rule, text, fix = cells
+    if origin not in ORIGINS:
+        raise FactsError(f"a findings row's origin {origin!r} is not one of {', '.join(ORIGINS)}")
     if severity not in SEVERITIES:
         raise FactsError(f"a findings row's severity {severity!r} is not one of {', '.join(SEVERITIES)}")
     if not path_ok(path) or not LINE.fullmatch(line) or not CATEGORY.fullmatch(category) \
@@ -220,14 +233,14 @@ def _row(raw: str) -> tuple[str, str, int, str, str, str, str]:
         raise FactsError("a findings row has a path, line, category or rule out of shape")
     if not text or not fix or len(text) > MAX_TEXT or len(fix) > MAX_TEXT:
         raise FactsError(f"a finding and its fix must each hold 1 to {MAX_TEXT} characters")
-    return severity, path, int(line), category, rule, text, fix
+    return severity, path, int(line), category, rule, origin, text, fix
 
 
 def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | None]) -> list[Finding]:
     """The one block's findings, keyed at the reviewed head. Read strictly, as `reviewfindings.parse_block`:
     exactly one block, printable ASCII only, any row out of shape fails the whole read."""
     lines = [line.removesuffix("\r") for line in body.split("\n")]
-    opens = [i for i, line in enumerate(lines) if line == OPEN]
+    opens = [i for i, line in enumerate(lines) if line in (OPEN, OPEN_V1)]
     if len(opens) != 1 or sum(line == CLOSE for line in lines) != 1:
         raise FactsError("the submission must hold exactly one round findings block")
     try:
@@ -239,26 +252,32 @@ def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | 
         if not PRINTABLE.fullmatch(line):
             bad = next(c for c in line if not PRINTABLE.fullmatch(c))
             raise FactsError(f"the round findings block holds U+{ord(bad):04X}; it may hold printable ASCII only")
-    if tuple(inner[:2]) != HEADER:
+    origins = lines[opens[0]] == OPEN
+    if tuple(inner[:2]) != (HEADER if origins else HEADER_V1):
         raise FactsError("the round findings block does not open with its header rows")
     if len(inner) - 2 > MAX_ROWS:
         raise FactsError(f"the round findings block holds more than {MAX_ROWS} rows")
     out: dict[tuple[str, int], Finding] = {}
-    for severity, path, line, category, rule, text, fix in (_row(r) for r in inner[2:]):
+    for severity, path, line, category, rule, origin, text, fix in (_row(r, origins=origins) for r in inner[2:]):
         anchored = read_line(path, line)
         if anchored is None:
             raise FactsError(f"a finding names {path}:{line}, which is not at the reviewed head")
         key = thread_key(path, category, anchored)
-        seen = out.setdefault((key, line), Finding(skill, severity, path, line, category, rule, key, text, fix))
+        seen = out.setdefault((key, line),
+                              Finding(skill, severity, path, line, category, rule, key, text, fix, origin))
         if seen.severity != severity:
             raise FactsError(f"the {category} finding at {path}:{line} is listed at two severities")
+        if seen.origin != origin:
+            raise FactsError(f"the {category} finding at {path}:{line} is listed with two origins")
     return list(out.values())
 
 
 def ledger_items(found: Sequence[Finding]) -> list[dict]:
-    """A pass's findings as the ledger holds them (the skill is the file's, not each item's)."""
+    """A pass's findings as the ledger holds them (the skill is the file's, not each item's). An unknown origin
+    is left out, so a version 1 submission keeps the digest it had (ADR 0112)."""
     return [{"severity": f.severity, "path": f.path, "line": f.line, "category": f.category, "rule": f.rule,
-             "key": f.key, "text": f.text, "fix": f.fix} for f in found]
+             "key": f.key, "text": f.text, "fix": f.fix,
+             **({} if f.origin == "unknown" else {"origin": f.origin})} for f in found]
 
 
 def submission_digest(items: Sequence[Mapping]) -> str:
@@ -323,6 +342,15 @@ def _findings(r: Round) -> list[Finding]:
     return sorted(out.values(), key=lambda f: (SEVERITIES.index(f.severity), f.path, f.line, f.category))
 
 
+def _is_old(r: Round, f: Finding) -> bool:
+    """Whether the merge-base has `f` and the change does not make it worse (ADR 0112): its line's text is in the
+    same file at the merge-base, and every finding any pass raised at that place says `pre-existing`. One that
+    says anything else, or nothing, leaves it undecided, which is not old."""
+    return (f.path, f.line) in r.at_base and all(
+        g.origin == PRE_EXISTING for found in r.submitted.values() for g in found
+        if (g.path, g.line) == (f.path, f.line))
+
+
 def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Finding, ...],
                                                  tuple[tuple[str, str], ...]]:
     """(to fix, to file, (code, decision) for the reviewer) for one complete round, given the rounds before it.
@@ -337,16 +365,29 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
         blocking = f.severity in BLOCKING
         in_scope = f.line in r.added.get(f.path, frozenset())
         filed = state.filed_key(f, in_scope=in_scope)
+        old = blocking and not in_scope and _is_old(r, f)
+        if in_scope and blocking and filed in state.old:
+            filed = None  # it was filed as off the change's lines, and a fix has since put it on one: judged afresh
+        if old and (filed is None or filed not in state.old):
+            state.old[filed or f.key] = f
+            named[f.key] = (OLD_POINT, f"round {r.number}: a {f.severity} finding older than the change was filed, "
+                                       f"not fixed: {f.category} at {f.path}:{f.line}")
+        elif blocking and not in_scope and not old and filed in state.old and filed not in state.left_open:
+            state.left_open.add(filed)
+            named[f.key] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding filed as older than the "
+                                                 f"change is no longer shown to be, and is left open: {f.category} "
+                                                 f"at {f.path}:{f.line}")
         if filed is not None:
             # RVL-1: a filed finding is neither fixed nor filed again. Back as a blocker when it was filed lower,
             # the reviewer decides it; named once, never again each round.
-            if blocking and filed not in state.filed_blocking and filed not in state.left_open:
+            if blocking and filed not in state.filed_blocking and filed not in state.left_open \
+                    and filed not in state.old:
                 state.left_open.add(filed)
                 named[f.key] = ("filed_blocker", f"round {r.number}: a filed finding came back {f.severity} and "
                                                  f"is left open: {f.category} at {f.path}:{f.line}")
             continue  # filed once, never filed again and never stuck (RVL-1)
         if not in_scope:
-            if blocking:
+            if blocking and not old:
                 named[f.key] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding off the lines "
                                                      f"the change adds was filed, not fixed: {f.category} at "
                                                      f"{f.path}:{f.line}")
@@ -440,7 +481,7 @@ def _mismatch(session: Sequence[str], authors: Mapping[str, tuple[str, str]], ag
 
 
 def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequence[str], *, scan: str,
-           touched: Mapping[str, frozenset[int]] | None = None, run: bool = False) -> Verdict:
+           touched: Mapping[str, frozenset[int]] | None = None, run: bool = False, plan: bool = False) -> Verdict:
     """The verdict on `head` (RVL-1). `breaches` are `check_fixes`'s, over every fix so far; `scan` is why the
     secret scan on the head failed or could not be read, or "" when it passed. `touched` holds the lines of the
     last round's head that its diff to `head` changes (`touched_lines`), read only after round ten; None is
@@ -448,7 +489,8 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
 
     `run`: the loop is part of an autonomous plan or issue run, which keeps the judgement stops (ADR 0107):
     the first point settled is a stop with its code, and a CRITICAL or HIGH in round ten is `round_ten_finding`.
-    It only ever adds stops.
+    It only ever adds stops. `plan`: that run is a plan run, which files a blocker the merge-base already has and
+    goes on (ADR 0112); an issue run stops on it as on any other off the change's lines.
 
     Every verdict after the rounds are replayed carries the points settled so far (ADR 0107), a stop included."""
     n = len(rounds)
@@ -474,8 +516,11 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
         return stop(f"more than {MAX_ROUNDS} rounds", "too_many_rounds")
     if not rounds:
         return Verdict("review", 1, head, reason="no round yet: run /review-triage on the head", code="next_round")
-    if run and state.points:  # a run keeps the judgement stops: the first point settled stops it
-        at, code, _ = state.points[0]  # the point itself is in `decisions`, flagged there when it is security
+    # A run keeps the judgement stops: the first point settled stops it. A plan run files an old finding instead.
+    stops = [(at, "off_scope_blocker" if code == OLD_POINT else code) for at, code, _ in state.points
+             if not (plan and code == OLD_POINT)]
+    if run and stops:
+        at, code = stops[0]  # the point itself is in `decisions`, flagged there when it is security
         return stop(f"a run stops on a judgement point in round {at} ({code}): see the decisions", code, at)
     if early is not None:
         return replace(early, decisions=decisions)
@@ -582,6 +627,13 @@ def touched_lines(patch: str) -> dict[str, frozenset[int]]:
             start, count = int(m["start"]), int(m["count"] if m["count"] is not None else 1)
             out.setdefault(current, set()).update(range(start, start + count) if count else (start, start + 1))
     return {path: frozenset(lines) for path, lines in out.items()}
+
+
+def old_findings(rounds: Sequence[Round]) -> tuple[Finding, ...]:
+    """Every CRITICAL or HIGH filed as older than the change, over all the rounds (ADR 0112): what a plan run lists
+    at the top of its PR body."""
+    state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
+    return tuple(state.old.values())
 
 
 def secret_keys(rounds: Sequence[Round]) -> frozenset[str]:

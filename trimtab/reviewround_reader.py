@@ -38,6 +38,7 @@ from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
 from trimtab.planrows import Change, FactsError, plan_branch
 from trimtab.registry import rules_for
 from trimtab.reviewround_ledger import Ledger, LedgerError
+from trimtab.reviewround_shape import PRE_EXISTING
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
 MAX_RULE_FILES = 500  # under the project's rules directory at one commit
@@ -327,6 +328,20 @@ class Facts:
         return frozenset(out), failed
 
 
+def _at_base(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]],
+             submitted: dict[str, tuple[reviewround.Finding, ...]]) -> frozenset[tuple[str, int]]:
+    """Each place a pass raised a `pre-existing` CRITICAL or HIGH off the change's lines, where the same file holds
+    that line's text at the merge-base (ADR 0112). Git's diff alone does not say so: it shows no added line for a
+    file it treats as binary. A blank line shows nothing."""
+    places = sorted({(f.path, f.line) for found in submitted.values() for f in found
+                     if f.severity in reviewround.BLOCKING and f.origin == PRE_EXISTING
+                     and f.line not in added.get(f.path, frozenset())})
+    if not places:
+        return frozenset()
+    read_line, old = facts.line_reader(head), facts.lines_at(base, sorted({path for path, _ in places}))
+    return frozenset((path, line) for path, line in places if read_line(path, line) in old[path])
+
+
 def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
     try:
         ledger_rounds = facts.ledger.rounds()
@@ -340,10 +355,11 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
         for e in events:
             if e["type"] == "findings":
                 submitted[e["skill"]] = tuple(reviewround.Finding(skill=e["skill"], **i) for i in e["items"])
+        added = facts.added(base, head)
         out.append(reviewround.Round(
             number=n, head=head, required=required, triage_failed=failed,
             recorded=frozenset(e["skill"] for e in events if e["type"] == "pass"),
-            submitted=submitted, added=facts.added(base, head)))
+            submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted)))
     return tuple(out)
 
 
@@ -687,7 +703,7 @@ def _emit(action: str, body: dict) -> None:
 def _finding(f: reviewround.Finding, secret: frozenset[str]) -> dict:
     """A finding as JSON; `security` is true when any pass's copy of it reads as security, not only the kept one."""
     return {"skill": f.skill, "severity": f.severity, "path": f.path, "line": f.line, "category": f.category,
-            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix,
+            "rule": f.rule, "key": f.key, "text": f.text, "fix": f.fix, "origin": f.origin,
             "security": f.key in secret or reviewround.is_security(f)}
 
 
@@ -780,11 +796,13 @@ def main(argv: list[str], environ=os.environ) -> int:
                    if len(rounds) == reviewround.MAX_ROUNDS and rounds[-1].head != head else None)
         # A run keeps the judgement stops (ADR 0107). Any signal turns it on and none turns it off: each only adds
         # stops, so an agent-written one cannot loosen anything.
-        run = args.run or environ.get(PLAN_RUN) == "1" or plan_branch(branch)
-        v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched, run=run)
+        # `--run` alone may be an issue run, which stops on an old finding too (ADR 0112).
+        plan = environ.get(PLAN_RUN) == "1" or plan_branch(branch)
+        run = args.run or plan
+        v = reviewround.decide(head, rounds, who, breaches, scan="", touched=touched, run=run, plan=plan)
         if v.kind == "done":  # the scan is read only for the verdict that lets a PR open
             v = reviewround.decide(head, rounds, who, breaches, scan=_scan(facts, base, head, found),
-                                   touched=touched, run=run)
+                                   touched=touched, run=run, plan=plan)
         private = None
         if reviewround.unfileable(v, rounds):  # asked only when a security finding is, or was, due to be filed
             # A verdict is a decision: a failed read decides nothing (exit 2), never a false stop. The comment
@@ -804,7 +822,9 @@ def main(argv: list[str], environ=os.environ) -> int:
         return 2
     _emit("verdict", {"verdict": v.kind, "code": v.code, "round": v.round, "head": v.head, "reason": v.reason,
                       "missing": list(v.missing), "fix": [_finding(f, secret) for f in v.to_fix],
-                      "file": [_finding(f, secret) for f in v.to_file], "decisions": [{"text": d, "security": reviewround.decision_is_security(d, rounds)}
+                      "file": [_finding(f, secret) for f in v.to_file],
+                      "pre_existing": [_finding(f, secret) for f in reviewround.old_findings(rounds)],
+                      "decisions": [{"text": d, "security": reviewround.decision_is_security(d, rounds)}
                                     for d in v.decisions]})
     return 0
 

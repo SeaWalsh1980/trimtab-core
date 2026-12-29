@@ -978,7 +978,7 @@ class Verdicts(Command):
 
     def test_an_old_finding_in_a_file_git_shows_no_lines_for_stops_a_plan_run(self):
         """A file marked `-diff` shows no added line, so only the merge-base says whether its lines are old."""
-        commit(self.repo, ".gitattributes", "app/hidden.py -diff\n")
+        self.bind(self.head, commit(self.repo, ".gitattributes", "app/hidden.py -diff\n"))
         self.head = commit(self.repo, "app/hidden.py", "try_it()\n")
 
         v = self.plan_run({**OFF_LINES_CRITICAL, "path": "app/hidden.py", "origin": "pre-existing"})
