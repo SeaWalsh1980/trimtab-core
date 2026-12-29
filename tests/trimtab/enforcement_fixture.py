@@ -29,6 +29,13 @@ def record_text(ids=None, before: str = "# 0001 — a record\n\n## Enforcement\n
     return before + HEADER + body + after
 
 
+def restated_text(ids=("E8", "E11", "E20", "E23"), condition="restated", lines: str | None = None) -> str:
+    """The restating record: its table sits in the text, under no heading of its own, as the doctrine writes it."""
+    body = lines if lines is not None else "".join(row_line(r, condition=condition) for r in ids)
+    return ("# 0055\n\n10. **Restated rows.**\n\n" + HEADER.replace("|---|---|---|---|", "| :-- | :-- | :-- | :-- |")
+            + body + "\n| Option | Why it lost |\n| :-- | :-- |\n| a | b |\n")
+
+
 # --- the mutation harness: does a row's test fail with its guard removed? -----------------
 
 def survivors(function: str, allow, test_ids) -> list[str]:

@@ -269,7 +269,34 @@ def submission_digest(items: Sequence[Mapping]) -> str:
 
 # ---- the round policy ----------------------------------------------------------------------------------------
 
-def _satisfies(recorded: frozenset[str], required: str) -> bool:
+def widened(required: frozenset[str | Requirement], triage_failed: str) -> frozenset[str | Requirement]:
+    """What a round must run: triage's rows, and the fixed passes on top where triage failed or selected none
+    (ADR 0107). Only ever widened, so a failed triage never asks for less review than a clean one (SEC-2.5).
+    A plan run does not use it: there a failed triage completes no round (ADR 0063 Amendment 9)."""
+    return required | FALLBACK_PASSES if triage_failed or not required else required
+
+
+def unrun(required: frozenset[str | Requirement], ran: Callable[[str], bool]) -> tuple[str, ...]:
+    """The required skills still to run, given whether each one ran: a row is met by all it names, or by any
+    one of its substitutes."""
+    out: set[str] = set()
+    for need in required:
+        if isinstance(need, str):
+            need = Requirement((need,))
+        if all(ran(s) for s in need.all_of) or any(ran(s) for s in need.any_of):
+            continue
+        out.update(s for s in need.all_of if not ran(s))
+    return tuple(sorted(out))
+
+
+def selects(required: frozenset[str | Requirement], skill: str) -> bool:
+    """Whether running `skill` counts towards a row, as one it names or as a substitute."""
+    names = {s for need in required
+             for s in ((need,) if isinstance(need, str) else (*need.all_of, *need.any_of))}
+    return any(satisfies(frozenset({skill}), s) for s in names)
+
+
+def satisfies(recorded: frozenset[str], required: str) -> bool:
     """A required pass is run by that skill, or by a plugin's skill of the same name as its plugin
     (`code-review:code-review`). Another plugin's skill of that name is another skill."""
     return required in recorded or (":" not in required and f"{required}:{required}" in recorded)
@@ -277,18 +304,11 @@ def _satisfies(recorded: frozenset[str], required: str) -> bool:
 
 def _ran(r: Round, skill: str) -> bool:
     """Called on the head, and its findings submitted."""
-    return _satisfies(r.recorded, skill) and any(_satisfies(frozenset({k}), skill) for k in r.submitted)
+    return satisfies(r.recorded, skill) and any(satisfies(frozenset({k}), skill) for k in r.submitted)
 
 
 def _missing(r: Round) -> tuple[str, ...]:
-    out: set[str] = set()
-    for need in r.required:
-        if isinstance(need, str):
-            need = Requirement((need,))
-        if all(_ran(r, s) for s in need.all_of) or any(_ran(r, s) for s in need.any_of):
-            continue
-        out.update(s for s in need.all_of if not _ran(r, s))
-    return tuple(sorted(out))
+    return unrun(r.required, lambda skill: _ran(r, skill))
 
 
 def _findings(r: Round) -> list[Finding]:
@@ -356,14 +376,12 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
             return state, Verdict("stop", r.number, r.head, reason="the ledger's rounds are out of order",
                                   code="ledger_order")
         if r.triage_failed or not r.required:  # never a stop (ADR 0107): the fixed passes are added
-            # Only ever widened: every row triage did resolve stays required, so a failed triage never asks
-            # for less review than a clean one (SEC-2.5).
             why = f"triage failed ({r.triage_failed})" if r.triage_failed else "triage selected no pass"
             text = (f"round {r.number}: {why}; the fixed passes were required with every row it resolved: "
                     + ", ".join(sorted(FALLBACK_PASSES)) + ("" if r.required else " (it resolved none)"))
             state.decisions.append(text)
             state.points.append((r.number, "triage_failed" if r.triage_failed else "no_pass", text))
-            r = replace(r, required=r.required | FALLBACK_PASSES)
+            r = replace(r, required=widened(r.required, r.triage_failed))
         missing = _missing(r)
         if missing:
             if last and head != r.head:

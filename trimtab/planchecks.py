@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from trimtab import planledger, planreview, planrows
+from trimtab import planledger, planreview, planrows, reviewround
 from trimtab.planrows import Change, FactsError, Refusal
 
 
@@ -122,6 +122,32 @@ def _ledger_pushes(ctx: Context, merge_base: str) -> list[planreview.LedgerPush]
     return out
 
 
+def complete_rounds(ctx: Context, heads: Sequence[str]) -> list[str]:
+    """Which of `heads` carry a complete round: every pass triage selects for that head ran on it (E11).
+
+    The selection is recomputed here from each head's diff. Triage alone says what a round is: on a head where it
+    fails or selects nothing no round is complete, and no other pass stands in for it (Amendment 9). Heads no pass
+    was recorded on are not asked about, so a part with no round starts no reader."""
+    asked = set(heads)
+    recorded = [h for h in ctx.ledger.round_heads() if h in asked]
+    if not recorded:
+        return []
+    found = ctx.facts.triage_selection(recorded)
+    return ctx.ledger.complete_rounds({h: rows for h, (rows, failed) in found.items() if not failed})
+
+
+def is_pass(ctx: Context, head: str, skill: str, *, verified: bool) -> bool:
+    """Whether `skill` is a pass of a round on `head` (E11): one triage selects there, or a substitute for one.
+
+    A skill triage could select for no diff at all is answered from the table alone, so a triage that cannot be
+    recomputed never refuses it. `verified` is `triage_selection`'s."""
+    possible = ctx.facts.possible_passes()
+    if possible is not None and not reviewround.selects(possible, skill):
+        return False
+    rows, _ = ctx.facts.triage_selection([head], verified=verified)[head]
+    return reviewround.selects(rows, skill)
+
+
 # ---- the ready mark: E5, E7, E8, E9, E19 -------------------------------------------------------
 
 def ready(ctx: Context, head: str) -> Verdict:
@@ -147,21 +173,21 @@ def ready(ctx: Context, head: str) -> Verdict:
             raise
         planreview.check_e7(head, reviews, lambda h: _register_answer(ctx, h, head, threads, agent))
 
-        merge_base = ctx.facts.merge_base(ctx.branch)
-        base_tree = ctx.facts.tree_of(merge_base)
-        # A review whose tree is the merge-base's ran on the default branch, not on this part's branch, so
-        # its facts are read by commit as well as from the branch's own runs (E8).
-        base_runs = [*runs, *ctx.facts.facts_runs_for(merge_base)]
-        base_keys = frozenset(t.key for r, threads_of in base_runs if r.tree == base_tree
-                              for t in threads_of)
+        # Where each finding was raised: the head the first run to list its thread reviewed, and that run's line.
+        raised: dict[int, tuple[str, planreview.Thread]] = {}
+        for run, threads_of in runs:
+            for t in threads_of:
+                raised.setdefault(t.id, (run.head, t))
 
         def deferral_ok(thread: planreview.Thread) -> bool:
-            # The key is recomputed here at the merge-base and compared with the facts job's (E8).
-            text = ctx.facts.line_text(merge_base, thread.path, thread.line)
-            recomputed = None if text is None else planreview.thread_key(thread.path, thread.category, text)
+            # A line number means something only in the commit it was read from, so it is judged there, and the
+            # key shows that it is that commit's (E8). A later push may have moved the line.
+            commit, first = raised[thread.id]
+            text = ctx.facts.line_text(commit, first.path, first.line)
+            if text is None or planreview.thread_key(first.path, first.category, text) != first.key:
+                return False
             return planreview.deferral_allowed(
-                thread, outside_diff=ctx.facts.outside_diff(ctx.branch, head, thread.path, thread.line),
-                merge_base_keys=base_keys, recomputed_key=recomputed)
+                thread, outside_diff=ctx.facts.outside_diff(commit, first.path, first.line))
 
         planreview.check_e8(threads, comments, agent, dict(ctx.tags), deferral_ok)
         planreview.check_e9(threads, lines, comments, agent, dict(ctx.tags),
@@ -236,7 +262,8 @@ def rerequest(ctx: Context, head: str) -> Verdict:
         planreview.check_e6(head, [r for r, _ in runs], reran)
 
         merge_base = ctx.facts.merge_base(ctx.branch)
-        planreview.check_e10(list(ctx.facts.branch_commits(ctx.branch)), ctx.ledger.complete_rounds(),
+        commits = list(ctx.facts.branch_commits(ctx.branch))
+        planreview.check_e10(commits, complete_rounds(ctx, commits),
                              ctx.facts.last_answer(ctx.branch), _ledger_pushes(ctx, merge_base))
 
     return _verdict(body, notes)
@@ -342,21 +369,25 @@ def resume(ctx: Context, head: str, *, scope_ok: bool) -> Verdict:
     return _verdict(body, notes)
 
 
-# ---- opening the draft PR: E23, and a round starting: E23's sixth-round refusal ----------------
+# ---- opening the draft PR: E23, and a round starting: E23's eleventh-round refusal -------------
 
 def draft(ctx: Context, head: str) -> Verdict:
-    """E23: opening a PR from `plan/*` needs a complete round on the exact head, and at most five
-    pre-draft rounds."""
+    """E23: opening a PR from `plan/*` needs a complete round on the exact head, or on its parent where the head
+    only adds that round's outcome and register entries, and at most ten pre-draft rounds."""
     notes = _Notes()
 
     def body() -> None:
-        planreview.check_e23(head, ctx.ledger.complete_rounds(), ctx.ledger.pre_draft_heads())
+        parents = ctx.facts.parents(head)
+        reviewed = parents[0] if len(parents) == 1 and planrows.round_commit(
+            ctx.facts.change_from(parents[0], head), ctx.branch, parents[0]) else None
+        judged = [head] if reviewed is None else [head, reviewed]
+        planreview.check_e23(head, complete_rounds(ctx, judged), ctx.ledger.pre_draft_heads(), reviewed)
 
     return _verdict(body, notes)
 
 
 def round_start(ctx: Context, head: str) -> Verdict:
-    """E23's other half: a sixth pre-draft round refuses at its first pass (E11's PreToolUse)."""
+    """E23's other half: an eleventh pre-draft round refuses at its first pass (E11's PreToolUse)."""
     notes = _Notes()
 
     def body() -> None:

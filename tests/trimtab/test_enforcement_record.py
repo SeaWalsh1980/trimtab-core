@@ -2,7 +2,7 @@
 
 import unittest
 
-from enforcement_fixture import OWNERS, record_text, row_line
+from enforcement_fixture import OWNERS, record_text, restated_text, row_line
 from trimtab.enforcement import record
 from trimtab.enforcement.record import BASE, BOTH, PROJECT, RecordError
 
@@ -80,6 +80,26 @@ class RefusesAnythingElse(unittest.TestCase):
 
     def test_refuses_another_header(self):
         self.assertRefused(record_text().replace("| Owner |", "| Who |", 1))
+
+
+class ParsesTheRestatedRows(unittest.TestCase):
+    def test_reads_exactly_the_four_rows(self):
+        self.assertEqual([r.id for r in record.parse_restated(restated_text())], ["E8", "E11", "E20", "E23"])
+
+    def test_refuses_another_set_of_rows_or_no_single_table(self):
+        for name, text in {"a missing row": restated_text(ids=("E8", "E11", "E23")),
+                           "another row": restated_text(ids=("E8", "E10", "E11", "E20", "E23")),
+                           "a row twice": restated_text(ids=("E8", "E11", "E11", "E20", "E23")),
+                           "no table": "# 0055\n",
+                           "two tables": restated_text() + restated_text()}.items():
+            with self.subTest(name), self.assertRaises(record.RecordError):
+                record.parse_restated(text)
+
+    def test_an_owner_it_does_not_know_refuses(self):
+        lines = "".join(row_line(r, owner="Someone" if r == "E8" else None) for r in record.RESTATED_IDS)
+
+        with self.assertRaises(record.RecordError):
+            record.parse_restated(restated_text(lines=lines))
 
 
 if __name__ == "__main__":

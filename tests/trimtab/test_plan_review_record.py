@@ -1,4 +1,4 @@
-"""E11's review recorder and E23's sixth-round refusal (ADR 0063 §5), through guard-paths' branch.
+"""E11's review recorder and E23's eleventh-round refusal (ADR 0063 §5), through guard-paths' branch.
 
 The adapter is tested on payloads, with a fake of this codebase's own `PlanSupport`; the hook's own
 branch is tested by running `hooks/guard-paths.sh` with a Skill payload.
@@ -13,7 +13,7 @@ from unittest import mock
 
 import plan_fixture
 from hook_fixture import without_hook_overrides
-from test_planchecks import BRANCH, FakeFacts, H1, PLAN
+from test_planchecks import BRANCH, FakeFacts, H1, PLAN, selection
 from trimtab import planledger, roots
 from trimtab.adapters import plan_review_record as recorder
 
@@ -50,20 +50,6 @@ def payload(event="PostToolUse", skill="code-review", tool="Skill", cwd=CWD):
     return {"hook_event_name": event, "tool_name": tool, "tool_input": {"skill": skill}, "cwd": cwd}
 
 
-class PassName(unittest.TestCase):
-    def test_the_three_passes_are_read_through_their_spellings(self):
-        for spelt, want in (("code-review", "code-review"), ("/code-review", "code-review"),
-                            ("plugin:code-review", "code-review"), ("code-review ultra", "code-review"),
-                            ("trimtab-review", "trimtab-review"), ("security-review", "security-review")):
-            with self.subTest(spelt):
-                self.assertEqual(recorder.pass_name(spelt), want)
-
-    def test_anything_else_is_no_pass(self):
-        for spelt in ("ship", "", None, 7, "reviewer", "code-review-extra"):
-            with self.subTest(spelt):
-                self.assertIsNone(recorder.pass_name(spelt))
-
-
 class Recorder(unittest.TestCase):
     def setUp(self):
         # A part of this test's own: `plan_fixture`'s ledger is one file per process, and tests that
@@ -84,6 +70,54 @@ class Recorder(unittest.TestCase):
         self.assertEqual([(e["type"], e["head"], e["pass"], e["before_draft"])
                           for e in self.ledger().events() if e["type"] == "round"][-1:],
                          [("round", H1, "code-review", True)])
+
+    def recorded(self):
+        return [e["pass"] for e in self.ledger().events() if e["type"] == "round"]
+
+    def test_a_selected_pass_outside_the_fixed_three_is_recorded_by_its_full_name(self):
+        facts = FakeFacts(open_pr=None, triage={H1: selection("agent-skills:documentation-and-adrs", "code-review")})
+
+        for spelt in ("/agent-skills:documentation-and-adrs", "code-review:code-review ultra"):
+            self.assertEqual(recorder.decide(payload(skill=spelt), self.support(facts))[0], ALLOW)
+
+        self.assertEqual(self.recorded(), ["agent-skills:documentation-and-adrs", "code-review:code-review"])
+
+    def test_a_skill_triage_does_not_select_is_no_pass(self):
+        facts = FakeFacts(open_pr=None, triage={H1: selection("code-review")})
+
+        for spelt in ("ship", "security-review", "mattpocock-skills:code-review"):
+            with self.subTest(spelt):
+                self.assertEqual(recorder.decide(payload(skill=spelt), self.support(facts)), (ALLOW, ""))
+
+        self.assertEqual(self.recorded(), [])
+
+    def test_a_substitute_for_a_selected_row_is_recorded(self):
+        facts = FakeFacts(open_pr=None, triage={H1: selection("a", any_of=("b",))})
+
+        recorder.decide(payload(skill="b"), self.support(facts))
+
+        self.assertEqual(self.recorded(), ["b"])
+
+    def test_a_failed_triage_adds_no_pass_of_its_own(self):
+        facts = FakeFacts(open_pr=None, triage={H1: selection("reliability-patterns", failed="an unmapped file")})
+
+        for spelt in ("security-review", "reliability-patterns"):
+            recorder.decide(payload(skill=spelt), self.support(facts))
+
+        self.assertEqual(self.recorded(), ["reliability-patterns"])
+
+    def test_a_selection_that_cannot_be_recomputed_blocks(self):
+        code, _ = recorder.decide(payload(), self.support(FakeFacts(open_pr=None, raises="triage")))
+
+        self.assertEqual((code, self.recorded()), (BLOCK, []))
+
+    def test_a_skill_the_triage_table_never_names_needs_no_selection(self):
+        facts = FakeFacts(open_pr=None, raises="triage", possible=frozenset({"code-review", "reliability-patterns"}))
+
+        self.assertEqual(recorder.decide(payload(skill="plan-item"), self.support(facts)), (ALLOW, ""))
+        for named in ("reliability-patterns", "code-review:code-review"):
+            with self.subTest(named):
+                self.assertEqual(recorder.decide(payload(skill=named), self.support(facts))[0], BLOCK)
 
     def test_a_round_after_the_pr_opened_is_not_a_pre_draft_round(self):
         code, _ = recorder.decide(payload(skill="security-review"), self.support(FakeFacts()))
@@ -156,14 +190,36 @@ class Recorder(unittest.TestCase):
         self.assertEqual(code, BLOCK)
         self.assertIn("ADR 0063", message)
 
-    def test_a_sixth_pre_draft_round_refuses_at_its_first_pass(self):
+    def test_a_skill_that_is_no_pass_still_runs_once_ten_rounds_are_used(self):
+        for n in range(10):
+            self.ledger().round(f"{n}" * 40, "code-review", before_draft=True)
+
+        code, _ = recorder.decide(payload(event="PreToolUse", skill="plan-item"),
+                                  self.support(FakeFacts(open_pr=None), head="a" * 40))
+
+        self.assertEqual(code, ALLOW)
+
+    def test_a_moved_local_default_branch_does_not_hide_an_eleventh_round(self):
+        for n in range(10):
+            self.ledger().round(f"{n}" * 40, "code-review", before_draft=True)
+        head = "a" * 40
+        facts = FakeFacts(open_pr=None, triage={head: selection("reliability-patterns")},
+                          local_triage={head: selection("code-review")})
+
+        code, message = recorder.decide(payload(event="PreToolUse", skill="reliability-patterns"),
+                                        self.support(facts, head=head))
+
+        self.assertEqual(code, BLOCK)
+        self.assertIn("E23", message)
+
+    def test_an_eleventh_pre_draft_round_refuses_at_its_first_pass(self):
         ledger = self.ledger()
-        for n in range(5):
+        for n in range(10):
             ledger.round(f"{n}" * 40, "code-review", before_draft=True)
 
         # A head of its own, so this test does not read a round another test recorded.
         code, message = recorder.decide(payload(event="PreToolUse"),
-                                        self.support(FakeFacts(open_pr=None), head="9" * 40))
+                                        self.support(FakeFacts(open_pr=None), head="a" * 40))
 
         self.assertEqual(code, BLOCK)
         self.assertIn("E23", message)

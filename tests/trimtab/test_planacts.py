@@ -321,7 +321,7 @@ class FailClosedArms(Base):
             self.act("pushed", FakeFacts(commit_of=H2), source="HEAD", plan_text=False)
 
     def test_a_round_starting_with_no_ledger_counts_nothing(self):
-        self.assertIsNone(self.act("round_starting", FakeFacts(), head=H1))
+        self.assertIsNone(self.act("round_starting", FakeFacts(), head=H1, pass_name="code-review"))
 
     def test_a_scope_read_that_fails_refuses_the_resume(self):
         ledger = self.ledger()
@@ -473,9 +473,16 @@ class Rounds(Base):
         self.assertEqual([(e["type"], e["pass"], e["before_draft"]) for e in ledger.events()],
                          [("round", "code-review", True)])
 
-    def test_a_sixth_pre_draft_round_refuses(self):
+    def test_a_pass_triage_does_not_select_is_not_recorded(self):
         ledger = self.ledger()
-        for n in range(5):
+
+        self.act("round_recorded", FakeFacts(), head=H1, pass_name="plan-item", before_draft=True)
+
+        self.assertEqual(ledger.events(), [])
+
+    def test_an_eleventh_pre_draft_round_refuses(self):
+        ledger = self.ledger()
+        for n in range(10):
             ledger.round(f"{n}" * 40, "code-review", before_draft=True)
 
         with self.assertRaisesRegex(planrows.Refusal, "E23"):
@@ -483,12 +490,12 @@ class Rounds(Base):
 
     def test_a_round_after_the_draft_is_not_capped(self):
         ledger = self.ledger()
-        for n in range(5):
+        for n in range(10):
             ledger.round(f"{n}" * 40, "code-review", before_draft=True)
 
         self.act("round_recorded", FakeFacts(), head=H1, pass_name="code-review", before_draft=False)
 
-        self.assertEqual(len([e for e in ledger.events() if e["type"] == "round"]), 6)
+        self.assertEqual(len([e for e in ledger.events() if e["type"] == "round"]), 11)
 
     def test_opening_the_draft_needs_a_complete_round_on_the_head(self):
         ledger = self.ledger()

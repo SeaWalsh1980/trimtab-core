@@ -32,6 +32,8 @@ MAX_ROUNDS = 3
 # `plan/NNNN-<slug>/item-NN-partK` (AGW-1): the plan, then the part this branch is.
 ITEM_BRANCH = re.compile(r"plan/(?P<plan>[0-9]{4}-[a-z0-9-]+)/item-(?P<item>[0-9]{2})-part(?P<part>[0-9]+)")
 REGISTER_FILE = re.compile(r"item-(?P<item>[0-9]{2})-part(?P<part>[0-9]+)-[0-9]{2}\.md")
+# A round's outcome in the progress record, on one line, as the plan-item skill writes it: `- round 2 (<sha>): ...`
+OUTCOME_LINE = re.compile(r"- round [0-9]{1,2} \((?P<head>[0-9a-f]{7,40})\): \S.*")
 LINK_LINE = re.compile(r"\[[^\]\n]*\]\((?P<target>[^)\s]+)\)")
 
 
@@ -313,6 +315,27 @@ def register_file(path: str, branch: str) -> bool:
 def register_shape(changes: Sequence[Change], branch: str) -> bool:
     """The E7 register-commit shape: new files in this plan's register folder for this item and part,
     and added lines in this part's progress record that hold nothing but a link to one of them."""
+    return _register_only(changes, branch, lambda line: False)
+
+
+def round_commit(changes: Sequence[Change], branch: str, reviewed: str) -> bool:
+    """E23's round commit: `register_shape`, whose record lines may also hold the outcome of the round on
+    `reviewed`, once and on one line. Blank lines are allowed; any other line is not that round's."""
+    outcomes = 0
+
+    def outcome(line: str) -> bool:
+        nonlocal outcomes
+        found = OUTCOME_LINE.fullmatch(line)
+        if found is not None and reviewed.startswith(found["head"]):
+            outcomes += 1
+            return True
+        return not line
+
+    return _register_only(changes, branch, outcome) and outcomes <= 1
+
+
+def _register_only(changes: Sequence[Change], branch: str, also: Callable[[str], bool]) -> bool:
+    """New register files of this item and part, and added record lines that each link one or satisfy `also`."""
     m = _item(branch)
     if m is None or not changes:
         return False
@@ -323,6 +346,8 @@ def register_shape(changes: Sequence[Change], branch: str) -> bool:
             if c.status not in ("A", "M") or c.removed or c.binary:
                 return False
             for line in c.added:
+                if also(line.strip()):
+                    continue
                 link = LINK_LINE.fullmatch(line.strip())
                 if link is None:
                     return False

@@ -18,7 +18,10 @@ Choices the rows leave open:
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -26,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from trimtab import actions, planreview, planscope
+from trimtab import actions, planreview, planscope, review_triage_config, reviewround, roots
 from trimtab.actions import ActionsError, Job
 from trimtab.capture.ghapi import GhApi, NotFound, SourceError
 from trimtab.enforcement.tools import Git, ToolError
@@ -46,6 +49,8 @@ COMMENT_LIMIT = 2000  # review comments one PR reads; past it, an error
 PR_LIMIT = 2000  # pull requests in one repository, every state (§6's part numbers)
 PR_PAGES_AT_ONCE = 8  # pages of them in flight, so a first push fits the guard's deadline (Amendment 7)
 MERGEABLE_WAITS = 3  # GitHub computes `mergeable` lazily: a null is asked again
+# The triage recompute's share of a guard's 6 s. Measured at 0.5 s for one head and 0.9 s for eight (ADR 0063 Amendment 9).
+TRIAGE_SECONDS = 3.0
 HUNK = re.compile(r"^@@ -(?P<old>[0-9]+)(,(?P<old_count>[0-9]+))? \+(?P<new>[0-9]+)(,(?P<new_count>[0-9]+))? @@")
 
 
@@ -106,7 +111,6 @@ class GitHubFacts(Facts):
         self._activity: dict[str, tuple[planreview.Activity, ...]] = {}
         self._comment_rows: dict[int, tuple[tuple[planreview.Comment, ...], dict[int, str]]] = {}
         self._conflicts: dict[int, bool] = {}
-        self._base_runs: dict[str, list[tuple[planreview.Review, list[planreview.Thread]]]] = {}
         self._repos: dict[str, object] = {}  # each repository's own record, once read
         self._heads: dict[str, str | None] = {}  # each branch's head on the server; None where it is not there
         self._default: str | None = None
@@ -340,36 +344,6 @@ class GitHubFacts(Facts):
             out.append((found, filled))
         return out
 
-    def facts_runs_for(self, head: str) -> list[tuple[planreview.Review, list[planreview.Thread]]]:
-        """Each E3 facts run on one commit, whatever branch it ran for, oldest first.
-
-        E8's deferral needs the facts of a review whose `tree` is the merge-base's, and such a review runs
-        on the default branch, never on the part's own branch, so it is read by head here and not through
-        `_rows(branch)`. The threads carry no anchor commit: only their keys are compared."""
-        review = self._instance.review if self._instance else None
-        if review is None:
-            raise FactsError("the instance names no review key, so the E3 facts cannot be read")
-        if head not in self._base_runs:
-            try:
-                runs = [r for event in ("push", "pull_request") for r in self._reader.runs(self.repo, head, event)
-                        if r.path == review.facts.workflow and r.head_sha == head]
-            except (ActionsError, SourceError) as err:
-                raise FactsError("the facts runs for a commit could not be read") from err
-            out = []
-            for run in sorted(runs, key=lambda r: r.id):
-                try:
-                    jobs = [j for j in self._reader.jobs(self.repo, run.id) if j.name == review.facts.job]
-                except (ActionsError, SourceError) as err:
-                    raise FactsError("the facts job's records could not be read") from err
-                latest = latest_attempts(jobs)
-                if len(latest) != 1 or latest[0].id is None:
-                    raise FactsError("a facts run holds no single job of the name the instance gives")
-                if not latest[0].passed:
-                    continue  # a superseded or cancelled run holds no facts to read
-                out.append(planreview.parse_facts(self._log(latest[0].id)))
-            self._base_runs[head] = out
-        return self._base_runs[head]
-
     def _log(self, job_id: int) -> str:
         """One job's log, as text. Only the fixed lines of §4 are read from it, by `planreview.parse_facts`."""
         try:
@@ -534,6 +508,43 @@ class GitHubFacts(Facts):
         push creating it asks `merge_base_of` for the commit being sent instead."""
         return self.merge_base_of(self.branch_sha(branch))
 
+    def possible_passes(self) -> frozenset[str] | None:
+        """Every skill triage could select for some diff: those its own fixed rows name and all the instance's
+        table names.
+        None where the table cannot be read, so the caller asks triage itself."""
+        try:
+            return reviewround.FALLBACK_PASSES | review_triage_config.possible_skills(roots.instance_root())
+        except (review_triage_config.TriageConfigError, roots.InstanceError):
+            return None
+
+    def triage_selection(self, heads: Sequence[str], *, verified: bool = True
+                         ) -> dict[str, tuple[frozenset[reviewround.Requirement], str]]:
+        """Each head's rows as triage selects them for its diff from the merge-base, and why triage failed, or "".
+
+        Recomputed from git by the review loop's own reader (`reviewround_reader.Facts.required`), in a process of
+        its own because the rule corpus is YAML and this hook runs without site-packages (ADR 0105 decision 9).
+        Nothing the session says takes part. `verified` measures from the server's default-branch head, which
+        every decision needs. Recording a pass uses False: what is recorded counts for nothing until a decision
+        recomputes the selection, and a pass must not go unrecorded because the default branch moved."""
+        base = self.default_sha() if verified else f"origin/{self.default_branch()}"
+        code = roots.code_root()
+        argv = [sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
+                str(code / "hooks" / "run_module.py"), str(code), "trimtab.planrounds_reader", self.repo, base, *heads]
+        try:
+            done = subprocess.run(argv, cwd=self._checkout, capture_output=True, text=True, timeout=TRIAGE_SECONDS,
+                                  check=False)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise FactsError(f"the review passes triage selects could not be read ({type(err).__name__})") from err
+        if done.returncode != 0:
+            why = (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[-1][:300]
+            raise FactsError(f"the review passes triage selects could not be read: {why}")
+        try:
+            body = json.loads(done.stdout)
+            return {h: (frozenset(reviewround.Requirement(tuple(a), tuple(b)) for a, b in body[h]["required"]),
+                        str(body[h]["failed"])) for h in heads}
+        except (ValueError, KeyError, TypeError) as err:
+            raise FactsError("the review passes triage selects came back in an unexpected shape") from err
+
     def parents(self, rev: str) -> tuple[str, ...]:
         """A commit's parents, as git lists them, so §5a can tell a merge of the default branch."""
         out = self._text("rev-list", "--parents", "-n", "1", "--end-of-options", rev).split()
@@ -545,13 +556,6 @@ class GitHubFacts(Facts):
         """The change `source` makes against `base`: E18's own-change for a push that creates the branch,
         and for a merge of the default branch its diff from the default-branch parent (§5a)."""
         return self._diff(base, source)
-
-    def tree_of(self, commit: str) -> str:
-        """A commit's tree, which E8 compares with the tree an E2 run reviewed."""
-        sha = self._text("rev-parse", "--verify", "--end-of-options", f"{commit}^{{tree}}").strip()
-        if not SHA.fullmatch(sha):
-            raise FactsError("a commit's tree could not be read")
-        return sha
 
     def branch_commits(self, branch: str) -> tuple[str, ...]:
         """`origin/<default>..origin/<branch>`, oldest first: the commits E13 must find inside ledger
@@ -601,10 +605,12 @@ class GitHubFacts(Facts):
                     rows.append((start, start + count - 1))
         return tuple(old), tuple(new)
 
-    def outside_diff(self, branch: str, head: str, path: str, line: int) -> bool:
-        """Whether a finding's line lies outside the head side of the diff from the merge-base (E8's deferral)."""
-        _, new = self._hunks("diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-                             f"{self.merge_base(branch)}..{head}", "--", path)
+    def outside_diff(self, commit: str, path: str, line: int) -> bool:
+        """Whether a line of `commit` lies outside the head side of its diff from its merge-base (E8's deferral).
+
+        `--text`, since an attribute the session can write would otherwise print the file as binary, with no hunk."""
+        _, new = self._hunks("diff", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                             f"{self.merge_base_of(commit)}..{commit}", "--", path)
         return not any(start <= line <= end for start, end in new)
 
     def fix_valid(self, branch: str, thread: planreview.Thread, sha: str) -> bool:

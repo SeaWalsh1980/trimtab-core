@@ -14,13 +14,15 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from trimtab import guardstate
+from trimtab import guardstate, reviewround
+from trimtab.reviewround_ledger import SKILL
 
 VERSION = 1
 SUBDIR = "plan-runs"
+# The skills triage's own fixed rows name. A round needs one only where triage selects it (ADR 0063 Amendment 9).
 PASSES = ("trimtab-review", "security-review", "code-review")
 EVENT_TYPES = ("push", "round", "draft", "rerequest", "stop", "conflict")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -139,7 +141,7 @@ class Ledger:
             if not all(type(ev.get(f)) is kind for f, kind in FIELDS[ev["type"]].items()):  # a bool is not a PR number
                 raise LedgerError("a ledger line is missing a field its type needs")
             if any(not SHA.fullmatch(ev[f]) for f in ("head", "old", "new") if f in ev) \
-                    or ("pass" in ev and ev["pass"] not in PASSES):
+                    or ("pass" in ev and not SKILL.fullmatch(ev["pass"])):
                 raise LedgerError("a ledger line holds a value its field cannot")
             out.append(ev)
         return out
@@ -162,8 +164,10 @@ class Ledger:
                       "run": run_env}, once=("branch", "old", "new", "run"))
 
     def round(self, head: str, pass_name: str, *, before_draft: bool) -> None:
-        if pass_name not in PASSES:
-            raise LedgerError("an unknown review pass")
+        """One pass that ran on `head`, by the skill's full name. Which passes count is judged when a round is
+        read (`complete_rounds`), never here."""
+        if not isinstance(pass_name, str) or not SKILL.fullmatch(pass_name):
+            raise LedgerError("a review pass is not a skill's name")
         self._append({"type": "round", "head": _sha(head, "head"), "pass": pass_name,
                       "before_draft": bool(before_draft)}, once=("head", "pass"))
 
@@ -184,15 +188,19 @@ class Ledger:
         """Heads that carry any pass recorded before the draft opened, once each (E23's round count)."""
         return list(dict.fromkeys(e["head"] for e in self.events() if e["type"] == "round" and e["before_draft"]))
 
-    def complete_rounds(self) -> list[str]:
-        """Heads carrying all three passes, in the order each head first completed."""
-        seen: dict[str, set[str]] = {}
-        done: list[str] = []
+    def round_heads(self) -> list[str]:
+        """Heads that carry any pass, before or after the draft, once each, in the order first recorded."""
+        return list(dict.fromkeys(e["head"] for e in self.events() if e["type"] == "round"))
+
+    def complete_rounds(self, required: Mapping[str, frozenset]) -> list[str]:
+        """The heads on which every pass `required` names for that head ran, in the order first recorded.
+
+        `required` is what the guard recomputed for each head (`planchecks.complete_rounds`), never something the
+        ledger or the session says. A head it does not hold, or holds no pass for, is not complete (SEC-2.5)."""
+        ran: dict[str, set[str]] = {}
         for ev in self.events():
-            if ev["type"] != "round":
-                continue
-            passes = seen.setdefault(ev["head"], set())
-            passes.add(ev["pass"])
-            if len(passes) == len(PASSES) and ev["head"] not in done:
-                done.append(ev["head"])
-        return done
+            if ev["type"] == "round":
+                ran.setdefault(ev["head"], set()).add(ev["pass"])
+        return [head for head, passes in ran.items() if required.get(head)
+                and not reviewround.unrun(required[head],
+                                          lambda s, passes=frozenset(passes): reviewround.satisfies(passes, s))]

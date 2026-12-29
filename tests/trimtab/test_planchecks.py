@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from trimtab import planchecks, planledger, planreview, planrows
+from trimtab.reviewround import Requirement
 
 REPO = "owner/proj"
 PLAN = "0008-slug"
@@ -35,6 +36,14 @@ def review(head=H1, verdict="pass", tree="t" * 40, run="42"):
     return planreview.Review(run, head, tree, verdict)
 
 
+def selection(*skills, any_of=(), failed=""):
+    """What `triage_selection` answers for one head: one row per skill, and why triage failed, or ""."""
+    return frozenset(Requirement((s,), tuple(any_of)) for s in skills), failed
+
+
+FIXED = selection(*planledger.PASSES)
+
+
 def comment(ident, user, body, parent=None):
     return planreview.Comment(ident, user, body, parent)
 
@@ -47,13 +56,13 @@ class FakeFacts:
         self.values = {
             "open_pr": planrows.PrState(7, True, "2026-11-12T10:00:00Z", "main"),
             "branch_head": H1, "secret_scan": "pass", "runs": [], "comments": [], "merge_base": MB,
-            "tree_of": {MB: "m" * 40}, "line_text": {}, "branch_commits": (), "activity": (),
-            "push_commits": {}, "last_answer": None, "on_default": (), "outside_diff": True,
+            "branch_commits": (), "activity": (),
+            "line_text": {}, "push_commits": {}, "last_answer": None, "on_default": (), "outside_diff": True,
             "fix_valid": True, "changes": (), "register_answer": False, "conflicted": False,
             "commit_of": H2, "pr_heads": {7: BRANCH}, "local_plan_branches": (),
-            "progress_names": (), "pr_head_refs": (), "parents": (MB,), "base_runs": [],
+            "progress_names": (), "pr_head_refs": (), "parents": (MB,),
             "change_from": None, "on_default": (MB,),
-            "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
+            "triage": {}, "possible": None, "local_triage": None, "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
         }
         self.raises = kw.pop("raises", None)
         self.values.update(kw)
@@ -75,15 +84,13 @@ class FakeFacts:
     def change_from(self, base, source):
         found = self._value("change_from")
         return self._value("changes") if found is None else found
-    def facts_runs_for(self, head): return self._value("base_runs")
-    def tree_of(self, commit): return self._value("tree_of")[commit]
-    def line_text(self, commit, path, line): return self._value("line_text").get((path, line))
     def branch_commits(self, branch): return self._value("branch_commits")
     def activity(self, branch): return self._value("activity")
     def push_commits(self, old, new, base): return self._value("push_commits").get((old, new), frozenset())
     def last_answer(self, branch): return self._value("last_answer")
     def on_default(self, sha): return sha in self._value("on_default")
-    def outside_diff(self, branch, head, path, line): return self._value("outside_diff")
+    def outside_diff(self, commit, path, line): return self._value("outside_diff")
+    def line_text(self, commit, path, line): return self._value("line_text").get((commit, path, line))
     def fix_valid(self, branch, t, sha): return self._value("fix_valid")
     def changes(self, branch, source, head): return self._value("changes")
     def register_answer(self, branch, before, after): return self._value("register_answer")
@@ -98,6 +105,11 @@ class FakeFacts:
     def local_plan_branches(self): return self._value("local_plan_branches")
     def progress_names(self, plan): return self._value("progress_names")
     def pr_head_refs(self): return self._value("pr_head_refs")
+    def triage_selection(self, heads, *, verified=True):
+        local = self.values["local_triage"]  # what a moved local default branch would make of it, or None
+        found = self._value("triage") if verified or local is None else local
+        return {h: found.get(h, FIXED) for h in heads}
+    def possible_passes(self): return self._value("possible")
     def repository(self): return REPO
 
 
@@ -168,7 +180,7 @@ class ReadyCheck(Base):
 
         # With the file named, E7 is satisfied and the next row decides; without it, E7 itself refuses.
         self.assertNotIn("E7", with_name.refusal or "")
-        self.assertIn("E7", without.refusal)
+        self.assertIn("E7", without.refusal or "")
 
     def test_a_register_file_is_named_as_a_whole_path_not_as_a_piece_of_another(self):
         entry = "docs/" + "plans/unauthorised/0008-slug/item-02-part1-01.md"
@@ -204,56 +216,33 @@ class ReadyCheck(Base):
 
         self.assertIn("E9", got.refusal)
 
-    def test_a_deferral_is_accepted_only_against_a_review_of_the_merge_bases_tree(self):
+    def deferred(self, severity="low", **facts):
+        """The ready check where the only finding is answered with the deferral tag and closed by a later run."""
         key = planreview.thread_key("src/a.py", "correctness", "two")
-        low = thread(severity="low", key=key)
-        runs = [(review(head=H1, tree="m" * 40), [low]),
-                (review(head=H1, run="43"), [thread(severity="low", key=key, state="resolved", by=REVIEWER,
+        runs = [(review(head=H1), [thread(severity=severity, key=key)]),
+                (review(head=H1, run="43"), [thread(severity=severity, key=key, state="resolved", by=REVIEWER,
                                                     run="43")])]
+        facts.setdefault("line_text", {(H1, "src/a.py", 2): "two"})  # as the first run to list the thread read it
         comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=runs, comments=comments, line_text={("src/a.py", 2): "two"})
+        return planchecks.ready(self.context(self.facts(runs=runs, comments=comments, **facts)), H1)
 
-        got = planchecks.ready(self.context(facts), H1)
+    def test_a_deferral_is_accepted_on_a_line_the_change_does_not_add(self):
+        # Whether a review of the merge-base also found it is not asked (instance ADR 0055, E8).
+        got = self.deferred(outside_diff=True)
 
         self.assertEqual((got.refusal, got.unreadable), (None, None))
 
-    def test_a_deferral_is_accepted_against_a_review_that_ran_on_the_merge_base_commit(self):
-        # Such a review runs on the default branch, so it is in `facts_runs_for`, never in the branch's
-        # own runs (ADR 0063 §5, E8).
-        key = planreview.thread_key("src/a.py", "correctness", "two")
-        low = thread(severity="low", key=key)
-        runs = [(review(head=H1, tree="b" * 40), [low]),
-                (review(head=H1, run="43", tree="b" * 40),
-                 [thread(severity="low", key=key, state="resolved", by=REVIEWER, run="43")])]
-        base_runs = [(review(head=MB, run="7", tree="m" * 40), [thread(severity="low", key=key, run="7")])]
-        comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=runs, base_runs=base_runs, comments=comments,
-                           line_text={("src/a.py", 2): "two"})
+    def test_a_deferral_on_a_line_the_change_adds_refuses(self):
+        self.assertIn("E8", self.deferred(outside_diff=False).refusal)
 
-        got = planchecks.ready(self.context(facts), H1)
+    def test_a_deferral_whose_line_is_not_the_one_the_finding_names_refuses(self):
+        # The number then belongs to another commit, so the diff says nothing about the finding's line.
+        for text in ({(H1, "src/a.py", 2): "another line"}, {}):
+            with self.subTest(text=text):
+                self.assertIn("E8", self.deferred(outside_diff=True, line_text=text).refusal)
 
-        self.assertEqual((got.refusal, got.unreadable), (None, None))
-
-    def test_a_deferral_with_no_review_of_the_merge_base_refuses(self):
-        key = planreview.thread_key("src/a.py", "correctness", "two")
-        low = thread(severity="low", key=key)
-        comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=[(review(head=H1, tree="b" * 40), [low])], base_runs=[], comments=comments,
-                           line_text={("src/a.py", 2): "two"})
-
-        got = planchecks.ready(self.context(facts), H1)
-
-        self.assertIn("E8", got.refusal)
-
-    def test_a_deferral_whose_key_this_base_recomputes_differently_refuses(self):
-        low = thread(severity="low", key="9" * 64)
-        comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
-        facts = self.facts(runs=[(review(head=H1, tree="m" * 40), [low])], comments=comments,
-                           line_text={("src/a.py", 2): "two"})
-
-        got = planchecks.ready(self.context(facts), H1)
-
-        self.assertIn("E8", got.refusal)
+    def test_a_high_finding_is_never_deferred(self):
+        self.assertIn("E8", self.deferred(severity="high", outside_diff=True).refusal)
 
     def test_a_pending_or_failing_secret_scan_refuses_ready(self):
         closed = [(review(head=H1), [thread()]),
@@ -337,6 +326,131 @@ class RerequestCheck(Base):
         got = planchecks.rerequest(self.context(facts), H2)
 
         self.assertIn("E10", got.refusal)
+
+
+    def test_a_round_missing_a_pass_triage_selects_covers_no_re_request(self):
+        # E10 reads the same complete rounds as E23 (instance ADR 0055, E11).
+        self.round(H1, before_draft=False)
+        self.ledger.push(BRANCH, MB, H1, run_env="1")
+        facts = FakeFacts(runs=[], branch_commits=(H1,), push_commits={(MB, H1): frozenset({H1})},
+                          triage={H1: selection(*planledger.PASSES, "agent-skills:documentation-and-adrs")})
+
+        self.assertIn("E10", planchecks.rerequest(self.context(facts), H2).refusal)
+
+        self.ledger.round(H1, "agent-skills:documentation-and-adrs", before_draft=False)
+        self.assertIsNone(planchecks.rerequest(self.context(facts), H2).refusal)
+
+
+PLANS = "docs/" + "plans/"  # in two pieces: the citation test refuses a plans-directory path in a tracked file
+RECORD = PLANS + "progress/0008-slug/item-02-part1.md"
+ENTRY = PLANS + "unauthorised/0008-slug/item-02-part1-01.md"
+
+
+class DraftCheck(Base):
+    """E23 on the rounds E11 counts, as instance ADR 0055 restates both."""
+
+    def record(self, head, *skills):
+        for name in skills:
+            self.ledger.round(head, name, before_draft=True)
+
+    def draft(self, head=H1, **facts):
+        return planchecks.draft(self.context(FakeFacts(**facts)), head)
+
+    def test_a_round_is_complete_with_the_passes_triage_selects_and_no_others(self):
+        self.record(H1, "code-review", "trimtab-review")
+
+        got = self.draft(triage={H1: selection("code-review", "trimtab-review")})
+
+        self.assertEqual((got.refusal, got.unreadable), (None, None))
+
+    def test_the_fixed_three_are_not_enough_when_triage_selects_another(self):
+        self.record(H1, *planledger.PASSES)
+
+        got = self.draft(triage={H1: selection("code-review", "reliability-patterns")})
+
+        self.assertIn("E23", got.refusal)
+
+    def test_a_row_is_met_by_its_substitute(self):
+        self.record(H1, "code-review", "agent-skills:ci-cd-and-automation")
+        rows = selection("code-review")[0] | selection("infrastructure-operations",
+                                                       any_of=("agent-skills:ci-cd-and-automation",))[0]
+
+        self.assertIsNone(self.draft(triage={H1: (rows, "")}).refusal)
+
+    def test_another_plugins_skill_of_the_same_name_is_another_pass(self):
+        self.record(H1, "mattpocock-skills:code-review")
+
+        self.assertIn("E23", self.draft(triage={H1: selection("code-review")}).refusal)
+
+    def test_no_round_is_complete_where_triage_fails_whatever_ran(self):
+        # Triage alone says what a round is, so nothing stands in for it when it fails.
+        self.record(H1, "reliability-patterns", *planledger.PASSES)
+
+        got = self.draft(triage={H1: selection("reliability-patterns", failed="an unmapped file")})
+
+        self.assertIn("E23", got.refusal)
+
+    def test_no_round_is_complete_where_triage_selects_nothing(self):
+        self.record(H1, *planledger.PASSES)
+
+        self.assertIn("E23", self.draft(triage={H1: selection()}).refusal)
+
+    def test_a_head_whose_triage_failed_does_not_undo_another_heads_round(self):
+        # H2 is the head before the round commit H1, whose own triage fails.
+        self.record(H2, *planledger.PASSES)
+        self.record(H1, "code-review")
+
+        got = self.draft(H1, parents=(H2,), changes=(self.ENTRY_ADDED,), triage={H1: selection(failed="no config")})
+
+        self.assertIsNone(got.refusal)
+
+    def test_a_triage_the_guard_cannot_recompute_is_unreadable_never_a_pass(self):
+        self.record(H1, *planledger.PASSES)
+
+        self.assertIsNotNone(self.draft(raises="triage").unreadable)
+
+    def after_round(self, *changes, reviewed=H1, parents=(H1,)):
+        """The draft check on H2, whose parent H1 carries a complete round, for a commit of `changes`."""
+        self.record(reviewed, *planledger.PASSES)
+        return self.draft(H2, parents=parents, changes=tuple(changes))
+
+    ENTRY_ADDED = planrows.Change(ENTRY, "A", ("item: 02 part 1", "status: open"))
+
+    def outcome(self, *lines, status="M", removed=0):
+        lines = lines or (f"- round 1 ({H1}): 0 in scope fixed; one entry written", f"[entry]({ENTRY})")
+        return planrows.Change(RECORD, status, tuple(lines), removed)
+
+    def test_the_head_before_a_commit_of_only_that_rounds_record_and_entries_counts(self):
+        for name, changes in (("both", (self.ENTRY_ADDED, self.outcome())),
+                              ("entries alone", (self.ENTRY_ADDED,)),
+                              ("the outcome alone", (self.outcome(f"- round 1 ({H1}): no finding within scope"),))):
+            with self.subTest(name):
+                self.assertIsNone(self.after_round(*changes).refusal)
+
+    def test_a_commit_that_does_anything_else_needs_its_own_round(self):
+        other = planrows.Change("src/a.py", "M", ("x = 1",))
+        elsewhere = planrows.Change(ENTRY.replace("item-02", "item-03"), "A", ("status: open",))
+        edited = planrows.Change(ENTRY, "M", ("status: closed",), 1)
+        cases = {"code beside the record": (self.outcome(f"- round 1 ({H1}): none"), other),
+                 "another item's entry": (elsewhere,),
+                 "an edited entry": (edited,),
+                 "a rewritten record line": (self.outcome(f"- round 1 ({H1}): none", removed=1),),
+                 "another line in the record": (self.outcome(f"- round 1 ({H1}): none", "Also did more."),),
+                 "another head's outcome": (self.outcome(f"- round 1 ({'9' * 40}): none"),),
+                 "two outcomes": (self.outcome(f"- round 1 ({H1}): none", f"- round 2 ({H1}): none"),),
+                 "a link to no new entry": (self.outcome(f"- round 1 ({H1}): none", "[x](item-02-part1-07.md)"),),
+                 "nothing at all": ()}
+        for name, changes in cases.items():
+            with self.subTest(name):
+                self.assertIn("E23", self.after_round(*changes).refusal)
+
+    def test_a_merge_commit_is_no_round_commit(self):
+        self.assertIn("E23", self.after_round(self.ENTRY_ADDED, parents=(H1, MB)).refusal)
+
+    def test_only_the_commit_right_after_the_round_counts(self):
+        got = self.after_round(self.ENTRY_ADDED, reviewed="d" * 40)
+
+        self.assertIn("E23", got.refusal)
 
 
 class PushCheck(Base):

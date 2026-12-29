@@ -1839,3 +1839,91 @@ moved or was locked meanwhile, the clone is shallow, a row is not shown, a later
 and `git fetch` still refused under E21. `test_enforcement_gate.TheCommand`: a checkout of another project. Taking out
 any one of the head comparison, the check of the checkout, the refusal of links, the worktree's back-pointer, the ref's
 lock or the comparison with the ref's earlier value fails one of them.
+
+## Amendment 9: the restated rows E8, E11, E20 and E23 (2026-12-29)
+
+Status: proposed; accepted when the PR that adds it merges. Four rows change, as the instance's own decision record on
+the review loop (its record 0055, decision 10, "the restating record" below) restates them. It replaces §5's three fixed
+passes and limit of five, Amendment 2's `complete_rounds`, and E8's comparison with a review of the merge-base. The text
+above stays as written. No other row changes.
+
+**Context.** The restating record lets `review-triage` choose a round's passes and allows ten rounds before the draft.
+This base still counted a round as complete on three fixed passes, ignored every other skill, and refused a sixth round.
+A run that followed the doctrine could therefore not open its draft, and one that ran the fixed three could open it
+without a pass triage had selected.
+
+**Decision.**
+
+1. **E11: a round is what triage selects for that head.** It is complete when every pass triage selects for that exact
+   head, at least one, has run and returned on it; a row is met by the skills it names or by one of its substitutes. The
+   guard recomputes the selection from the head's diff and takes nothing from the session. Triage alone decides: where
+   it fails or selects nothing, no round on that head is complete and the run stops. The review loop outside a plan run
+   keeps ADR 0107's fallback.
+2. **One copy of the logic.** `planrounds_reader` prints what `reviewround_reader.Facts.required` returns, in a process
+   of its own, since a hook's interpreter has no PyYAML (ADR 0105 decision 9). The matching of a skill to a
+   row and the list of passes still to run are functions of `reviewround` that the review loop and this guard both call.
+3. **The recorder records any selected pass**, by the skill's full name. Any other skill records nothing. A plugin's
+   skill of the same name as another's is a different pass, as in the review loop.
+4. **E23: ten pre-draft rounds; an eleventh refuses at its first pass.** The draft opens on a head with a complete round,
+   or on the single-parent commit after it when that commit only adds that round's register entries and, in the part's
+   progress record, its one outcome line and links to those entries (`planrows.round_commit`).
+5. **E10 reads the same rounds.** `Ledger.complete_rounds` takes the recomputed selection, so no caller can use the old
+   meaning.
+6. **E8: a deferral is accepted below HIGH on a line the change does not add.** What a review of the merge-base found is
+   no longer read. The line is judged in the commit the finding was raised on, the head reviewed by the first facts run
+   that lists the thread, because a later push moves line numbers. The thread's key must match that commit's line, or
+   the deferral refuses. The diff is read as text, so an attribute cannot hide an added line. The comparison with the
+   merge-base's review had covered both cases.
+7. **E20 reads the four rows from the restating record as merged**, and the rest from the doctrine record. The manifest
+   holds the restated text's hashes. An instance without the restating record keeps the first text of the four, which no
+   longer matches, so they are not shown and no run starts.
+
+**A decision measures from the server's default-branch head; recording a pass, from the local copy.** A pass must not go
+unrecorded because the default branch moved during it. A session that moves its local copy can only have more or fewer
+skills recorded: what counts is recomputed from the server's head when a draft or a re-request is judged. The eleventh
+round's refusal is a decision, so it uses the server's head.
+
+**Options rejected.**
+
+- *Require the three fixed passes when triage fails, as ADR 0107 does.* An earlier commit of this change did. It makes
+  every run depend on three skills triage did not choose, and the operator wants triage to be the only thing that does.
+- *Accept the rows a failed triage did resolve.* They are known to be incomplete, so a round could pass with a review
+  the change needs left out.
+- *Take the selection from the triage report.* The session writes it.
+- *Store the selection in the ledger when the first pass is recorded.* It would be a second fact to keep true, and one
+  made from the local copy of the default branch.
+- *Import the triage code into the hook.* It needs PyYAML, and the hook runs without site-packages.
+- *Keep the old meaning where a ledger was written before this change.* Old lines are still read, and their passes count
+  by the same names; whether a round is complete is judged by the new rule.
+- *Name the restating record in the instance file.* That is a schema change for one path. A second restatement would be
+  the reason to make it.
+
+**Measurement.** The reader as the guard starts it, on this repository's own merges, five runs each (2026-12-29): one
+head 0.45 s, two 0.53 s, eight 0.86 s (medians; the slowest was 0.91 s). It is stopped at 3 s, inside the adapters' 6 s.
+A larger repository was not measured.
+
+**Consequences.**
+
+- A reader that fails or takes over 3 s refuses the act. In the recorder it leaves the pass unrecorded, and the pass is
+  run again.
+- Each completed call on a `plan/*` branch of a skill the triage table names, or of a fixed pass, now costs the reader
+  and one GitHub read. A call before a pass costs neither until ten heads have rounds. Any other skill is answered from
+  the table alone, so a reader that fails does not refuse it; where the table cannot be read, triage is asked.
+- **A failed triage stops the run**, for example on a file it cannot classify. One of this repository's last eight
+  merges would have failed it (2026-12-29). The operator mends the triage table or the declaration, and the run goes on.
+- Triage's own fixed rows still name `code-review`, `trimtab-review` and `security-review`, with no substitute. A base
+  or instance that drops one of those skills has to change those rows first.
+- **A row whose only skill cannot run in the session can never be met**, so its round never completes. The run stops, and
+  the operator installs the skill or names a substitute in the instance's triage table.
+- A ledger holding a pass outside the fixed three is refused by a base from before this change, so moving the base back
+  in the middle of a part locks that part.
+- A round commit whose outcome runs over one line, or that also edits another part of the record, needs a round of its
+  own.
+- A lock written before this change holds the first text's derived rows, so `/trimtab-bump` has to rewrite it.
+
+**Tests.** `test_planchecks.DraftCheck` and `RerequestCheck`: the selection, substitutes, failed and empty triage, another
+plugin's skill, an unreadable selection, and each shape a round commit may and may not have. `test_planfacts_review`: the
+reader run for real, against the review loop's own answer. `test_plan_review_record`, `test_planledger` and
+`test_planreview`: recording, old ledgers and the limits. `test_enforcement_record` and `test_enforcement_gate`: the
+restated rows as merged, a record that cannot be parsed, and an instance without one. `test_planchecks.ReadyCheck` and
+`test_planfacts_review`: deferrals, a line whose key does not match, a line a later push moved, and one an attribute hides.

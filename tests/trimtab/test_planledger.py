@@ -95,9 +95,9 @@ class AppendTest(LedgerCase):
         self.led.stop("e5")
         self.assertEqual(len(self.led.events()), 1)
 
-    def test_an_unknown_pass_is_refused(self):
+    def test_a_pass_that_is_no_skill_name_is_refused(self):
         with self.assertRaises(pl.LedgerError):
-            self.led.round(H1, "other-review", before_draft=True)
+            self.led.round(H1, "no such/pass", before_draft=True)
 
     def test_a_head_that_is_not_a_full_sha_is_refused(self):
         with self.assertRaises(pl.LedgerError):
@@ -121,7 +121,7 @@ class AppendTest(LedgerCase):
         self.assertEqual(len(self.led.events()), 1)
 
     def test_a_made_up_pass_or_head_in_a_line_is_a_ledger_error(self):
-        for body in (f'"type": "round", "pass": "x", "head": "{H1}", "before_draft": true',
+        for body in (f'"type": "round", "pass": "x y", "head": "{H1}", "before_draft": true',
                      '"type": "round", "pass": "code-review", "head": "h", "before_draft": true'):
             with self.subTest(body):
                 self.led.path.write_text("")
@@ -178,7 +178,7 @@ class ReadTest(LedgerCase):
         with self.assertRaises(pl.LedgerError):
             self.led.pre_draft_heads()
         with self.assertRaises(pl.LedgerError):
-            self.led.complete_rounds()
+            self.led.complete_rounds({})
 
     def test_a_symlinked_plan_directory_is_refused(self):
         plan_dir = self.led.path.parent
@@ -208,10 +208,25 @@ class RoundsTest(LedgerCase):
         self.led = self.ledger()
         self.led.start(remote_branch_exists=False)
 
-    def test_a_round_is_complete_when_all_three_passes_are_on_one_head(self):
-        for p in pl.PASSES:
-            self.led.round(H1, p, before_draft=True)
-        self.assertEqual(self.led.complete_rounds(), [H1])
+    def test_a_round_is_complete_when_every_required_pass_is_on_one_head(self):
+        need = frozenset({"code-review", "agent-skills:documentation-and-adrs"})
+        self.led.round(H1, "code-review", before_draft=True)
+        self.assertEqual(self.led.complete_rounds({H1: need}), [])
+        self.led.round(H1, "agent-skills:documentation-and-adrs", before_draft=True)
+        self.assertEqual(self.led.complete_rounds({H1: need}), [H1])
+
+    def test_a_head_with_no_required_passes_given_is_never_complete(self):
+        self.led.round(H1, "code-review", before_draft=True)
+        self.assertEqual(self.led.complete_rounds({}), [])
+        self.assertEqual(self.led.complete_rounds({H1: frozenset()}), [])
+
+    def test_a_ledger_written_before_the_change_still_reads_and_counts(self):
+        # The lines as the recorder wrote them when it knew only the three fixed passes.
+        self.led.path.write_text("".join(
+            f'{{"before_draft": true, "head": "{H1}", "pass": "{p}", "time": "{NOW}", "type": "round", "v": 1}}\n'
+            for p in ("trimtab-review", "security-review", "code-review")))
+        self.assertEqual(self.led.pre_draft_heads(), [H1])
+        self.assertEqual(self.led.complete_rounds({H1: frozenset(pl.PASSES)}), [H1])
 
     def test_pre_draft_heads_lists_each_head_with_a_pass_before_the_draft_once(self):
         self.led.round(H1, "code-review", before_draft=True)
@@ -223,7 +238,8 @@ class RoundsTest(LedgerCase):
         self.led.round(H1, "trimtab-review", before_draft=True)
         self.led.round(H1, "code-review", before_draft=True)
         self.led.round(H2, "security-review", before_draft=True)
-        self.assertEqual(self.led.complete_rounds(), [])
+        need = frozenset(pl.PASSES)
+        self.assertEqual(self.led.complete_rounds({H1: need, H2: need}), [])
 
 
 if __name__ == "__main__":

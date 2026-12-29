@@ -23,7 +23,7 @@ ZERO = "0" * 40
 SHA = re.compile(r"[0-9a-f]{40}")
 HIGH_OR_ABOVE = ("critical", "high")
 SEVERITIES = ("critical", "high", "medium", "low")
-MAX_PRE_DRAFT_ROUNDS = 5
+MAX_PRE_DRAFT_ROUNDS = 10
 TEST_DEFINITION = re.compile(r"^\s*(?:async\s+def\s+test_|def\s+test_|it\(|test\(|describe\(|func\s+Test|@Test\b)")
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec)/|(?:^|/)(?:test_[^/]*|tests\.py|conftest\.py)$|_test\.[a-z]+$|\.(?:test|spec)\.[a-z]+$")
 NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)*|\d+(?:\.\d+)*")  # a hyphen is a sign only after a non-word
@@ -180,12 +180,10 @@ def check_e7(head: str, reviews: Sequence[Review], register_after: Callable[[str
 
 # ---- E8, E9 ------------------------------------------------------------------------------------
 
-def deferral_allowed(thread: Thread, *, outside_diff: bool, merge_base_keys: frozenset[str],
-                     recomputed_key: str | None) -> bool:
-    """A deferral reply is accepted only below HIGH, for a line outside the head side of the diff from the
-    merge-base, whose key this base recomputed and an E2 run on the merge-base's tree also listed."""
-    return (thread.severity not in HIGH_OR_ABOVE and outside_diff and recomputed_key is not None
-            and thread.key == recomputed_key and thread.key in merge_base_keys)
+def deferral_allowed(thread: Thread, *, outside_diff: bool) -> bool:
+    """A deferral reply is accepted only below HIGH, and only on a line the change does not add: one outside the
+    head side of the diff from the merge-base (E8, ADR 0063 Amendment 9)."""
+    return thread.severity not in HIGH_OR_ABOVE and outside_diff
 
 
 def accepted_reply(thread: Thread, replies: Sequence[Comment], agent: str, tags: dict[str, str],
@@ -398,20 +396,25 @@ def check_e18(changes: Sequence[Change], markers: Sequence[str], thresholds: Seq
 
 # ---- E23 ---------------------------------------------------------------------------------------
 
-def check_e23(head: str, complete_heads: Sequence[str], pre_draft_heads: Sequence[str]) -> None:
-    """E23: opening a PR from `plan/*` needs a complete round on the exact head and at most five pre-draft rounds
-    (heads that carry a pass recorded before the draft: `Ledger.pre_draft_heads`)."""
-    if head not in complete_heads:
-        raise Refusal("E23: no complete in-session review round on this exact head (ADR 0063 §5)")
+def check_e23(head: str, complete_heads: Sequence[str], pre_draft_heads: Sequence[str],
+              reviewed: str | None = None) -> None:
+    """E23: opening a PR from `plan/*` needs a complete round on the exact head, or on `reviewed`, and at most ten
+    pre-draft rounds (heads that carry a pass recorded before the draft: `Ledger.pre_draft_heads`).
+
+    `reviewed` is the head's parent where the head is a commit that only adds that round's record lines and
+    register entries (`planrows.round_commit`), else None."""
+    if head not in complete_heads and (reviewed is None or reviewed not in complete_heads):
+        raise Refusal("E23: no complete in-session review round on this exact head, or on the head before a commit "
+                      "that only adds that round's outcome and register entries (ADR 0063 Amendment 9)")
     if len(set(pre_draft_heads)) > MAX_PRE_DRAFT_ROUNDS:
         raise Refusal(f"E23: more than {MAX_PRE_DRAFT_ROUNDS} pre-draft review rounds (ADR 0063 §5)")
 
 
 def check_round_start(head: str, pre_draft_heads: Sequence[str]) -> None:
-    """E23: a sixth pre-draft round refuses at its first pass: a new head when five heads already have rounds."""
+    """E23: an eleventh pre-draft round refuses at its first pass: a new head when ten heads already have rounds."""
     if head not in pre_draft_heads and len(set(pre_draft_heads)) >= MAX_PRE_DRAFT_ROUNDS:
-        raise Refusal(f"E23: a sixth pre-draft review round is refused; the limit is {MAX_PRE_DRAFT_ROUNDS} "
-                      "(ADR 0063 §5)")
+        raise Refusal(f"E23: no more than {MAX_PRE_DRAFT_ROUNDS} pre-draft review rounds are allowed, and this would start "
+                      "another (ADR 0063 Amendment 9)")
 
 
 # ---- K+1 ---------------------------------------------------------------------------------------

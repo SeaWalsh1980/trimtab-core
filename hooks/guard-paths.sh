@@ -1072,10 +1072,11 @@ case "$tool" in
 esac
 
 # ---- E11: the review recorder (ADR 0063 §5) ----------------------------
-# A Skill call that runs trimtab-review, security-review or code-review on a
-# plan/* branch is one review pass of a round: PostToolUse appends it to the
-# part's ledger, naming the checkout's HEAD, and PreToolUse refuses a sixth
-# pre-draft round (E23). A pass run any other way records nothing, so it
+# A Skill call on a plan/* branch that runs a pass review-triage selects for
+# the checkout's HEAD is one review pass of a round: PostToolUse appends it to
+# the part's ledger, naming that head, and PreToolUse refuses an eleventh
+# pre-draft round (E23). The adapter recomputes the selection from the diff
+# (ADR 0063 Amendment 9). A pass run any other way records nothing, so it
 # counts for nothing.
 #
 # It is a branch of this guard rather than a hook of its own because the

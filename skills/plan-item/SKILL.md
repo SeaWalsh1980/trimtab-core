@@ -1,6 +1,6 @@
 ---
 name: plan-item
-description: Work one item, or one part of an item, of an authorised plan — sizing the part to one session, the `plan/…` branch and its pushed checkpoints, the plan's write scope and fix limits, the progress record and register entries, up to five in-session review rounds, and opening the draft once they are done. Use once plan-run has gated the next work, or when you resume an item's branch; not for deciding what comes next (plan-run), or for CI review, ready and the watch to merge (plan-pr).
+description: Work one item, or one part of an item, of an authorised plan — sizing the part to one session, the `plan/…` branch and its pushed checkpoints, the plan's write scope and fix limits, the progress record and register entries, up to ten in-session review rounds, and opening the draft once they are done. Use once plan-run has gated the next work, or when you resume an item's branch; not for deciding what comes next (plan-run), or for CI review, ready and the watch to merge (plan-pr).
 ---
 
 # Work a plan item
@@ -26,7 +26,7 @@ One item, or one part of an item, per session, ending in one PR that this sessio
 
 ### 1. Size the part to one session
 
-A part runs, in one session: the work, up to five in-session rounds, the CI review on the draft, up
+A part runs, in one session: the work, up to ten in-session rounds, the CI review on the draft, up
 to three CI fix rounds with one in-session round each, and the watch to merge. Before ready, its
 state cannot move to another session except a later one on the same machine and config dir
 (trimtab-core ADR 0063 §1b), so a part too big for its session costs a stop, never a weaker gate.
@@ -70,17 +70,17 @@ branch. Each in-session round's outcome goes into the record.
 
 ### 5. Review in session, before the draft
 
-Run one to five in-session review rounds on the branch's current head, as
+Run one to ten in-session review rounds on the branch's current head, as
 plan-item/references/rounds.md says. The rounds gate the draft.
 
 ### 6. Open the draft and label it
 
 - **Open the PR as a draft** from the branch only once the last round ended the review, with the
   record and every entry pushed. Its head is the head the last round reviewed, plus at most the one
-  commit that adds that round's outcome to the record and its register entries, touching nothing
-  else. That commit is what this skill asks for; the guard, as E23 now stands, refuses a draft
-  unless its ledger records a complete round on the exact head, and at most five pre-draft rounds.
-  If it refuses, do not route around it: that is a stop.
+  commit that adds that round's outcome and links to the record, and its register entries. The guard
+  (E23) refuses the draft on any other head, and after more than ten pre-draft rounds. It accepts that
+  commit only as plan-item/references/rounds.md describes it. If it refuses, do not route around it:
+  that is a stop.
 - **Label** the PR `plan:continue` unless `## Next` is `plan complete` or `blocked: <reason>`, as
   soon as it opens. (When you author a PR that adds an authorised plan, label it `plan:continue`
   too: its merge starts item 01 part 1. Put it on a branch outside `plan/`: `plan/*` branches are
@@ -98,7 +98,7 @@ the draft, every thread, ready, and the watch to merge are plan-pr/SKILL.md.
 | The work cannot be finished, or cannot reach a clean point (step 1) | this skill |
 | It needs work outside its scope, a write a hook refuses, or the authorised plan changed | step 3 |
 | A stray Bash write, or a secret-scan failure | step 3 and plan-item/references/scope.md |
-| A CRITICAL or HIGH after the fifth in-session round, or out of scope in any round; an in-scope finding the fix limits forbid fixing, in any round | step 5 and plan-item/references/scope.md |
+| A CRITICAL or HIGH after the tenth in-session round, or out of scope in any round; an in-scope finding the fix limits forbid fixing, in any round | step 5 and plan-item/references/scope.md |
 | A stop named in the CI review, CI fix, ready or watch steps, or the CI fix-round limit reached | plan-pr/SKILL.md |
 | You can already see the next work would fail the gate in section 4 | plan-run/SKILL.md |
 

@@ -1,5 +1,7 @@
 """The doctrine record's §Enforcement table, parsed into rows E1-E23 (ADR 0063 §2). Pure.
 
+A second record restates four of them, and E20 reads those from it (`parse_restated`, ADR 0063 Amendment 9).
+
 The rows are binding through AGW-1, which names the labels E1-E23, so the table must hold
 exactly those rows, in order, each once. A row's text is hashed so that this base's manifest can
 say which text it enforces: a changed row reads as a stale entry until this base records it.
@@ -14,6 +16,11 @@ from dataclasses import dataclass
 ROW_IDS = tuple(f"E{n}" for n in range(1, 24))
 HEADING = re.compile(r"^##\s+Enforcement\s*$")
 HEADER = ("ID", "Condition", "Fact it rests on", "Owner")
+# The instance's record that restates four rows, as its own E20 names it. The path is in two pieces because the
+# citation test reads a whole one as this repository's.
+RESTATED = "docs/" + "adr/0055-review-loop-fixes-without-a-todo-list.md"
+RESTATED_IDS = ("E8", "E11", "E20", "E23")
+RESTATED_LINE = re.compile(r"^\|(\s*:?-{2,}:?\s*\|){4}\s*$")
 SEPARATOR = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+\s*$")
 
 BASE, PROJECT, BOTH = "base", "project", "both"
@@ -94,8 +101,32 @@ def parse(text: str) -> tuple[Row, ...]:
         i += 1
     if i + 1 >= len(lines) or tuple(_cells(lines[i])) != HEADER or not SEPARATOR.match(lines[i + 1].strip()):
         raise RecordError("§Enforcement's table does not open with the ID, Condition, Fact, Owner header")
+    rows = _rows(lines[i + 2:])
+    ids = tuple(r.id for r in rows)
+    if ids != ROW_IDS:
+        raise RecordError(f"the table's rows are {', '.join(ids) or 'none'}, not E1-E23 in order")
+    return rows
+
+
+def parse_restated(text: str) -> tuple[Row, ...]:
+    """The four rows the restating record holds, from its one table with the enforcement header, wherever in the
+    text it stands. Another number of such tables, or any other set of rows, raises RecordError."""
+    lines = text.splitlines()
+    tables = [i for i, line in enumerate(lines[:-1]) if RESTATED_LINE.match(lines[i + 1])
+              and line.startswith("|") and line.rstrip().endswith("|") and tuple(_cells(line)) == HEADER]
+    if len(tables) != 1:
+        raise RecordError(f"the restating record has {len(tables)} enforcement tables, not one")
+    rows = _rows(lines[tables[0] + 2:])
+    ids = tuple(r.id for r in rows)
+    if ids != RESTATED_IDS:
+        raise RecordError(f"the restated rows are {', '.join(ids) or 'none'}, not {', '.join(RESTATED_IDS)}")
+    return rows
+
+
+def _rows(lines: list[str]) -> tuple[Row, ...]:
+    """The table rows `lines` open with, up to the first line that is not one."""
     rows = []
-    for line in lines[i + 2:]:
+    for line in lines:
         if not line.lstrip().startswith("|"):
             break
         cells = _cells(line)
@@ -105,7 +136,4 @@ def parse(text: str) -> tuple[Row, ...]:
         if owner not in OWNERS:
             raise RecordError(f"{rid}: owner {owner!r} is not one this base knows")
         rows.append(Row(rid, condition, fact, owner))
-    ids = tuple(r.id for r in rows)
-    if ids != ROW_IDS:
-        raise RecordError(f"the table's rows are {', '.join(ids) or 'none'}, not E1-E23 in order")
     return tuple(rows)

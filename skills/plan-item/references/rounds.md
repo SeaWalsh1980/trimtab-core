@@ -8,28 +8,45 @@ instance's decision record that trimtab-core ADR 0063 designs against).
 
 ## A round
 
-A round runs `/trimtab-review`, `/security-review` and `/code-review` on the branch's current head,
-in parallel, folded into one report. A pass that fails or returns nothing usable is named in it, and
-the round is incomplete until it runs. Run a failed pass again once on the same head; a second
-failure there is a stop. Grade each finding at the higher of the pass's own severity and the
-doctrine's finding-severity rule: raise a pass's grade, never lower it. Whether a finding is within
-the item's scope is decided only as plan-item/references/scope.md says.
+A round first runs `/review-triage` on the branch's current head, then every pass it selects for that
+head, in parallel, folded into one report. Call each pass through the Skill tool by the name triage
+gives, plugin prefix included: the guard records no other call. Triage alone decides the passes: add
+none and leave none out. When it fails or selects nothing, that is a stop: name its reason in the
+report. The guard works out the selection itself from the head's diff, so a round with a selected
+pass left out, or on a head where triage fails, is incomplete, whatever the report says. A selected
+pass this session cannot run, because its skill is not installed, is a stop unless triage names a
+substitute that is.
+
+A pass that fails or returns nothing usable is named in the report, and the round is incomplete
+until it runs. Run a failed pass again once on the same head; a second failure there is a stop.
+Grade each finding at the higher of the pass's own severity and the doctrine's finding-severity
+rule: raise a pass's grade, never lower it. Whether a finding is within the item's scope is decided
+only as plan-item/references/scope.md says.
 
 Each finding outside the item's scope becomes its own register entry, unless an entry already
 records it; one graded CRITICAL or HIGH is also a stop, in any round. Each round's outcome goes into
 the progress record (plan-item/references/records.md). The guard records each round in the part's
 ledger (E11); the record is the run's account, the ledger the count.
 
-## Before the draft: one to five rounds
+## Before the draft: one to ten rounds
 
 | After round | In-scope findings | Then |
 |---|---|---|
-| 1 to 4 | None | The review ends. Open the draft (plan-item/SKILL.md step 6). |
-| 1 to 4 | Any, whatever their severity | Fix every one (within the fix limits), push, and start the next round. The authorised plan covers these fixes: `/trimtab-review`'s "never auto-remediate" does not apply to them. An in-scope finding the fix limits forbid fixing is a stop, never a register entry. |
-| 5 | A CRITICAL or HIGH | Not fixed in session: a stop. |
-| 5 | Only MEDIUM or LOW | Not fixed in session: each becomes its own register entry. Then open the draft. |
+| 1 to 9 | None | The review ends. Open the draft (plan-item/SKILL.md step 6). |
+| 1 to 9 | Any, whatever their severity | Fix every one (within the fix limits), push, and start the next round. The authorised plan covers these fixes: `/trimtab-review`'s "never auto-remediate" does not apply to them. An in-scope finding the fix limits forbid fixing is a stop, never a register entry. |
+| 10 | A CRITICAL or HIGH | Not fixed in session: a stop. |
+| 10 | Only MEDIUM or LOW | Not fixed in session: each becomes its own register entry. Then open the draft. |
 
-Five is a ceiling, not a target: a round with no finding within scope ends the review at once.
+Ten is a ceiling, not a target: a round with no finding within scope ends the review at once.
+
+The commit after the last round may add only these, or the guard asks for another round on it:
+
+- new register entry files of this item and part;
+- in this part's progress record, one outcome line for the round just run, on a single line,
+  `- round N (<head sha>): <outcome>`, and lines that hold only a link to one of those new entries.
+
+It changes and removes no existing line. Write the rest of the record, `## Status` and `## Next`
+included, before the round.
 
 ## After each CI fix: one round
 

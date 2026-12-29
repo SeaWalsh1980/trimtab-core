@@ -107,26 +107,14 @@ class E8(unittest.TestCase):
 
 
 class Deferral(unittest.TestCase):
-    def allowed(self, **kw):
-        base = dict(outside_diff=True, merge_base_keys=frozenset({"k"}), recomputed_key="k")
-        return rv.deferral_allowed(thread(), **{**base, **kw})
+    def test_a_line_the_change_does_not_add_is_allowed(self):
+        self.assertTrue(rv.deferral_allowed(thread(), outside_diff=True))
 
-    def test_a_line_outside_the_diff_with_a_matching_merge_base_key_is_allowed(self):
-        self.assertTrue(self.allowed())
-
-    def test_a_line_inside_the_diff_is_not(self):
-        self.assertFalse(self.allowed(outside_diff=False))
-
-    def test_a_key_the_merge_base_review_never_listed_is_not(self):
-        self.assertFalse(self.allowed(merge_base_keys=frozenset({"other"})))
-
-    def test_a_key_that_does_not_recompute_is_not(self):
-        self.assertFalse(self.allowed(recomputed_key="changed"))
-        self.assertFalse(self.allowed(recomputed_key=None))
+    def test_a_line_the_change_adds_is_not(self):
+        self.assertFalse(rv.deferral_allowed(thread(), outside_diff=False))
 
     def test_high_is_never_deferred(self):
-        self.assertFalse(rv.deferral_allowed(thread(severity="high"), outside_diff=True,
-                                             merge_base_keys=frozenset({"k"}), recomputed_key="k"))
+        self.assertFalse(rv.deferral_allowed(thread(severity="high"), outside_diff=True))
 
 
 class Key(unittest.TestCase):
@@ -462,26 +450,31 @@ class E23(unittest.TestCase):
         with self.assertRaises(Refusal):
             rv.check_e23(H2, [H1], [H1])
 
-    def test_more_than_five_pre_draft_rounds_refuses(self):
-        six = [str(i) * 40 for i in range(6)]
+    def test_more_than_ten_pre_draft_rounds_refuses(self):
+        eleven = [f"{i:x}" * 40 for i in range(11)]
         with self.assertRaises(Refusal):
-            rv.check_e23(H1, [H1], six)
-        rv.check_e23(H1, [H1], six[:5])
+            rv.check_e23(H1, [H1], eleven)
+        rv.check_e23(H1, [H1], eleven[:10])
+
+    def test_the_reviewed_head_before_a_round_commit_allows(self):
+        rv.check_e23(H2, [H1], [H1], reviewed=H1)
+        with self.assertRaises(Refusal):
+            rv.check_e23(H2, [H3], [H3], reviewed=H1)
 
     def test_rounds_are_counted_by_head_not_by_entry(self):
         rv.check_e23(H1, [H1], [H1] * 9)
 
-    def test_a_sixth_pre_draft_head_refuses_at_its_first_pass(self):
-        five = [str(i) * 40 for i in range(5)]
+    def test_an_eleventh_pre_draft_head_refuses_at_its_first_pass(self):
+        ten = [f"{i:x}" * 40 for i in range(10)]
         with self.assertRaises(Refusal):
-            rv.check_round_start(H4.replace("4", "a"), five)
+            rv.check_round_start("a" * 40, ten)
 
     def test_a_pass_on_a_head_already_in_a_round_allows(self):
-        five = [str(i) * 40 for i in range(5)]
-        rv.check_round_start(five[0], five)
+        ten = [f"{i:x}" * 40 for i in range(10)]
+        rv.check_round_start(ten[0], ten)
 
-    def test_the_fifth_head_allows(self):
-        rv.check_round_start(H1, [str(i) * 40 for i in range(4)])
+    def test_the_tenth_head_allows(self):
+        rv.check_round_start("a" * 40, [f"{i:x}" * 40 for i in range(9)])
 
 
 class NextPart(unittest.TestCase):

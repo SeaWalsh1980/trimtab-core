@@ -268,13 +268,16 @@ def _scope_ok(ctx: planchecks.Context, head: str) -> bool:
 
 def round_recorded(support, branch: str, head: str, pass_name: str, *, before_draft: bool | None = None,
                    **kw) -> None:
-    """E11: one review pass completed on `head`. A sixth pre-draft round refuses (E23).
+    """E11: a skill completed on `head`. It is recorded, by its full name, when triage selects it there; any other
+    skill is no pass and records nothing. An eleventh pre-draft round refuses (E23).
 
     A round is pre-draft when the branch has no open PR yet: a server fact, so a session cannot make a
     round count as pre-draft by writing anything."""
     if not planrows.plan_branch(branch):
         return
     ctx = _ctx(support, branch, **kw)
+    if not planchecks.is_pass(ctx, head, pass_name, verified=False):
+        return
     _start(ctx, ctx.facts.branch_head(branch) or ZERO)
     first = _before_draft(ctx) if before_draft is None else before_draft
     if first:
@@ -282,15 +285,19 @@ def round_recorded(support, branch: str, head: str, pass_name: str, *, before_dr
     ctx.ledger.round(head, pass_name, before_draft=first)
 
 
-def round_starting(support, branch: str, head: str, **kw) -> None:
-    """E23: a sixth pre-draft round refuses at its first pass's PreToolUse, before the pass runs."""
+def round_starting(support, branch: str, head: str, pass_name: str, **kw) -> None:
+    """E23: an eleventh pre-draft round refuses at its first pass's PreToolUse, before the pass runs.
+
+    The ledger is read first. Only a call that would start one more round asks whether the skill is a pass and
+    whether the draft is open, so every other Skill call costs no read of GitHub."""
     if not planrows.plan_branch(branch):
         return
     ctx = _ctx(support, branch, **kw)
     if not ctx.ledger.exists():
         return  # the part's first pass starts the ledger when it completes, so there is nothing to count
-    if _before_draft(ctx):
-        _refuse(planchecks.round_start(ctx, head), ctx)
+    verdict = planchecks.round_start(ctx, head)
+    if not verdict.ok and planchecks.is_pass(ctx, head, pass_name, verified=True) and _before_draft(ctx):
+        _refuse(verdict, ctx)
 
 
 def _before_draft(ctx: planchecks.Context) -> bool:
@@ -302,8 +309,8 @@ def _before_draft(ctx: planchecks.Context) -> bool:
 
 
 def draft_opened(support, branch: str, head: str, **kw) -> None:
-    """E23: opening the draft PR needs a complete round on this exact head, and at most five pre-draft
-    rounds. The ledger's `draft` entry is written only once the PR is allowed."""
+    """E23: opening the draft PR needs a complete round on this head, or on the one before its round commit, and
+    at most ten pre-draft rounds. The ledger's `draft` entry is written only once the PR is allowed."""
     if not planrows.plan_branch(branch):
         return
     try:
