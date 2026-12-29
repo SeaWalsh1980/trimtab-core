@@ -164,9 +164,21 @@ def ready(ctx: Context, head: str) -> Verdict:
             raise
         planreview.check_e7(head, reviews, lambda h: _register_answer(ctx, h, head, threads, agent))
 
+        # Where each finding was raised: the head the first run to list its thread reviewed, and that run's line.
+        raised: dict[int, tuple[str, planreview.Thread]] = {}
+        for run, threads_of in runs:
+            for t in threads_of:
+                raised.setdefault(t.id, (run.head, t))
+
         def deferral_ok(thread: planreview.Thread) -> bool:
+            # A line number means something only in the commit it was read from, so it is judged there, and the
+            # key shows that it is that commit's (E8). A later push may have moved the line.
+            commit, first = raised[thread.id]
+            text = ctx.facts.line_text(commit, first.path, first.line)
+            if text is None or planreview.thread_key(first.path, first.category, text) != first.key:
+                return False
             return planreview.deferral_allowed(
-                thread, outside_diff=ctx.facts.outside_diff(ctx.branch, head, thread.path, thread.line))
+                thread, outside_diff=ctx.facts.outside_diff(commit, first.path, first.line))
 
         planreview.check_e8(threads, comments, agent, dict(ctx.tags), deferral_ok)
         planreview.check_e9(threads, lines, comments, agent, dict(ctx.tags),

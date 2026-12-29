@@ -1869,7 +1869,10 @@ without a pass triage had selected.
 5. **E10 reads the same rounds.** `Ledger.complete_rounds` takes the recomputed selection, so no caller can use the old
    meaning.
 6. **E8: a deferral is accepted below HIGH on a line the change does not add.** What a review of the merge-base found is
-   no longer read.
+   no longer read. The line is judged in the commit the finding was raised on, the head reviewed by the first facts run
+   that lists the thread, because a later push moves line numbers. The thread's key must match that commit's line, or
+   the deferral refuses. The diff is read as text, so an attribute cannot hide an added line. The comparison with the
+   merge-base's review had covered both cases.
 7. **E20 reads the four rows from the restating record as merged**, and the rest from the doctrine record. The manifest
    holds the restated text's hashes. An instance without the restating record keeps the first text of the four, which no
    longer matches, so they are not shown and no run starts.
@@ -1906,10 +1909,10 @@ A larger repository was not measured.
 - A round commit whose outcome runs over one line, or that also edits another part of the record, needs a round of its
   own.
 - A lock written before this change holds the first text's derived rows, so `/trimtab-bump` has to rewrite it.
-- `planfacts.line_text` has no caller left in the guard. It stays because the facts job's reader is tested against it.
 
 **Tests.** `test_planchecks.DraftCheck` and `RerequestCheck`: the selection, substitutes, failed and empty triage, another
 plugin's skill, an unreadable selection, and each shape a round commit may and may not have. `test_planfacts_review`: the
 reader run for real, against the review loop's own answer. `test_plan_review_record`, `test_planledger` and
 `test_planreview`: recording, old ledgers and the limits. `test_enforcement_record` and `test_enforcement_gate`: the
-restated rows as merged, a record that cannot be parsed, and an instance without one.
+restated rows as merged, a record that cannot be parsed, and an instance without one. `test_planchecks.ReadyCheck` and
+`test_planfacts_review`: deferrals, a line whose key does not match, a line a later push moved, and one an attribute hides.

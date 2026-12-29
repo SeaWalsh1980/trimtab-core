@@ -596,10 +596,12 @@ class GitHubFacts(Facts):
                     rows.append((start, start + count - 1))
         return tuple(old), tuple(new)
 
-    def outside_diff(self, branch: str, head: str, path: str, line: int) -> bool:
-        """Whether a finding's line lies outside the head side of the diff from the merge-base (E8's deferral)."""
-        _, new = self._hunks("diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-                             f"{self.merge_base(branch)}..{head}", "--", path)
+    def outside_diff(self, commit: str, path: str, line: int) -> bool:
+        """Whether a line of `commit` lies outside the head side of its diff from its merge-base (E8's deferral).
+
+        `--text`, since an attribute the session can write would otherwise print the file as binary, with no hunk."""
+        _, new = self._hunks("diff", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                             f"{self.merge_base_of(commit)}..{commit}", "--", path)
         return not any(start <= line <= end for start, end in new)
 
     def fix_valid(self, branch: str, thread: planreview.Thread, sha: str) -> bool:
