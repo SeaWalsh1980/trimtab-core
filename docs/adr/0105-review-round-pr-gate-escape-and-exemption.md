@@ -200,3 +200,54 @@ when the PR that carries B5 merges.
   pin that carries B5.
 - Repositories with no `secret_scan` job, or no `accounts.agent_git`, can never reach `done`; their PRs are marked
   ready only through the escape.
+
+## Amendment 1: a plan run's loop is recorded, and `status` says when none can be (2026-12-29)
+
+Proposed: decided with the operator in an interactive session on 2026-12-29, accepted when the PR that carries it
+merges. It adds to decisions 4 and 10. Nothing above is rewritten.
+
+**Context.** On 2026-12-29 a plan run in a consuming project, on its `plan/*` branch, had every findings submission
+refused with "this checkout has no review loop to record a submission for", and stopped.
+
+- Cause: the recorders' shared lookup (`review_round_record.checkout`) answered "no loop" for every `plan/*`
+  branch. B2 wrote that exclusion because a plan run has a ledger of its own. That ledger holds the round counts
+  of E11 and E23 and the part's pushes (ADR 0063), never triage, findings or a verdict.
+- No record held the exclusion, and three texts contradict it: ADR 0104's Consequences (plan runs can run the
+  loop), ADR 0107 decision 2 (the reader turns run mode on for a `plan/*` branch) and the instance's RVL-1.
+- Shown on the stopped checkout: the lookup found nothing, and with only the `plan/*` test off it found the right
+  repository, branch and head. The branch's ledger held the session's four commits, made before and after a
+  restart and a base change, under one session, since the commit recorder never had the exclusion. So neither the
+  restart, the compaction nor the base change was the cause.
+- `trimtab review-round status` reported the loop enforced throughout, because it never asked the recorders.
+- The guard also refused a command that only wrote notes from a quoted here-document whose text named a submission.
+
+**Decision.**
+
+1. **The recorders record on `plan/*` as on any branch:** triage, passes, calls and submissions. The plan-run
+   ledger, its recorder and every row E1 to E23 are unchanged and read nothing from this ledger. A ready mark on a
+   `plan/*` PR in a plan run stays with the plan acts (decision 1).
+2. **`status` asks the recorders' own lookup.** A checkout they cannot key, or a branch other than the one they
+   would record, is a problem, so the loop reads as not enforced.
+3. **A `trimtab review-round` call is looked for outside quoted here-document bodies only,** where
+   `outside_quoted_bodies` is sure the shell does not run the body (ADR 0037, amendment of 2026-12-25). In any doubt
+   the whole command is read, as before. Every GitHub, git and push rule still reads the bodies. A submission
+   missed this way (a script in the body that runs one) is not a way through: only the guard writes the ledger, so
+   `submit` answers `recorded: false` and exits 1, and the pass counts as not run.
+
+**Rejected.**
+
+- *Let a submission pass unrecorded on `plan/*`.* No round would be held, so the verdict could never be `done`.
+- *Take the loop out of plan runs.* It changes the instance's rules, and a run would lose the authorship, fix-limit
+  and stuck-finding checks.
+- *Record both in one ledger.* It would touch what E11 and E23 count.
+- *Name `plan/*` in `status` and leave the recorders alone.* An honest report of a loop that still cannot run.
+- *Leave the here-document refusal.* It fails closed, but it stops ordinary notes and protects nothing, by point 3.
+
+**Consequences.**
+
+- A plan run gains one refusal: an eleventh round on its branch.
+- E11 and E23 still count the fixed three passes, so a run whose triage leaves one out must run it as well before
+  its draft opens. The instance's ADR 0055 restates those rows by triage's selection. That is not built here.
+- The loop is bound to one session (ADR 0104 decision 5), so a part stopped before its verdict is resumed in the
+  session that made its commits; in another, the verdict stops.
+- No measurement drove this. The added work on a Skill call is the few git reads every other branch already pays.

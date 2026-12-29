@@ -33,6 +33,7 @@ from pathlib import Path, PurePosixPath
 from trimtab import config as project_config
 from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
 from trimtab import review_triage_config as triage_config
+from trimtab.adapters import bash_writes, review_round_record
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
 from trimtab.planrows import Change, FactsError, plan_branch
 from trimtab.registry import rules_for
@@ -594,6 +595,23 @@ def _managed_layer(platform: str) -> tuple[str, dict | None, str]:
         else (str(MANAGED_SETTINGS), None, "")
 
 
+def _recorder_problems(facts: Facts) -> list[str]:
+    """Why the hooks could record no round for this checkout and branch, asked of the function they key the
+    ledger with, so `status` never calls a loop enforced that nothing can be recorded for (ADR 0105 Amendment 1)."""
+    try:
+        found = review_round_record.checkout(facts.root)
+    except (bash_writes.BashWritesError, OSError) as err:
+        why = type(err).__name__ if isinstance(err, OSError) else str(err)
+        return [f"the recorders cannot read this checkout ({why}), so no round can be recorded"]
+    if found is None:
+        return ["the recorders find no loop in this checkout (they need a branch with a commit), so no round can "
+                "be recorded"]
+    if (found.repo, found.branch) != (facts.repo, facts.branch):
+        return [f"the recorders record {found.branch} of {found.repo}, the checked-out branch, not {facts.branch} "
+                f"of {facts.repo}"]
+    return []
+
+
 def status(facts: Facts, config: Path, environ) -> dict:
     """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live. Reads the
     facts; `reviewround.enforcement_problems` judges them."""
@@ -623,7 +641,8 @@ def status(facts: Facts, config: Path, environ) -> dict:
         recorders_built=RECORDERS_BUILT, ledger_error=ledger_error, settings=data, settings_error=unreadable,
         settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)], layers=layers,
         hook_files=_hook_files(data, environ),
-        base=(roots.code_root().name, found.base_sha) if found is not None else None) + instance_problems
+        base=(roots.code_root().name, found.base_sha) if found is not None else None)
+    problems += instance_problems + _recorder_problems(facts)
     return {"enforced": not problems, "problems": problems}
 
 

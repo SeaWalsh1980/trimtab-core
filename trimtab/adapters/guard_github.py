@@ -1810,8 +1810,7 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
             if appends:
                 ctx.unknown("xargs or parallel appends arguments to gh that this guard cannot read")
             check_gh(rest, ctx)
-        elif not w.dynamic and base == "trimtab" and ctx.strict and ctx.review_calls is not None \
-                and _names_review_round(rest):
+        elif ctx.strict and ctx.review_calls is not None and _is_review_call(w, rest):
             ctx.review_calls.append(_submission(rest, ctx))
         elif not w.dynamic and base == "git":
             if appends:
@@ -1852,8 +1851,10 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
                     break
 
 
-def _names_review_round(rest: list[Word]) -> bool:
+def _is_review_call(word: Word, rest: list[Word]) -> bool:
     """`trimtab [options] review-round ...`: the subcommand is the first word that is not an option."""
+    if word.dynamic or posixpath.basename(word.text) != "trimtab":
+        return False
     word = next((w for w in rest if not w.text.startswith("-")), None)
     return word is not None and not word.dynamic and word.text == "review-round"
 
@@ -1960,8 +1961,17 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
         outside = outside_quoted_bodies(command) if command == ctx.command else command
         if _BUILT_COMMAND_WORD.search(outside):
             ctx.unknown("a command word assembled from a substitution and other characters")
-        for words in passes[0][1] if outside == command else _tokenise(outside):
+        shell_words = passes[0][1] if outside == command else _tokenise(outside)
+        for words in shell_words:
             check_built_word(words, ctx)
+        if outside != command and ctx.review_calls is not None:
+            # A `trimtab review-round` call is looked for only where the shell may run it. One missed here would
+            # only go unrecorded, which `submit` reports: this guard alone writes the ledger (ADR 0105 Amendment
+            # 1). Every other rule still reads the bodies, below. Nothing in `outside` runs text, so no nesting.
+            for words in shell_words:
+                ctx.review_calls += [_submission(words[k + 1:], ctx) for k, w in enumerate(words)
+                                     if _is_review_call(w, words[k + 1:])]
+            ctx = replace(ctx, review_calls=None)
     if ctx.strict and runs_text(command, naive):
         passes.append((False, naive))
     for strict, segs in passes:
