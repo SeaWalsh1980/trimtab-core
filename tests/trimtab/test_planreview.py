@@ -462,26 +462,31 @@ class E23(unittest.TestCase):
         with self.assertRaises(Refusal):
             rv.check_e23(H2, [H1], [H1])
 
-    def test_more_than_five_pre_draft_rounds_refuses(self):
-        six = [str(i) * 40 for i in range(6)]
+    def test_more_than_ten_pre_draft_rounds_refuses(self):
+        eleven = [f"{i:x}" * 40 for i in range(11)]
         with self.assertRaises(Refusal):
-            rv.check_e23(H1, [H1], six)
-        rv.check_e23(H1, [H1], six[:5])
+            rv.check_e23(H1, [H1], eleven)
+        rv.check_e23(H1, [H1], eleven[:10])
+
+    def test_the_reviewed_head_before_a_round_commit_allows(self):
+        rv.check_e23(H2, [H1], [H1], reviewed=H1)
+        with self.assertRaises(Refusal):
+            rv.check_e23(H2, [H3], [H3], reviewed=H1)
 
     def test_rounds_are_counted_by_head_not_by_entry(self):
         rv.check_e23(H1, [H1], [H1] * 9)
 
-    def test_a_sixth_pre_draft_head_refuses_at_its_first_pass(self):
-        five = [str(i) * 40 for i in range(5)]
+    def test_an_eleventh_pre_draft_head_refuses_at_its_first_pass(self):
+        ten = [f"{i:x}" * 40 for i in range(10)]
         with self.assertRaises(Refusal):
-            rv.check_round_start(H4.replace("4", "a"), five)
+            rv.check_round_start("a" * 40, ten)
 
     def test_a_pass_on_a_head_already_in_a_round_allows(self):
-        five = [str(i) * 40 for i in range(5)]
-        rv.check_round_start(five[0], five)
+        ten = [f"{i:x}" * 40 for i in range(10)]
+        rv.check_round_start(ten[0], ten)
 
-    def test_the_fifth_head_allows(self):
-        rv.check_round_start(H1, [str(i) * 40 for i in range(4)])
+    def test_the_tenth_head_allows(self):
+        rv.check_round_start("a" * 40, [f"{i:x}" * 40 for i in range(9)])
 
 
 class NextPart(unittest.TestCase):

@@ -5,17 +5,20 @@ it does not know, a paging limit or a failed read is a `FactsError`, never a sho
 """
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from first_push_fixture import Server
 from gh_fake import FakeGh, path_of, query_of
+from instance_fixture import make_instance
 from test_enforcement_tools import commit, git
 from test_planfacts import BRANCH, FLOWS, INSTANCE, REPO, Pages, facts, pr_row
 from test_scrub import isolate_git
-from trimtab import planfacts, planreview
+from trimtab import planfacts, planreview, reviewround_reader
 from trimtab.capture.sources import GhApi
 from trimtab.enforcement import tools
 from trimtab.planrows import FactsError
@@ -294,6 +297,39 @@ class GitReaders(unittest.TestCase):
 
         self.assertEqual(f.merge_base(BRANCH), self.base)
         self.assertEqual(f.tree_of(self.base), git(self.repo, "rev-parse", f"{self.base}^{{tree}}"))
+
+    def in_instance(self):
+        """The reader runs for real, against an instance of this test's own."""
+        env = mock.patch.dict(os.environ, {"TRIMTAB_INSTANCE": str(make_instance(self.tmp)),
+                                           "CLAUDE_CONFIG_DIR": str(self.tmp / "config")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_triage_selection_is_the_one_the_review_loop_recomputes(self):
+        self.in_instance()
+        loop = reviewround_reader.Facts(self.repo, REPO, BRANCH, "origin/main", self.tmp / "config", git=self.git)
+
+        got = self.facts().triage_selection([self.first, self.second])
+
+        self.assertEqual(got, {h: loop.required(self.base, h) for h in (self.first, self.second)})
+        self.assertIn("code-review", {s for need in got[self.second][0] for s in need.all_of})
+
+    def test_a_moved_local_default_branch_changes_no_verified_selection(self):
+        # A session can write any ref; the base a round is judged from is the server's (SEC-2.5).
+        self.in_instance()
+        git(self.repo, "update-ref", "refs/remotes/origin/main", self.second)
+
+        with self.assertRaises(FactsError):
+            self.facts().triage_selection([self.second])
+        self.assertEqual(set(self.facts().triage_selection([self.second], verified=False)), {self.second})
+
+    def test_a_selection_the_reader_cannot_give_refuses(self):
+        self.in_instance()
+
+        with self.assertRaises(FactsError):
+            self.facts().triage_selection(["f" * 40])
+        with mock.patch.object(planfacts, "TRIAGE_SECONDS", 0.001), self.assertRaises(FactsError):
+            self.facts().triage_selection([self.second])
 
     def test_the_branch_commits_run_oldest_to_newest(self):
         self.assertEqual(list(self.facts().branch_commits(BRANCH)), [self.first, self.second])

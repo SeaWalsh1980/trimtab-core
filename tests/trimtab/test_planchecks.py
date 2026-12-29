@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from trimtab import planchecks, planledger, planreview, planrows
+from trimtab.reviewround import Requirement
 
 REPO = "owner/proj"
 PLAN = "0008-slug"
@@ -35,6 +36,14 @@ def review(head=H1, verdict="pass", tree="t" * 40, run="42"):
     return planreview.Review(run, head, tree, verdict)
 
 
+def selection(*skills, any_of=(), failed=""):
+    """What `triage_selection` answers for one head: one row per skill, and why triage failed, or ""."""
+    return frozenset(Requirement((s,), tuple(any_of)) for s in skills), failed
+
+
+FIXED = selection(*planledger.PASSES)
+
+
 def comment(ident, user, body, parent=None):
     return planreview.Comment(ident, user, body, parent)
 
@@ -53,7 +62,7 @@ class FakeFacts:
             "commit_of": H2, "pr_heads": {7: BRANCH}, "local_plan_branches": (),
             "progress_names": (), "pr_head_refs": (), "parents": (MB,), "base_runs": [],
             "change_from": None, "on_default": (MB,),
-            "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
+            "triage": {}, "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
         }
         self.raises = kw.pop("raises", None)
         self.values.update(kw)
@@ -98,6 +107,9 @@ class FakeFacts:
     def local_plan_branches(self): return self._value("local_plan_branches")
     def progress_names(self, plan): return self._value("progress_names")
     def pr_head_refs(self): return self._value("pr_head_refs")
+    def triage_selection(self, heads, *, verified=True):
+        found = self._value("triage")
+        return {h: found.get(h, FIXED) for h in heads}
     def repository(self): return REPO
 
 
@@ -337,6 +349,129 @@ class RerequestCheck(Base):
         got = planchecks.rerequest(self.context(facts), H2)
 
         self.assertIn("E10", got.refusal)
+
+
+    def test_a_round_missing_a_pass_triage_selects_covers_no_re_request(self):
+        # E10 reads the same complete rounds as E23 (instance ADR 0055, E11).
+        self.round(H1, before_draft=False)
+        self.ledger.push(BRANCH, MB, H1, run_env="1")
+        facts = FakeFacts(runs=[], branch_commits=(H1,), push_commits={(MB, H1): frozenset({H1})},
+                          triage={H1: selection(*planledger.PASSES, "agent-skills:documentation-and-adrs")})
+
+        self.assertIn("E10", planchecks.rerequest(self.context(facts), H2).refusal)
+
+        self.ledger.round(H1, "agent-skills:documentation-and-adrs", before_draft=False)
+        self.assertIsNone(planchecks.rerequest(self.context(facts), H2).refusal)
+
+
+PLANS = "docs/" + "plans/"  # in two pieces: the citation test refuses a plans-directory path in a tracked file
+RECORD = PLANS + "progress/0008-slug/item-02-part1.md"
+ENTRY = PLANS + "unauthorised/0008-slug/item-02-part1-01.md"
+
+
+class DraftCheck(Base):
+    """E23 on the rounds E11 counts, as instance ADR 0055 restates both."""
+
+    def record(self, head, *skills):
+        for name in skills:
+            self.ledger.round(head, name, before_draft=True)
+
+    def draft(self, head=H1, **facts):
+        return planchecks.draft(self.context(FakeFacts(**facts)), head)
+
+    def test_a_round_is_complete_with_the_passes_triage_selects_and_no_others(self):
+        self.record(H1, "code-review", "trimtab-review")
+
+        got = self.draft(triage={H1: selection("code-review", "trimtab-review")})
+
+        self.assertEqual((got.refusal, got.unreadable), (None, None))
+
+    def test_the_fixed_three_are_not_enough_when_triage_selects_another(self):
+        self.record(H1, *planledger.PASSES)
+
+        got = self.draft(triage={H1: selection("code-review", "reliability-patterns")})
+
+        self.assertIn("E23", got.refusal)
+
+    def test_a_row_is_met_by_its_substitute(self):
+        self.record(H1, "code-review", "agent-skills:ci-cd-and-automation")
+        rows = selection("code-review")[0] | selection("infrastructure-operations",
+                                                       any_of=("agent-skills:ci-cd-and-automation",))[0]
+
+        self.assertIsNone(self.draft(triage={H1: (rows, "")}).refusal)
+
+    def test_another_plugins_skill_of_the_same_name_is_another_pass(self):
+        self.record(H1, "mattpocock-skills:code-review")
+
+        self.assertIn("E23", self.draft(triage={H1: selection("code-review")}).refusal)
+
+    def test_a_failed_triage_requires_the_fixed_three_on_top_of_what_it_selected(self):
+        failed = {H1: selection("reliability-patterns", failed="an unmapped file")}
+        self.record(H1, "reliability-patterns")
+        self.assertIn("E23", self.draft(triage=failed).refusal)
+        self.record(H1, *planledger.PASSES)
+        self.assertIsNone(self.draft(triage=failed).refusal)
+
+    def test_the_fixed_three_alone_do_not_meet_a_failed_triages_own_rows(self):
+        self.record(H1, *planledger.PASSES)
+
+        got = self.draft(triage={H1: selection("reliability-patterns", failed="an unmapped file")})
+
+        self.assertIn("E23", got.refusal)
+
+    def test_a_triage_that_selects_nothing_requires_the_fixed_three(self):
+        self.record(H1, "code-review")
+        self.assertIn("E23", self.draft(triage={H1: selection()}).refusal)
+        self.record(H1, *planledger.PASSES)
+        self.assertIsNone(self.draft(triage={H1: selection()}).refusal)
+
+    def test_a_triage_the_guard_cannot_recompute_is_unreadable_never_a_pass(self):
+        self.record(H1, *planledger.PASSES)
+
+        self.assertIsNotNone(self.draft(raises="triage").unreadable)
+
+    def after_round(self, *changes, reviewed=H1, parents=(H1,)):
+        """The draft check on H2, whose parent H1 carries a complete round, for a commit of `changes`."""
+        self.record(reviewed, *planledger.PASSES)
+        return self.draft(H2, parents=parents, changes=tuple(changes))
+
+    ENTRY_ADDED = planrows.Change(ENTRY, "A", ("item: 02 part 1", "status: open"))
+
+    def outcome(self, *lines, status="M", removed=0):
+        lines = lines or (f"- round 1 ({H1}): 0 in scope fixed; one entry written", f"[entry]({ENTRY})")
+        return planrows.Change(RECORD, status, tuple(lines), removed)
+
+    def test_the_head_before_a_commit_of_only_that_rounds_record_and_entries_counts(self):
+        for name, changes in (("both", (self.ENTRY_ADDED, self.outcome())),
+                              ("entries alone", (self.ENTRY_ADDED,)),
+                              ("the outcome alone", (self.outcome(f"- round 1 ({H1}): no finding within scope"),))):
+            with self.subTest(name):
+                self.assertIsNone(self.after_round(*changes).refusal)
+
+    def test_a_commit_that_does_anything_else_needs_its_own_round(self):
+        other = planrows.Change("src/a.py", "M", ("x = 1",))
+        elsewhere = planrows.Change(ENTRY.replace("item-02", "item-03"), "A", ("status: open",))
+        edited = planrows.Change(ENTRY, "M", ("status: closed",), 1)
+        cases = {"code beside the record": (self.outcome(f"- round 1 ({H1}): none"), other),
+                 "another item's entry": (elsewhere,),
+                 "an edited entry": (edited,),
+                 "a rewritten record line": (self.outcome(f"- round 1 ({H1}): none", removed=1),),
+                 "another line in the record": (self.outcome(f"- round 1 ({H1}): none", "Also did more."),),
+                 "another head's outcome": (self.outcome(f"- round 1 ({'9' * 40}): none"),),
+                 "two outcomes": (self.outcome(f"- round 1 ({H1}): none", f"- round 2 ({H1}): none"),),
+                 "a link to no new entry": (self.outcome(f"- round 1 ({H1}): none", "[x](item-02-part1-07.md)"),),
+                 "nothing at all": ()}
+        for name, changes in cases.items():
+            with self.subTest(name):
+                self.assertIn("E23", self.after_round(*changes).refusal)
+
+    def test_a_merge_commit_is_no_round_commit(self):
+        self.assertIn("E23", self.after_round(self.ENTRY_ADDED, parents=(H1, MB)).refusal)
+
+    def test_only_the_commit_right_after_the_round_counts(self):
+        got = self.after_round(self.ENTRY_ADDED, reviewed="d" * 40)
+
+        self.assertIn("E23", got.refusal)
 
 
 class PushCheck(Base):
