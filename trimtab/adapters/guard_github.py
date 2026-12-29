@@ -115,6 +115,11 @@ class Refused(Exception):
     """The command does one of the refused things, or cannot be read where the decision needs it."""
 
 
+class Unreadable(Refused):
+    """The guard cannot tell what the command runs. It is refused too, but nothing says it is a write, so a
+    simpler form of it may be sent and is judged afresh (ADR 0037, amendment 2026-12-29)."""
+
+
 @dataclass(frozen=True)
 class Word:
     text: str          # quotes removed; HOLE where the shell would substitute
@@ -558,6 +563,12 @@ class Ctx:
         """Something the decision needs cannot be read: refused by the quote-aware pass only."""
         if self.strict:
             raise Refused(what)
+
+    def unreadable(self, what: str) -> None:
+        """What the command runs cannot be told: refused by the quote-aware pass only, as `unknown` is, for a
+        rule that judges the command's shape and has seen no write in it."""
+        if self.strict:
+            raise Unreadable(what)
 
     def read_file(self, word: Word) -> str | None:
         t = word.text
@@ -1393,7 +1404,7 @@ def check_git(args: list[Word], before: list[Word], ctx: Ctx) -> None:
         ctx.unknown("configuration on the command defines a git alias, which may stand for a push")
         return
     if sub.dynamic:
-        ctx.unknown("the git command is a shell expansion")
+        ctx.unreadable("the git command is a shell expansion")
         return
     if sub.text in ("send-pack", "http-push", "subtree"):
         ctx.unknown(f"`git {sub.text}` writes remote refs this guard does not read")
@@ -1795,7 +1806,7 @@ def check_built_word(words: list[Word], ctx: Ctx) -> None:
         return
     if (_PUSHY.search(words[first].text) or any(x.dynamic or x.text == "push" for x in words[first + 1:])) \
             and (_PUSHY.search(ctx.command) or _DEFINES_VARS.search(ctx.command)):
-        ctx.unknown("a command word the shell builds is followed by a push or by words it builds")
+        ctx.unreadable("a command word the shell builds is followed by a push or by words it builds")
 
 
 def check_segment(words: list[Word], ctx: Ctx) -> None:
@@ -1811,10 +1822,11 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
                 ctx.unknown("xargs or parallel appends arguments to gh that this guard cannot read")
             check_gh(rest, ctx)
         elif ctx.strict and ctx.review_calls is not None and _is_review_call(w, rest):
-            ctx.review_calls.append(_submission(rest, ctx))
+            if not _asks_help(rest):
+                ctx.review_calls.append(_submission(rest, ctx))
         elif not w.dynamic and base == "git":
             if appends:
-                ctx.unknown("xargs or parallel appends arguments to git that this guard cannot read")
+                ctx.unreadable("xargs or parallel appends arguments to git that this guard cannot read")
             check_git(rest, words[:k], ctx)
         elif not w.dynamic and base == "git-push":  # the binary behind the push subcommand
             check_git([Word("push", False), *rest], words[:k], ctx)
@@ -1832,7 +1844,7 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
                 else:
                     continue
                 if split.dynamic:
-                    ctx.unknown("env -S runs a command built by the shell")
+                    ctx.unreadable("env -S runs a command built by the shell")
                 _runs_script(appends, ctx)
                 judge(split.text, ctx)  # env -S splits its argument into a command
                 break
@@ -1845,7 +1857,7 @@ def check_segment(words: list[Word], ctx: Ctx) -> None:
             for j, x in enumerate(rest):
                 if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", x.text) and j + 1 < len(rest):
                     if rest[j + 1].dynamic:
-                        ctx.unknown("a shell runs a command built by the shell")
+                        ctx.unreadable("a shell runs a command built by the shell")
                     _runs_script(appends, ctx)
                     judge(rest[j + 1].text, ctx)
                     break
@@ -1897,9 +1909,25 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
 
 
 SUBMIT_VALUED = {"--skill", "--file", "--repo", "--branch", "--head", "--base"}
+HELP = {"--help", "-h"}
+
+
+def _asks_help(rest: list[Word]) -> bool:
+    """`... review-round <action> --help`: it prints the usage and does nothing else, so nothing is recorded."""
+    at = next(k for k, w in enumerate(rest) if w.text == "review-round")
+    opts, _ = parse_options(rest[at + 1:], SUBMIT_VALUED, HELP, strict=False)
+    return any(o.name in HELP and o.value is None for o in opts)
 
 
 def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
+    """`_read_submission`, whose refusals say the submission cannot be read: it is no GitHub write."""
+    try:
+        return _read_submission(rest, ctx)
+    except Refused as why:
+        raise Unreadable(str(why)) from why
+
+
+def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
     """`... review-round submit --skill S --file F`: the pass's name and the file's text, or None when the
     command is another action. A skill or file the guard cannot read is refused: the submission is what
     the ledger records."""
@@ -1928,7 +1956,7 @@ def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
 def _runs_script(appends: bool, ctx: Ctx) -> None:
     """A script run behind xargs or parallel takes stdin text (`-I{}` substitutes it into the script)."""
     if appends:
-        ctx.unknown("xargs or parallel feeds stdin into a script that this guard cannot read")
+        ctx.unreadable("xargs or parallel feeds stdin into a script that this guard cannot read")
 
 
 def runs_text(command: str, naive: list[list[Word]]) -> bool:
@@ -1955,12 +1983,12 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
     passes = [(False, naive)] if not ctx.strict else [(True, parsed if parsed is not None else segments(command))]
     if ctx.strict:
         if _ESCAPED_DELIMITER.search(command):
-            ctx.unknown("a here-document's delimiter is spelled with escapes")
+            ctx.unreadable("a here-document's delimiter is spelled with escapes")
         # These two rules refuse what a line looks like, so they skip a body the shell never runs. Only the
         # command as given is read that way: nested text is here because something runs it.
         outside = outside_quoted_bodies(command) if command == ctx.command else command
         if _BUILT_COMMAND_WORD.search(outside):
-            ctx.unknown("a command word assembled from a substitution and other characters")
+            ctx.unreadable("a command word assembled from a substitution and other characters")
         shell_words = passes[0][1] if outside == command else _tokenise(outside)
         for words in shell_words:
             check_built_word(words, ctx)
@@ -1970,7 +1998,7 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
             # 1). Every other rule still reads the bodies, below. Nothing in `outside` runs text, so no nesting.
             for words in shell_words:
                 ctx.review_calls += [_submission(words[k + 1:], ctx) for k, w in enumerate(words)
-                                     if _is_review_call(w, words[k + 1:])]
+                                     if _is_review_call(w, words[k + 1:]) and not _asks_help(words[k + 1:])]
             ctx = replace(ctx, review_calls=None)
     if ctx.strict and runs_text(command, naive):
         passes.append((False, naive))
@@ -1982,6 +2010,29 @@ def judge(command: str, ctx: Ctx, parsed: list[list[Word]] | None = None) -> Non
 
 
 
+
+
+# Text that names a write to a remote, wherever it stands in the command, once quotes and escapes are dropped.
+_NAMES_WRITE = re.compile(r"(?<![A-Za-z0-9_.])(?:git-)?(?:push|send-pack|http-push|subtree|dcommit)(?![A-Za-z0-9_.-])"
+                          r"|(?:api|uploads)\.github\.com", re.I)
+# The gh commands that only read. Any other, `gh api` included, counts as a write here.
+_GH_READS = {(group, verb) for group in ("pr", "issue", "run", "repo", "release", "workflow")
+             for verb in ("view", "list", "diff", "checks", "status")}
+
+
+def _shows_write(command: str, parsed: list[list[Word]]) -> bool:
+    """Whether a command the guard cannot read shows a GitHub write as well. It only picks the message, and errs
+    towards a write: the command is refused either way."""
+    if _NAMES_WRITE.search(re.sub(r"[\"'\\]", "", command)):
+        return True
+    for words in (*parsed, *naive_segments(command)):
+        for k, w in enumerate(words):
+            rest = words[k + 1:]
+            if (w.dynamic and _may_be_gh(rest)) or posixpath.basename(_ASSIGNMENT.sub("", w.text)) == "gh":
+                verbs = tuple(x.text for x in rest if x.dynamic or not x.text.startswith("-"))[:2]
+                if verbs not in _GH_READS:
+                    return True
+    return False
 
 
 def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=None,
@@ -2027,6 +2078,12 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
                        "(docs/adr/0063-the-plan-run-enforcement-gate.md); do not look for another route. "
                        "Only the operator lifts it, by exporting HOOK_ALLOW_GITHUB=1 before launching claude.")
     except Refused as why:
+        if isinstance(why, Unreadable) and not _shows_write(command, parsed):
+            return BLOCK, (f"guard-github: blocked: {why}, so this guard cannot read the command. It shows no GitHub "
+                           "write. You may reissue it in a simpler form, with every command, option and file name "
+                           "written out literally; that form is checked afresh, and a GitHub write in it is refused "
+                           "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md, amendment "
+                           "2026-12-29). If no simpler form passes, stop and report it.")
         return BLOCK, (f"guard-github: blocked: {why}. This is a GitHub write the operator makes "
                        "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md); "
                        "do not look for another route. Only the operator lifts it, by exporting "
