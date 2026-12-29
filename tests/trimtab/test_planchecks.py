@@ -57,7 +57,7 @@ class FakeFacts:
             "open_pr": planrows.PrState(7, True, "2026-11-12T10:00:00Z", "main"),
             "branch_head": H1, "secret_scan": "pass", "runs": [], "comments": [], "merge_base": MB,
             "branch_commits": (), "activity": (),
-            "push_commits": {}, "last_answer": None, "on_default": (), "outside_diff": True,
+            "line_text": {}, "push_commits": {}, "last_answer": None, "on_default": (), "outside_diff": True,
             "fix_valid": True, "changes": (), "register_answer": False, "conflicted": False,
             "commit_of": H2, "pr_heads": {7: BRANCH}, "local_plan_branches": (),
             "progress_names": (), "pr_head_refs": (), "parents": (MB,),
@@ -89,7 +89,8 @@ class FakeFacts:
     def push_commits(self, old, new, base): return self._value("push_commits").get((old, new), frozenset())
     def last_answer(self, branch): return self._value("last_answer")
     def on_default(self, sha): return sha in self._value("on_default")
-    def outside_diff(self, branch, head, path, line): return self._value("outside_diff")
+    def outside_diff(self, commit, path, line): return self._value("outside_diff")
+    def line_text(self, commit, path, line): return self._value("line_text").get((commit, path, line))
     def fix_valid(self, branch, t, sha): return self._value("fix_valid")
     def changes(self, branch, source, head): return self._value("changes")
     def register_answer(self, branch, before, after): return self._value("register_answer")
@@ -215,8 +216,11 @@ class ReadyCheck(Base):
 
     def deferred(self, severity="low", **facts):
         """The ready check where the only finding is answered with the deferral tag and closed by a later run."""
-        runs = [(review(head=H1), [thread(severity=severity)]),
-                (review(head=H1, run="43"), [thread(severity=severity, state="resolved", by=REVIEWER, run="43")])]
+        key = planreview.thread_key("src/a.py", "correctness", "two")
+        runs = [(review(head=H1), [thread(severity=severity, key=key)]),
+                (review(head=H1, run="43"), [thread(severity=severity, key=key, state="resolved", by=REVIEWER,
+                                                    run="43")])]
+        facts.setdefault("line_text", {(H1, "src/a.py", 2): "two"})  # as the first run to list the thread read it
         comments = [comment(11, REVIEWER, "a finding"), comment(13, AGENT, "[deferred] out of scope", parent=11)]
         return planchecks.ready(self.context(self.facts(runs=runs, comments=comments, **facts)), H1)
 
@@ -228,6 +232,12 @@ class ReadyCheck(Base):
 
     def test_a_deferral_on_a_line_the_change_adds_refuses(self):
         self.assertIn("E8", self.deferred(outside_diff=False).refusal)
+
+    def test_a_deferral_whose_line_is_not_the_one_the_finding_names_refuses(self):
+        # The number then belongs to another commit, so the diff says nothing about the finding's line.
+        for text in ({(H1, "src/a.py", 2): "another line"}, {}):
+            with self.subTest(text=text):
+                self.assertIn("E8", self.deferred(outside_diff=True, line_text=text).refusal)
 
     def test_a_high_finding_is_never_deferred(self):
         self.assertIn("E8", self.deferred(severity="high", outside_diff=True).refusal)

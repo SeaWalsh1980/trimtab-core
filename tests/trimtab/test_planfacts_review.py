@@ -404,8 +404,22 @@ class GitReaders(unittest.TestCase):
     def test_the_outside_of_the_diff_is_judged_from_the_merge_base(self):
         f = self.facts()
 
-        self.assertTrue(f.outside_diff(BRANCH, self.second, "src/a.py", 2))
-        self.assertFalse(f.outside_diff(BRANCH, self.second, "src/c.py", 1))
+        self.assertTrue(f.outside_diff(self.second, "src/a.py", 2))
+        self.assertFalse(f.outside_diff(self.second, "src/c.py", 1))
+
+    def test_a_line_is_judged_in_the_commit_the_finding_is_anchored_on(self):
+        added = commit(self.repo, "src/a.py", "one\ntwo\nnew\nthree\n")
+        commit(self.repo, "src/a.py", "zero\nzero\none\ntwo\nnew\nthree\n")  # the added line is now line 5
+
+        self.assertFalse(self.facts().outside_diff(added, "src/a.py", 3))
+
+    def test_an_attribute_hides_no_added_line(self):
+        added = commit(self.repo, "src/a.py", "one\ntwo\nnew\nthree\n")
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        for value in ("-diff", "binary"):
+            (self.repo / ".git" / "info" / "attributes").write_text(f"*.py {value}\n")
+            with self.subTest(value):
+                self.assertFalse(self.facts().outside_diff(added, "src/a.py", 3))
 
 
 class LastAnswer(unittest.TestCase):
