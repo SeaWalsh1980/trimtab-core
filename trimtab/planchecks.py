@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from trimtab import planledger, planreview, planrows
+from trimtab import planledger, planreview, planrows, reviewround
 from trimtab.planrows import Change, FactsError, Refusal
 
 
@@ -120,6 +120,23 @@ def _ledger_pushes(ctx: Context, merge_base: str) -> list[planreview.LedgerPush]
         commits = ctx.facts.push_commits(event["old"], event["new"], merge_base)
         out.append(planreview.LedgerPush(event["old"], event["new"], event["run"], frozenset(commits)))
     return out
+
+
+def complete_rounds(ctx: Context, heads: Sequence[str]) -> list[str]:
+    """Which of `heads` carry a complete round: every pass triage selects for that head ran on it (E11).
+
+    The selection is recomputed here from each head's diff. Heads no pass was recorded on are not asked about,
+    so a part with no round starts no reader."""
+    recorded = [h for h in ctx.ledger.round_heads() if h in set(heads)]
+    if not recorded:
+        return []
+    found = ctx.facts.triage_selection(recorded)
+    return ctx.ledger.complete_rounds({h: reviewround.widened(*found[h]) for h in recorded})
+
+
+def is_pass(ctx: Context, head: str, skill: str) -> bool:
+    """Whether `skill` is a pass of a round on `head` (E11): one triage selects there, or a substitute for one."""
+    return reviewround.selects(reviewround.widened(*ctx.facts.triage_selection([head], verified=False)[head]), skill)
 
 
 # ---- the ready mark: E5, E7, E8, E9, E19 -------------------------------------------------------
@@ -236,7 +253,8 @@ def rerequest(ctx: Context, head: str) -> Verdict:
         planreview.check_e6(head, [r for r, _ in runs], reran)
 
         merge_base = ctx.facts.merge_base(ctx.branch)
-        planreview.check_e10(list(ctx.facts.branch_commits(ctx.branch)), ctx.ledger.complete_rounds(),
+        commits = list(ctx.facts.branch_commits(ctx.branch))
+        planreview.check_e10(commits, complete_rounds(ctx, commits),
                              ctx.facts.last_answer(ctx.branch), _ledger_pushes(ctx, merge_base))
 
     return _verdict(body, notes)
@@ -342,21 +360,25 @@ def resume(ctx: Context, head: str, *, scope_ok: bool) -> Verdict:
     return _verdict(body, notes)
 
 
-# ---- opening the draft PR: E23, and a round starting: E23's sixth-round refusal ----------------
+# ---- opening the draft PR: E23, and a round starting: E23's eleventh-round refusal -------------
 
 def draft(ctx: Context, head: str) -> Verdict:
-    """E23: opening a PR from `plan/*` needs a complete round on the exact head, and at most five
-    pre-draft rounds."""
+    """E23: opening a PR from `plan/*` needs a complete round on the exact head, or on its parent where the head
+    only adds that round's outcome and register entries, and at most ten pre-draft rounds."""
     notes = _Notes()
 
     def body() -> None:
-        planreview.check_e23(head, ctx.ledger.complete_rounds(), ctx.ledger.pre_draft_heads())
+        parents = ctx.facts.parents(head)
+        reviewed = parents[0] if len(parents) == 1 and planrows.round_commit(
+            ctx.facts.change_from(parents[0], head), ctx.branch, parents[0]) else None
+        judged = [head] if reviewed is None else [head, reviewed]
+        planreview.check_e23(head, complete_rounds(ctx, judged), ctx.ledger.pre_draft_heads(), reviewed)
 
     return _verdict(body, notes)
 
 
 def round_start(ctx: Context, head: str) -> Verdict:
-    """E23's other half: a sixth pre-draft round refuses at its first pass (E11's PreToolUse)."""
+    """E23's other half: an eleventh pre-draft round refuses at its first pass (E11's PreToolUse)."""
     notes = _Notes()
 
     def body() -> None:

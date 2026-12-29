@@ -1,9 +1,10 @@
-"""E11's review recorder and E23's sixth-round refusal, a branch of guard-paths (ADR 0063 §5).
+"""E11's review recorder and E23's eleventh-round refusal, a branch of guard-paths (ADR 0063 §5, Amendment 9).
 
-A PostToolUse hook on the Skill tool appends a `round` entry to the part's ledger when
-`trimtab-review`, `security-review` or `code-review` completes, naming the checkout's `HEAD` at the
-call. A PreToolUse one refuses a sixth pre-draft round at its first pass. A pass run any other way —
-a slash command the operator types, a pass run by hand — records nothing, so it counts for nothing.
+A PostToolUse hook on the Skill tool appends a `round` entry to the part's ledger when a pass that
+`review-triage` selects for the checkout's `HEAD` completes, naming that head and the skill's full
+name. The guard recomputes the selection; it never asks the session. A PreToolUse one refuses an
+eleventh pre-draft round at its first pass. A pass run any other way — a slash command the operator
+types, a pass run by hand — records nothing, so it counts for nothing.
 
 This lives in guard-paths rather than a hook of its own because the manifest's "Guard" owner names
 only `guard-paths.sh` and `guard-github.sh` (ADR 0063 §2), so a new hook file could never show its
@@ -21,21 +22,11 @@ import sys
 from pathlib import Path
 
 from trimtab import planacts, planguard, planledger, planrows
+from trimtab.adapters.review_round_record import skill_name
 
 ALLOW, BLOCK = 0, 2
 DEADLINE = 6  # seconds, inside the hook's own 10 (ADR 0063 Amendment 1)
 EVENTS = ("PreToolUse", "PostToolUse")
-
-
-def pass_name(skill: object) -> str | None:
-    """The review pass a Skill call runs, or None. A plugin prefix (`plugin:code-review`), a leading
-    slash and arguments (`code-review ultra`) all name the same pass."""
-    if not isinstance(skill, str) or not skill.strip():
-        return None
-    word = skill.strip().split()[0].lstrip("/")
-    if ":" in word:
-        word = word.rpartition(":")[2]
-    return word if word in planledger.PASSES else None
 
 
 def failed(payload: dict) -> bool:
@@ -54,7 +45,7 @@ def decide(payload: dict, support=None) -> tuple[int, str]:
     """(exit code, message) for one Skill call. A call on no plan part reads nothing and allows."""
     if payload.get("tool_name") != "Skill" or payload.get("hook_event_name") not in EVENTS:
         return ALLOW, ""
-    name = pass_name((payload.get("tool_input") or {}).get("skill"))
+    name = skill_name((payload.get("tool_input") or {}).get("skill"))
     if name is None:
         return ALLOW, ""
     if payload["hook_event_name"] == "PostToolUse" and failed(payload):
@@ -80,7 +71,7 @@ def decide(payload: dict, support=None) -> tuple[int, str]:
                        "cannot be recorded, so E11 could not count the round (ADR 0063 §5)")
     try:
         if payload["hook_event_name"] == "PreToolUse":
-            planacts.round_starting(found, branch, head)
+            planacts.round_starting(found, branch, head, name)
         else:
             planacts.round_recorded(found, branch, head, name)
     except planrows.Refusal as why:

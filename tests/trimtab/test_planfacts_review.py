@@ -4,6 +4,7 @@ gh is faked (TST-2); git is real, in temporary repositories. Every reader fails 
 it does not know, a paging limit or a failed read is a `FactsError`, never a shorter list.
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -311,7 +312,9 @@ class GitReaders(unittest.TestCase):
 
         got = self.facts().triage_selection([self.first, self.second])
 
-        self.assertEqual(got, {h: loop.required(self.base, h) for h in (self.first, self.second)})
+        with contextlib.chdir(self.repo):  # as the reader runs: triage refuses to judge the tree it is loaded from
+            want = {h: loop.required(self.base, h) for h in (self.first, self.second)}
+        self.assertEqual(got, want)
         self.assertIn("code-review", {s for need in got[self.second][0] for s in need.all_of})
 
     def test_a_moved_local_default_branch_changes_no_verified_selection(self):

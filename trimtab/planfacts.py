@@ -18,7 +18,10 @@ Choices the rows leave open:
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -26,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from trimtab import actions, planreview, planscope
+from trimtab import actions, planreview, planscope, reviewround, roots
 from trimtab.actions import ActionsError, Job
 from trimtab.capture.ghapi import GhApi, NotFound, SourceError
 from trimtab.enforcement.tools import Git, ToolError
@@ -46,6 +49,8 @@ COMMENT_LIMIT = 2000  # review comments one PR reads; past it, an error
 PR_LIMIT = 2000  # pull requests in one repository, every state (§6's part numbers)
 PR_PAGES_AT_ONCE = 8  # pages of them in flight, so a first push fits the guard's deadline (Amendment 7)
 MERGEABLE_WAITS = 3  # GitHub computes `mergeable` lazily: a null is asked again
+# The triage recompute's share of a guard's 6 s. Measured at 0.3 s to start and 0.05 s a head (ADR 0063 Amendment 9).
+TRIAGE_SECONDS = 3.0
 HUNK = re.compile(r"^@@ -(?P<old>[0-9]+)(,(?P<old_count>[0-9]+))? \+(?P<new>[0-9]+)(,(?P<new_count>[0-9]+))? @@")
 
 
@@ -533,6 +538,34 @@ class GitHubFacts(Facts):
         A branch that is not on the remote has no merge-base to read here; a caller that must judge the
         push creating it asks `merge_base_of` for the commit being sent instead."""
         return self.merge_base_of(self.branch_sha(branch))
+
+    def triage_selection(self, heads: Sequence[str], *, verified: bool = True
+                         ) -> dict[str, tuple[frozenset[reviewround.Requirement], str]]:
+        """Each head's rows as triage selects them for its diff from the merge-base, and why triage failed, or "".
+
+        Recomputed from git by the review loop's own reader (`reviewround_reader.Facts.required`), in a process of
+        its own because the rule corpus is YAML and this hook runs without site-packages (ADR 0105 decision 9).
+        Nothing the session says takes part. `verified` measures from the server's default-branch head, which
+        every decision needs. The recorder passes False: what it records counts for nothing until a decision
+        recomputes the selection, and a pass must not go unrecorded because the default branch moved."""
+        base = self.default_sha() if verified else f"origin/{self.default_branch()}"
+        code = roots.code_root()
+        argv = [sys.executable, "-I", "-B", "-X", "pycache_prefix=/dev/null/trimtab",
+                str(code / "hooks" / "run_module.py"), str(code), "trimtab.planrounds_reader", self.repo, base, *heads]
+        try:
+            done = subprocess.run(argv, cwd=self._checkout, capture_output=True, text=True, timeout=TRIAGE_SECONDS,
+                                  check=False)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise FactsError(f"the review passes triage selects could not be read ({type(err).__name__})") from err
+        if done.returncode != 0:
+            why = (done.stderr.strip().splitlines() or [f"exit {done.returncode}"])[-1][:300]
+            raise FactsError(f"the review passes triage selects could not be read: {why}")
+        try:
+            body = json.loads(done.stdout)
+            return {h: (frozenset(reviewround.Requirement(tuple(a), tuple(b)) for a, b in body[h]["required"]),
+                        str(body[h]["failed"])) for h in heads}
+        except (ValueError, KeyError, TypeError) as err:
+            raise FactsError("the review passes triage selects came back in an unexpected shape") from err
 
     def parents(self, rev: str) -> tuple[str, ...]:
         """A commit's parents, as git lists them, so §5a can tell a merge of the default branch."""

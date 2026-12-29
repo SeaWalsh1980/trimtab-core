@@ -136,7 +136,7 @@
       }
     },
     "E11": {
-      "row_sha256": "42a4e44c4d66541865ab242f12bdee6bf50f1130554ca512be8725fdfabdeb6d",
+      "row_sha256": "3ed72885af76f3bc23aff3dcd25bbafb678bdd40670054c6dece37359f6c74f1",
       "hooks": [
         {
           "file": "guard-paths.sh",
@@ -151,7 +151,7 @@
         "test_plan_review_record.Recorder.test_a_head_that_cannot_be_read_blocks",
         "test_plan_review_record.Recorder.test_a_result_that_says_nothing_about_an_error_still_records",
         "test_plan_review_record.Recorder.test_a_round_after_the_pr_opened_is_not_a_pre_draft_round",
-        "test_plan_review_record.Recorder.test_a_sixth_pre_draft_round_refuses_at_its_first_pass"
+        "test_plan_review_record.Recorder.test_an_eleventh_pre_draft_round_refuses_at_its_first_pass"
       ],
       "decision": {
         "function": "trimtab.adapters.plan_review_record:decide",
@@ -441,7 +441,7 @@
       }
     },
     "E23": {
-      "row_sha256": "2ab06f88957188b1004aa168821543635f60c528bbf4055a98024c0618e4f7a0",
+      "row_sha256": "0ab81f84eac6402c3409a65144a7a21ff950a6b8d44c6bc5ac020475d93408f5",
       "hooks": [
         {
           "file": "guard-github.sh",
@@ -459,7 +459,7 @@
         "test_guard_github_plan_acts.TheDraftPr.test_opening_the_pr_needs_a_complete_round_on_the_head",
         "test_planacts.FailClosedArms.test_a_failed_read_refuses_each_act_that_needs_it",
         "test_planacts.Rounds.test_opening_the_draft_needs_a_complete_round_on_the_head",
-        "test_planreview.E23.test_more_than_five_pre_draft_rounds_refuses",
+        "test_planreview.E23.test_more_than_ten_pre_draft_rounds_refuses",
         "test_planreview.E23.test_no_round_on_the_exact_head_refuses"
       ],
       "decision": {
