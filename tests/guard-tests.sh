@@ -3600,7 +3600,7 @@ tg 0 "sh -c 'gh pr view 1'"                              'a shell script without
 tg 0 'env FOO=1 gh pr create --draft --title t'          'env with an assignment still reads gh'
 tg 0 "env -S 'gh pr create --draft --title t'"
 
-# --- a command it cannot read stays refused, help on review-round passes (ADR 0037, 2026-12-29) ---
+# --- a command it cannot read stays refused, help on review-round passes (ADR 0037) ---
 tg 0 'trimtab review-round submit --help'
 tg 0 'trimtab review-round submit -h'
 tg 2 'trimtab review-round submit --bogus'                'any other unknown option of a submission'

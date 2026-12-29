@@ -47,6 +47,16 @@ class Unreadable(Messages):
             with self.subTest(cmd):
                 self.assertIn(REISSUE, self.message(cmd))
 
+    def test_a_tool_run_from_a_path_held_in_a_variable_may_be_reissued_with_the_path_written_out(self):
+        venv = 'VENV="$(git rev-parse --git-common-dir)/../.venv/bin"\n'
+
+        for cmd in (f'{venv}"$VENV/ruff" check "$F"', f'{venv}"$VENV/ruff" check tests && "$VENV/pytest" -q "$T"'):
+            with self.subTest(cmd):
+                text = self.message(cmd)
+                self.assertIn(REISSUE, text)
+                self.assertNotIn(WRITE, text)
+        self.allowed("/srv/proj/.venv/bin/ruff check tests", git=ON_MAIN, facts=NoFacts())
+
     def test_a_submission_it_cannot_read_is_not_called_a_github_write(self):
         for cmd in ("trimtab review-round submit --skill $PASS --file f.md",
                     "trimtab review-round submit --skill code-review", "trimtab review-round submit --bogus"):
