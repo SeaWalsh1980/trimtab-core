@@ -1,4 +1,4 @@
-"""The review loop's recorders outside plan runs (ADR 0104 decisions 1, 3-5; ADR 0105 B1-B2).
+"""The review loop's recorders (ADR 0104 decisions 1, 3-5; ADR 0105 B1-B2).
 
 A branch of guard-paths on the Skill tool, after the plan-run recorder (`plan_review_record`):
 
@@ -10,8 +10,9 @@ A branch of guard-paths on the Skill tool, after the plan-run recorder (`plan_re
 Also the checkout facts the other recorders key the ledger by (`checkout`), used by guard-github for
 `trimtab review-round` calls and submissions and by bash-writes for commits.
 
-Only on a branch of a checkout whose one GitHub remote is origin, and never on `plan/*` (plan runs keep their
-own ledger, ADR 0063). Standard library only: the hook runs Python with `-I -S` (ENG-3). Fails closed: a round
+Only on a branch of a checkout whose one GitHub remote is origin, `plan/*` included (ADR 0105 Amendment 1): a
+plan run runs this loop too, and its own ledger, which counts E11's and E23's rounds (ADR 0063), is written apart
+by `plan_review_record`. Standard library only: the hook runs Python with `-I -S` (ENG-3). Fails closed: a round
 that cannot be recorded blocks the call.
 """
 
@@ -23,7 +24,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from trimtab import planrows, reviewround_repo
+from trimtab import reviewround_repo
 from trimtab.adapters import bash_writes
 from trimtab.guardstate import config_dir
 from trimtab.reviewround_ledger import Ledger, LedgerError, utc_now
@@ -44,14 +45,14 @@ class Checkout:
 
 def checkout(where: Path, seconds: float = GIT_SECONDS) -> Checkout | None:
     """The repository, branch and head the ledger is keyed by, or None where there is no loop: no
-    repository, a detached or unborn HEAD, no GitHub remote, a choice between remotes, or a `plan/*`
-    branch. A git that cannot answer raises BashWritesError."""
+    repository, a detached or unborn HEAD, no GitHub remote, or a choice between remotes. A git that cannot
+    answer raises BashWritesError. `status` asks this too, so it reports a checkout nothing can be recorded for."""
     root = bash_writes.find_root(str(where))
     if root is None:
         return None
     repo = bash_writes.Repo(root, bash_writes.Deadline(seconds))
     branch, head = repo.branch(), repo.head()
-    if not branch or head is None or planrows.plan_branch(branch):
+    if not branch or head is None:
         return None
     try:
         name = repo.github_repo()
