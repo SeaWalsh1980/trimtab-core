@@ -509,7 +509,8 @@ class GitHubFacts(Facts):
         return self.merge_base_of(self.branch_sha(branch))
 
     def possible_passes(self) -> frozenset[str] | None:
-        """Every skill triage could select for some diff: the fixed passes and all the instance's table names.
+        """Every skill triage could select for some diff: those its own fixed rows name and all the instance's
+        table names.
         None where the table cannot be read, so the caller asks triage itself."""
         try:
             return reviewround.FALLBACK_PASSES | review_triage_config.possible_skills(roots.instance_root())

@@ -10,11 +10,12 @@ instance's decision record that trimtab-core ADR 0063 designs against).
 
 A round first runs `/review-triage` on the branch's current head, then every pass it selects for that
 head, in parallel, folded into one report. Call each pass through the Skill tool by the name triage
-gives, plugin prefix included: the guard records no other call. When triage fails or selects nothing,
-run `/trimtab-review`, `/security-review` and `/code-review` on top of anything it did select. The
-guard works out the selection itself from the head's diff, so a round with a selected pass left out
-is incomplete, whatever the report says. A selected pass this session cannot run, because its skill
-is not installed, is a stop unless triage names a substitute that is.
+gives, plugin prefix included: the guard records no other call. Triage alone decides the passes: add
+none and leave none out. When it fails or selects nothing, that is a stop: name its reason in the
+report. The guard works out the selection itself from the head's diff, so a round with a selected
+pass left out, or on a head where triage fails, is incomplete, whatever the report says. A selected
+pass this session cannot run, because its skill is not installed, is a stop unless triage names a
+substitute that is.
 
 A pass that fails or returns nothing usable is named in the report, and the round is incomplete
 until it runs. Run a failed pass again once on the same head; a second failure there is a stop.

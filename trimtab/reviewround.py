@@ -272,7 +272,7 @@ def submission_digest(items: Sequence[Mapping]) -> str:
 def widened(required: frozenset[str | Requirement], triage_failed: str) -> frozenset[str | Requirement]:
     """What a round must run: triage's rows, and the fixed passes on top where triage failed or selected none
     (ADR 0107). Only ever widened, so a failed triage never asks for less review than a clean one (SEC-2.5).
-    The plan-run guard reads it too (ADR 0063 Amendment 9)."""
+    A plan run does not use it: there a failed triage completes no round (ADR 0063 Amendment 9)."""
     return required | FALLBACK_PASSES if triage_failed or not required else required
 
 

@@ -125,14 +125,15 @@ def _ledger_pushes(ctx: Context, merge_base: str) -> list[planreview.LedgerPush]
 def complete_rounds(ctx: Context, heads: Sequence[str]) -> list[str]:
     """Which of `heads` carry a complete round: every pass triage selects for that head ran on it (E11).
 
-    The selection is recomputed here from each head's diff. Heads no pass was recorded on are not asked about,
-    so a part with no round starts no reader."""
+    The selection is recomputed here from each head's diff. Triage alone says what a round is: on a head where it
+    fails or selects nothing no round is complete, and no other pass stands in for it (Amendment 9). Heads no pass
+    was recorded on are not asked about, so a part with no round starts no reader."""
     asked = set(heads)
     recorded = [h for h in ctx.ledger.round_heads() if h in asked]
     if not recorded:
         return []
     found = ctx.facts.triage_selection(recorded)
-    return ctx.ledger.complete_rounds({h: reviewround.widened(*found[h]) for h in recorded})
+    return ctx.ledger.complete_rounds({h: rows for h, (rows, failed) in found.items() if not failed})
 
 
 def is_pass(ctx: Context, head: str, skill: str, *, verified: bool) -> bool:
@@ -143,8 +144,8 @@ def is_pass(ctx: Context, head: str, skill: str, *, verified: bool) -> bool:
     possible = ctx.facts.possible_passes()
     if possible is not None and not reviewround.selects(possible, skill):
         return False
-    found = ctx.facts.triage_selection([head], verified=verified)[head]
-    return reviewround.selects(reviewround.widened(*found), skill)
+    rows, _ = ctx.facts.triage_selection([head], verified=verified)[head]
+    return reviewround.selects(rows, skill)
 
 
 # ---- the ready mark: E5, E7, E8, E9, E19 -------------------------------------------------------

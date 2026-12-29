@@ -22,7 +22,7 @@ from trimtab.reviewround_ledger import SKILL
 
 VERSION = 1
 SUBDIR = "plan-runs"
-# The passes a round needs on top of its rows when triage fails or selects none (ADR 0107).
+# The skills triage's own fixed rows name. A round needs one only where triage selects it (ADR 0063 Amendment 9).
 PASSES = ("trimtab-review", "security-review", "code-review")
 EVENT_TYPES = ("push", "round", "draft", "rerequest", "stop", "conflict")
 SHA = re.compile(r"[0-9a-f]{40}")

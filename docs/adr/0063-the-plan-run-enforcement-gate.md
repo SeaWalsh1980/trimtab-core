@@ -1856,10 +1856,11 @@ without a pass triage had selected.
 
 1. **E11: a round is what triage selects for that head.** It is complete when every pass triage selects for that exact
    head, at least one, has run and returned on it; a row is met by the skills it names or by one of its substitutes. The
-   guard recomputes the selection from the head's diff and takes nothing from the session. Where triage fails or selects
-   nothing, the three fixed passes are required on top of whatever it did select (ADR 0107).
+   guard recomputes the selection from the head's diff and takes nothing from the session. Triage alone decides: where
+   it fails or selects nothing, no round on that head is complete and the run stops. The review loop outside a plan run
+   keeps ADR 0107's fallback.
 2. **One copy of the logic.** `planrounds_reader` prints what `reviewround_reader.Facts.required` returns, in a process
-   of its own, since a hook's interpreter has no PyYAML (ADR 0105 decision 9). The widening, the matching of a skill to a
+   of its own, since a hook's interpreter has no PyYAML (ADR 0105 decision 9). The matching of a skill to a
    row and the list of passes still to run are functions of `reviewround` that the review loop and this guard both call.
 3. **The recorder records any selected pass**, by the skill's full name. Any other skill records nothing. A plugin's
    skill of the same name as another's is a different pass, as in the review loop.
@@ -1884,6 +1885,10 @@ round's refusal is a decision, so it uses the server's head.
 
 **Options rejected.**
 
+- *Require the three fixed passes when triage fails, as ADR 0107 does.* An earlier commit of this change did. It makes
+  every run depend on three skills triage did not choose, and the operator wants triage to be the only thing that does.
+- *Accept the rows a failed triage did resolve.* They are known to be incomplete, so a round could pass with a review
+  the change needs left out.
 - *Take the selection from the triage report.* The session writes it.
 - *Store the selection in the ledger when the first pass is recorded.* It would be a second fact to keep true, and one
   made from the local copy of the default branch.
@@ -1904,6 +1909,10 @@ A larger repository was not measured.
 - Each completed call on a `plan/*` branch of a skill the triage table names, or of a fixed pass, now costs the reader
   and one GitHub read. A call before a pass costs neither until ten heads have rounds. Any other skill is answered from
   the table alone, so a reader that fails does not refuse it; where the table cannot be read, triage is asked.
+- **A failed triage stops the run**, for example on a file it cannot classify. One of this repository's last eight
+  merges would have failed it (2026-12-29). The operator mends the triage table or the declaration, and the run goes on.
+- Triage's own fixed rows still name `code-review`, `trimtab-review` and `security-review`, with no substitute. A base
+  or instance that drops one of those skills has to change those rows first.
 - **A row whose only skill cannot run in the session can never be met**, so its round never completes. The run stops, and
   the operator installs the skill or names a substitute in the instance's triage table.
 - A ledger holding a pass outside the fixed three is refused by a base from before this change, so moving the base back
