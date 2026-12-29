@@ -98,12 +98,13 @@ class Recorder(unittest.TestCase):
 
         self.assertEqual(self.recorded(), ["b"])
 
-    def test_a_failed_triage_still_records_the_fixed_three(self):
-        facts = FakeFacts(open_pr=None, triage={H1: selection(failed="no config")})
+    def test_a_failed_triage_adds_no_pass_of_its_own(self):
+        facts = FakeFacts(open_pr=None, triage={H1: selection("reliability-patterns", failed="an unmapped file")})
 
-        recorder.decide(payload(skill="security-review"), self.support(facts))
+        for spelt in ("security-review", "reliability-patterns"):
+            recorder.decide(payload(skill=spelt), self.support(facts))
 
-        self.assertEqual(self.recorded(), ["security-review"])
+        self.assertEqual(self.recorded(), ["reliability-patterns"])
 
     def test_a_selection_that_cannot_be_recomputed_blocks(self):
         code, _ = recorder.decide(payload(), self.support(FakeFacts(open_pr=None, raises="triage")))

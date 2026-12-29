@@ -382,25 +382,27 @@ class DraftCheck(Base):
 
         self.assertIn("E23", self.draft(triage={H1: selection("code-review")}).refusal)
 
-    def test_a_failed_triage_requires_the_fixed_three_on_top_of_what_it_selected(self):
-        failed = {H1: selection("reliability-patterns", failed="an unmapped file")}
-        self.record(H1, "reliability-patterns")
-        self.assertIn("E23", self.draft(triage=failed).refusal)
-        self.record(H1, *planledger.PASSES)
-        self.assertIsNone(self.draft(triage=failed).refusal)
-
-    def test_the_fixed_three_alone_do_not_meet_a_failed_triages_own_rows(self):
-        self.record(H1, *planledger.PASSES)
+    def test_no_round_is_complete_where_triage_fails_whatever_ran(self):
+        # Triage alone says what a round is, so nothing stands in for it when it fails.
+        self.record(H1, "reliability-patterns", *planledger.PASSES)
 
         got = self.draft(triage={H1: selection("reliability-patterns", failed="an unmapped file")})
 
         self.assertIn("E23", got.refusal)
 
-    def test_a_triage_that_selects_nothing_requires_the_fixed_three(self):
-        self.record(H1, "code-review")
-        self.assertIn("E23", self.draft(triage={H1: selection()}).refusal)
+    def test_no_round_is_complete_where_triage_selects_nothing(self):
         self.record(H1, *planledger.PASSES)
-        self.assertIsNone(self.draft(triage={H1: selection()}).refusal)
+
+        self.assertIn("E23", self.draft(triage={H1: selection()}).refusal)
+
+    def test_a_head_whose_triage_failed_does_not_undo_another_heads_round(self):
+        # H2 is the head before the round commit H1, whose own triage fails.
+        self.record(H2, *planledger.PASSES)
+        self.record(H1, "code-review")
+
+        got = self.draft(H1, parents=(H2,), changes=(self.ENTRY_ADDED,), triage={H1: selection(failed="no config")})
+
+        self.assertIsNone(got.refusal)
 
     def test_a_triage_the_guard_cannot_recompute_is_unreadable_never_a_pass(self):
         self.record(H1, *planledger.PASSES)
