@@ -62,7 +62,7 @@ class FakeFacts:
             "commit_of": H2, "pr_heads": {7: BRANCH}, "local_plan_branches": (),
             "progress_names": (), "pr_head_refs": (), "parents": (MB,),
             "change_from": None, "on_default": (MB,),
-            "triage": {}, "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
+            "triage": {}, "possible": None, "local_triage": None, "default_branch": "main", "failing_heads": set(), "facts_run_heads": set(), "pushes": [],
         }
         self.raises = kw.pop("raises", None)
         self.values.update(kw)
@@ -106,8 +106,10 @@ class FakeFacts:
     def progress_names(self, plan): return self._value("progress_names")
     def pr_head_refs(self): return self._value("pr_head_refs")
     def triage_selection(self, heads, *, verified=True):
-        found = self._value("triage")
+        local = self.values["local_triage"]  # what a moved local default branch would make of it, or None
+        found = self._value("triage") if verified or local is None else local
         return {h: found.get(h, FIXED) for h in heads}
+    def possible_passes(self): return self._value("possible")
     def repository(self): return REPO
 
 

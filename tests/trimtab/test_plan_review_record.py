@@ -110,6 +110,14 @@ class Recorder(unittest.TestCase):
 
         self.assertEqual((code, self.recorded()), (BLOCK, []))
 
+    def test_a_skill_the_triage_table_never_names_needs_no_selection(self):
+        facts = FakeFacts(open_pr=None, raises="triage", possible=frozenset({"code-review", "reliability-patterns"}))
+
+        self.assertEqual(recorder.decide(payload(skill="plan-item"), self.support(facts)), (ALLOW, ""))
+        for named in ("reliability-patterns", "code-review:code-review"):
+            with self.subTest(named):
+                self.assertEqual(recorder.decide(payload(skill=named), self.support(facts))[0], BLOCK)
+
     def test_a_round_after_the_pr_opened_is_not_a_pre_draft_round(self):
         code, _ = recorder.decide(payload(skill="security-review"), self.support(FakeFacts()))
 
@@ -189,6 +197,19 @@ class Recorder(unittest.TestCase):
                                   self.support(FakeFacts(open_pr=None), head="a" * 40))
 
         self.assertEqual(code, ALLOW)
+
+    def test_a_moved_local_default_branch_does_not_hide_an_eleventh_round(self):
+        for n in range(10):
+            self.ledger().round(f"{n}" * 40, "code-review", before_draft=True)
+        head = "a" * 40
+        facts = FakeFacts(open_pr=None, triage={head: selection("reliability-patterns")},
+                          local_triage={head: selection("code-review")})
+
+        code, message = recorder.decide(payload(event="PreToolUse", skill="reliability-patterns"),
+                                        self.support(facts, head=head))
+
+        self.assertEqual(code, BLOCK)
+        self.assertIn("E23", message)
 
     def test_an_eleventh_pre_draft_round_refuses_at_its_first_pass(self):
         ledger = self.ledger()

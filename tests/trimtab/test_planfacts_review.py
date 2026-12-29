@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from unittest import mock
 from first_push_fixture import Server
 from gh_fake import FakeGh, path_of, query_of
 from instance_fixture import make_instance
+from review_triage_fixture import text as triage_table
 from test_enforcement_tools import commit, git
 from test_planfacts import BRANCH, FLOWS, INSTANCE, REPO, Pages, facts, pr_row
 from test_scrub import isolate_git
@@ -315,6 +317,32 @@ class GitReaders(unittest.TestCase):
             want = {h: loop.required(self.base, h) for h in (self.first, self.second)}
         self.assertEqual(got, want)
         self.assertIn("code-review", {s for need in got[self.second][0] for s in need.all_of})
+
+    def test_the_possible_passes_are_the_fixed_three_and_every_skill_the_table_names(self):
+        self.in_instance()
+        table = Path(os.environ["TRIMTAB_INSTANCE"]) / "review-triage.json"
+        table.write_text(triage_table())
+
+        got = self.facts().possible_passes()
+
+        self.assertLessEqual({"code-review", "trimtab-review", "security-review", "dependency-management",
+                              "agent-skills:ci-cd-and-automation"}, got)
+        self.assertNotIn("plan-item", got)
+
+    def test_a_table_that_cannot_be_read_names_no_possible_passes_at_all(self):
+        # None is "cannot tell", so the caller asks triage itself; an empty answer would skip a real pass.
+        self.in_instance()
+        (Path(os.environ["TRIMTAB_INSTANCE"]) / "review-triage.json").write_text("{")
+
+        self.assertIsNone(self.facts().possible_passes())
+
+    def test_the_triage_table_is_read_without_site_packages(self):
+        # A guard's interpreter runs with -S, where PyYAML is not importable.
+        code = Path(planfacts.__file__).resolve().parents[1]
+        done = subprocess.run([sys.executable, "-I", "-S", "-B", str(code / "hooks" / "run_module.py"), str(code),
+                               "trimtab.review_triage_config"], capture_output=True, text=True)
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_a_moved_local_default_branch_changes_no_verified_selection(self):
         # A session can write any ref; the base a round is judged from is the server's (SEC-2.5).
