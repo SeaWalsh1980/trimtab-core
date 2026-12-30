@@ -264,3 +264,21 @@ Each is a reason the server stays the boundary.
     Those take deliberate evasion, which the server still stops.
   - **Measured.** Of 1,045 past commands holding a here-document, one is newly refused, for a push after the body
     that the guard had not seen.
+- **2026-12-29: a command the guard cannot read is told apart from a GitHub write.**
+  - **Context.** Every refusal said "this is a GitHub write the operator makes; do not look for another route". An
+    autonomous plan run was stopped by it twice on commands that only read: `trimtab review-round submit --help`,
+    and a `grep` whose quoted pattern held a backquote after a `|`. The rule for a command word the shell builds
+    reads the line's text, so the quotes did not help. The three plan runs so far each met both kinds of refusal.
+  - **Decision.** Both stay refused, with different messages. Where a rule judges only the command's shape (a
+    built command word, a here-document delimiter spelled with escapes, a script or git command the shell builds)
+    or a `trimtab review-round submit` is malformed, the message says the command may be reissued in a simpler
+    form, which is checked afresh. It says so only when nothing in the command shows a write: a push, a GitHub API
+    host, or any `gh` command outside a short list of reads. Otherwise the old message stands, with no retry.
+  - `trimtab review-round <action> --help` (and `-h`) passes and records nothing: the command prints its usage and
+    exits. It is the one command this change newly allows.
+  - **Rejected.** Making the rule read quotes: it would newly pass commands, and a spelling that hides a push
+    would have to be ruled out again. Offering a retry on every refusal: a session could reword a real write until
+    one form passed. Offering it for an unreadable `gh api` or push: those are writes whose target is unknown.
+  - **Consequence.** A command that hides a write from both readings gets the retry message. It is still refused,
+    and its plain form is refused as a write. A read-only command that merely quotes the word `push` keeps the old
+    message.

@@ -238,6 +238,17 @@ class CallRecorder(Checkout):
 
         self.assertEqual((done.returncode, self.submitted()), (2, {}))
 
+    def test_asking_a_review_round_action_for_help_passes_and_records_nothing(self):
+        self.ledger.triage(self.head)
+        (self.repo / "findings.md").write_text(block(ROW))
+
+        for command in ("submit --help", "submit -h", "verdict --help",
+                        "submit --skill code-review --file findings.md --help"):
+            with self.subTest(command):
+                done = self.hook(f"trimtab review-round {command}")
+
+                self.assertEqual((done.returncode, done.stderr, self.calls(), self.submitted()), (0, "", [], {}))
+
     def test_a_submission_without_a_file_is_refused(self):
         self.ledger.triage(self.head)
 

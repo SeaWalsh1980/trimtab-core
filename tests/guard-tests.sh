@@ -3600,6 +3600,13 @@ tg 0 "sh -c 'gh pr view 1'"                              'a shell script without
 tg 0 'env FOO=1 gh pr create --draft --title t'          'env with an assignment still reads gh'
 tg 0 "env -S 'gh pr create --draft --title t'"
 
+# --- a command it cannot read stays refused, help on review-round passes (ADR 0037) ---
+tg 0 'trimtab review-round submit --help'
+tg 0 'trimtab review-round submit -h'
+tg 2 'trimtab review-round submit --bogus'                'any other unknown option of a submission'
+tg 2 'trimtab review-round submit --help; gh pr create --title t' 'help does not cover a write beside it'
+tg 2 "grep -n 'a\\|b\`\` c' app/x.py"                      'a backquote in a quoted pattern reads as a built word'
+
 # --- workflow runs: no deleting a run or its logs, no dispatch (ADR 0055) ---
 tg 2 'gh run delete 123'
 tg 2 'gh run -R o/r delete 123'
