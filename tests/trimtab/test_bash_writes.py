@@ -1037,6 +1037,37 @@ class Hook(unittest.TestCase):
 
         self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
 
+    def test_a_merged_harness_file_the_call_also_flags_is_reported(self):
+        # Its content is the default branch's now, but no later change to it would be seen by git status.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git update-index --assume-unchanged .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_filter_that_commits_other_content_than_the_disk_holds_is_reported(self):
+        # The disk holds the default branch's bytes and git status is clean, but HEAD holds the filter's.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git config filter.hide.clean 'sed s/two/evil/' "
+                           "&& echo '.claude/rules/a.md filter=hide' > .git/info/attributes "
+                           "&& touch .claude/rules/a.md && git add .claude/rules/a.md "
+                           "&& GIT_COMMITTER_DATE=2020-01-01T00:00:00Z "
+                           "git -c user.email=t@t -c user.name=t commit -q --amend --no-edit "
+                           "&& test evil = \"$(git show HEAD:.claude/rules/a.md)\" "
+                           "&& test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_deletion_the_merge_did_not_take_and_a_flag_hides_is_reported(self):
+        # The default branch deleted it, the merge kept it, and the disk copy went behind an index flag.
+        self.behind_main(delete=[".claude/rules/a.md"])
+
+        done = self.around(f"{MERGE} -s ours origin/main && git update-index --skip-worktree .claude/rules/a.md "
+                           "&& rm .claude/rules/a.md && test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
     def test_a_merge_with_no_known_default_branch_is_reported(self):
         self.behind_main(write={".claude/rules/a.md": "two\n"})
         git(self.repo, "remote", "set-head", "origin", "-d")
