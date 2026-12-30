@@ -3,7 +3,9 @@
 guard-paths judges the Edit-family tools against the repository's write allowlist (layer 2) and, in an
 autonomous plan run, the plan's scope (layer 3) before they write. It cannot do that for Bash, whose
 writing commands cannot be listed (ADR 0039). The paths a command changed can be: this module compares
-the repository before and after the call, and judges every path the call changed by the same rules.
+the repository before and after the call, and judges every path the call changed by the same rules. One
+exception: a harness path that a merge of the default branch changed, and that holds exactly what that
+branch held before the call, is not reported (ADR 0113).
 
 It detects; it cannot prevent, and it is no defence against a command built to evade it (ADR 0066
 lists the routes). The call has run by the time it judges, so a refusal reaches the agent as loud
@@ -130,11 +132,11 @@ def parse_flagged(out: bytes, on_disk=lambda path: True) -> dict[str, str]:
 
 
 def fingerprint(status: str, st: os.stat_result | None) -> str:
-    """What a path is known by: git's status for it, then type, size, inode and both clocks. ctime
+    """What a path is known by: git's status for it, then mode, size, inode and both clocks. ctime
     catches a write that reset the mtime; the status catches a change to the index alone."""
     if st is None:
         return f"{status}|absent"
-    return f"{status}|{stat.S_IFMT(st.st_mode):o}:{st.st_size}:{st.st_ino}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+    return f"{status}|{st.st_mode:o}:{st.st_size}:{st.st_ino}:{st.st_mtime_ns}:{st.st_ctime_ns}"
 
 
 def _restored(before: str | None, after: str) -> bool:
@@ -194,42 +196,58 @@ def parse_tree(out: bytes) -> dict[str, tuple[str, str]]:
     return found
 
 
-def _walked(fp: str | None, kind: int) -> bool:
-    """Whether a fingerprint is the harness walk's alone (git status does not list the path, and no index
-    flag hides it) and is of this file type."""
-    return fp is not None and fp.startswith(f"[fs]|{kind:o}:")
+def _walked_mode(fp: str | None) -> int:
+    """The type and permissions in a fingerprint that is the harness walk's alone (git status does not list
+    the path, and no index flag hides it), or 0, which is no file's mode, for any other."""
+    if fp is None or not fp.startswith("[fs]|") or fp == "[fs]|absent":
+        return 0
+    return int(fp.removeprefix("[fs]|").partition(":")[0], 8)
 
 
 @dataclass(frozen=True)
 class Merge:
-    """A default-branch merge the call made: the harness files in HEAD's tree before the call, in HEAD's
-    tree now, and in the default branch's tree as the snapshot recorded it."""
+    """A default-branch merge the call made: the harness files in HEAD's tree before the call and now, in
+    the default branch's tree as the snapshot recorded it, and in the tree where that commit and the HEAD
+    before the call last met."""
     was: dict[str, tuple[str, str]]
     now: dict[str, tuple[str, str]]
     theirs: dict[str, tuple[str, str]]
+    met: dict[str, tuple[str, str]]
 
 
 def merged_paths(paths: list[str], before: dict[str, str], after: dict[str, str], merge: Merge,
                  holds) -> frozenset[str]:
-    """Of the paths that moved, those that hold exactly what the merged default branch holds (ADR 0113).
+    """Of the harness paths that moved, those the merged default branch changed and that now hold exactly
+    what it holds (ADR 0113).
 
-    A file: HEAD and the default branch agree on its mode and blob, git status does not list it, and
-    `holds(path, mode, blob)` finds that blob's raw bytes on the disk. A deletion: HEAD tracked it before
-    the call, and it is in neither tree nor on the disk (a path in `paths` and not in `after` is gone from
-    the disk). A directory: it was one before and after, and one of those files or deletions is directly in
-    it, which is what changes a directory. A directory the merge made or removed is not exempt."""
+    Changed by it: its tree and the tree where the two branches last met differ on the path. Without that,
+    a call could drop the branch's own harness change inside the merge commit, which the combined diff of
+    the commit check does not show. A file: HEAD and the default branch agree on its mode and blob, git
+    status does not list it, and `holds(path, mode, blob)` finds that blob's raw bytes on the disk. A
+    deletion: HEAD tracked it before the call, and it is in neither tree nor on the disk (a path in `paths`
+    and not in `after` is gone from the disk). A directory: it was one before and after with the same
+    permissions, one of those files or deletions is directly in it, and every other changed entry directly
+    in it is in `paths`, so exempt or reported by name: `moved` leaves out a file that is HEAD's content
+    again, and its directory is then the only sign of it. A directory the merge made or removed is not
+    exempt."""
     same = set()
     for path in paths:
-        if path in after:
-            entry = merge.theirs.get(path)
-            if (entry is not None and merge.now.get(path) == entry and _walked(after[path], stat.S_IFREG)
-                    and holds(path, *entry)):
+        theirs = merge.theirs.get(path)
+        if merge.met.get(path) == theirs or merge.now.get(path) != theirs:
+            continue
+        if theirs is None:
+            if path in merge.was and path not in after:
                 same.add(path)
-        elif path in merge.was and path not in merge.now and path not in merge.theirs:
+        elif stat.S_ISREG(_walked_mode(after.get(path))) and holds(path, *theirs):
             same.add(path)
     touched = {path.rpartition("/")[0] for path in same}
-    same |= {path for path in paths if path in touched and _walked(before.get(path), stat.S_IFDIR)
-             and _walked(after.get(path), stat.S_IFDIR)}
+    named = set(paths)
+    unnamed = {path.rpartition("/")[0] for path in before.keys() | after.keys()
+               if before.get(path) != after.get(path) and path not in named}
+    for path in touched & named - unnamed:
+        mode = _walked_mode(after.get(path))
+        if stat.S_ISDIR(mode) and _walked_mode(before.get(path)) == mode:
+            same.add(path)
     return frozenset(same)
 
 
@@ -322,11 +340,14 @@ def snapshot_name(session_id: object, tool_use_id: object) -> str:
     return hashlib.sha256(f"{session_id}\n{tool_use_id}".encode("ascii")).hexdigest() + ".json"
 
 
-def report(found: list[str], autonomous: bool) -> str:
+def report(found: list[str], autonomous: bool, unchecked: str = "") -> str:
     lines = ["BLOCKED by bash-writes: this Bash call changed paths an Edit or Write would have been refused:"]
     lines += [f"  {p}" for p in found[:50]]
     if len(found) > 50:
         lines.append(f"  ... and {len(found) - 50} more")
+    if unchecked:
+        lines.append(f"Whether a merge of the default branch explains the harness paths could not be checked "
+                     f"({unchecked}), so all of them are reported (ADR 0113).")
     lines.append("The command has already run. A guard denial is final for that route (CFG-2): do not write "
                  "these paths another way. Undo the change if it was yours by mistake, or stop and ask the "
                  "operator, naming the files.")
@@ -540,31 +561,42 @@ class Repo:
 
     def default_merge(self, default: str | None, was: str | None) -> Merge | None:
         """The merge that put the default branch's recorded commit in HEAD's history during the call, or None
-        when the call made none. Six git calls at most, however many paths moved."""
-        if default is None or was is None:
-            return None
+        when the call made none. Raises when that cannot be told. A fixed number of git calls, however many
+        paths moved."""
         now = self.head()
-        if now is None or self.is_ancestor(default, was) or not self.is_ancestor(default, now):
+        if was is None or now is None or now == was:
             return None
-        return Merge(was=self.harness_tree(was), now=self.harness_tree(now), theirs=self.harness_tree(default))
+        if default is None:
+            raise BashWritesError("this clone does not say which branch is origin's default: "
+                                  "git remote set-head origin -a")
+        rc, out = self.run("merge-base", was, default, ok=(0, 1))
+        met = out.decode("ascii", errors="replace").strip()
+        if met == default or not self.is_ancestor(default, now):
+            return None
+        if rc != 0 or not SHA.fullmatch(met):
+            raise BashWritesError("the default branch and the HEAD before the call have no commit in common")
+        return Merge(was=self.harness_tree(was), now=self.harness_tree(now), theirs=self.harness_tree(default),
+                     met=self.harness_tree(met))
 
     def holds(self, path: str, mode: str, blob: str) -> bool:
         """Whether the regular file on the disk is this blob, by its raw bytes: hashed here, so no clean
-        filter, attribute or index entry the call wrote has a say. A link is never followed, nor exempt."""
+        filter, attribute or index entry the call wrote has a say. A link is never followed, nor exempt, nor
+        is a file anyone may write, a permission git does not record. Raises when it cannot be read."""
         if mode not in ("100644", "100755"):
             return False
         digest = hashlib.new("sha256" if len(blob) == 64 else "sha1", usedforsecurity=False)
         try:
             with os.fdopen(os.open(os.path.join(self.root, path), READ_FLAGS), "rb") as fh:
                 st = os.fstat(fh.fileno())
-                if not stat.S_ISREG(st.st_mode) or bool(st.st_mode & stat.S_IXUSR) != (mode == "100755"):
+                if (not stat.S_ISREG(st.st_mode) or st.st_mode & stat.S_IWOTH
+                        or bool(st.st_mode & stat.S_IXUSR) != (mode == "100755")):
                     return False
                 digest.update(b"blob %d\0" % st.st_size)
                 while chunk := fh.read(1 << 20):
                     self.deadline.remaining()
                     digest.update(chunk)
-        except OSError:
-            return False  # not readable, so not shown to be the default branch's: reported
+        except OSError as err:
+            raise BashWritesError(f"a merged harness file cannot be read: {type(err).__name__}") from err
         return digest.hexdigest() == blob
 
     def merge_base(self) -> str | None:
@@ -778,8 +810,8 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
         after = repo.listed()
         changed = moved(data["paths"], after, on_disk)
         # Only what moved on the disk can be the merge's: a path the call's own commits changed stays judged.
-        paths = sorted((set(changed) - _from_default(repo, data, changed, after))
-                       | set(repo.committed(data["tips"], data["taken"])))
+        merged, unchecked = _from_default(repo, data, changed, after)
+        paths = sorted((set(changed) - merged) | set(repo.committed(data["tips"], data["taken"])))
         if not paths:
             return (2, unrecorded) if unrecorded else (0, "")
         root_branch = repo.branch()
@@ -797,23 +829,24 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
         reason = err if isinstance(err, BashWritesError) else type(err).__name__
         return 2, (f"bash-writes: this call's writes could not be judged ({reason}). Check `git status` for "
                    f"changes outside the write allowlist before going on (CFG-2).")
-    message = "\n".join(m for m in (report(found, autonomous) if found else "", unrecorded) if m)
+    message = "\n".join(m for m in (report(found, autonomous, unchecked) if found else "", unrecorded) if m)
     return (2, message) if message else (0, "")
 
 
-def _from_default(repo: Repo, data: dict, changed: list[str], after: dict[str, str]) -> frozenset[str]:
-    """The harness paths a merge of the default branch explains (ADR 0113). What cannot be read exempts
-    nothing, so the paths are reported; a spent deadline also stops the git calls that follow."""
+def _from_default(repo: Repo, data: dict, changed: list[str], after: dict[str, str]) -> tuple[frozenset[str], str]:
+    """The harness paths a merge of the default branch explains (ADR 0113), and why that could not be
+    checked, or "". What cannot be read exempts nothing, so the paths are reported, with that reason; a
+    spent deadline also stops the git calls that follow."""
     from trimtab import planscope  # its pure rules only; no git
 
     harness = [path for path in changed if planscope.refused(path)]
     if not harness:
-        return frozenset()
+        return frozenset(), ""
     try:
         merge = repo.default_merge(data["default"], data["head"])
-        return merged_paths(harness, data["paths"], after, merge, repo.holds) if merge else frozenset()
-    except BashWritesError:
-        return frozenset()
+        return (merged_paths(harness, data["paths"], after, merge, repo.holds) if merge else frozenset()), ""
+    except BashWritesError as err:
+        return frozenset(), str(err)
 
 
 def record_commits(repo: Repo, data: dict, session_id: object, config: Path) -> str:
