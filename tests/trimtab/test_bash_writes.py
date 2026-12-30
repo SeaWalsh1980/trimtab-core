@@ -148,10 +148,12 @@ class Holds(unittest.TestCase):
         self.assertFalse(self.holds())
 
     def test_a_pipe_on_the_disk_is_not_the_blob(self):
+        # A pipe nobody writes to reads as empty, so it is asked against the empty blob.
         self.file.unlink()
         os.mkfifo(self.file, 0o644)
+        empty = hashlib.sha1(b"blob 0\0").hexdigest()
 
-        self.assertFalse(self.holds())
+        self.assertFalse(bw.Repo(str(self.root), bw.Deadline(60)).holds("f", "100644", empty))
 
     def test_a_spent_deadline_stops_the_reading(self):
         ticks = iter([0.0, 10.0])
@@ -1184,6 +1186,7 @@ class Hook(unittest.TestCase):
 
         done = self.around("echo mine > .claude/rules/a.md")
 
+        self.assert_harness_reported(done, ".claude/rules/a.md")
         self.assertNotIn("could not be checked", done.stderr)
 
     def test_the_branchs_own_harness_file_dropped_in_the_merge_commit_is_reported(self):
@@ -1247,6 +1250,78 @@ class Hook(unittest.TestCase):
                            ".claude/rules/a.md && git -c user.email=t@t -c user.name=t commit -q --no-edit")
 
         self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_that_leaves_out_a_harness_change_elsewhere_in_the_repository_is_reported(self):
+        for rel in (".github/workflows/ci.yml", "src/CLAUDE.md"):
+            with self.subTest(left_out=rel):
+                self.setUp()
+                self.behind_main(write={".claude/rules/a.md": "two\n", rel: "two\n"})
+
+                done = self.around(f"{MERGE} -s ours --no-commit origin/main && git checkout -q origin/main -- "
+                                   ".claude/rules/a.md && git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+                self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_that_takes_harness_changes_across_the_repository_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n", ".github/workflows/ci.yml": "two\n",
+                                "src/CLAUDE.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_merge_that_commits_a_harness_change_the_disk_does_not_have_is_reported(self):
+        # HEAD holds both changes and git status is clean, but a filter hides that one never reached the disk.
+        self.behind_main(write={".claude/rules/a.md": "two\n", ".claude/trimtab.json": "two\n"})
+
+        done = self.around("git config filter.hide.clean 'sed s/one/two/' "
+                           "&& echo '.claude/trimtab.json filter=hide' > .git/info/attributes "
+                           f"&& {MERGE} -s ours --no-commit origin/main "
+                           "&& git checkout -q origin/main -- .claude/rules/a.md "
+                           "&& git update-index --cacheinfo "
+                           "100644,$(git rev-parse origin/main:.claude/trimtab.json),.claude/trimtab.json "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit "
+                           "&& test -z \"$(git status --porcelain)\" && test one = \"$(cat .claude/trimtab.json)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_write_outside_the_allowlist_beside_an_exempt_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && echo x > stray.txt")
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("stray.txt: ", done.stderr)
+        self.assert_harness_reported(done)
+
+    def test_a_ref_below_the_default_branchs_name_is_not_the_default_branch(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "remote", "set-head", "origin", "-d")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD/x", "refs/remotes/origin/main")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_residual_a_deletion_the_merge_brings_is_reported_again_when_a_conflict_is_concluded(self):
+        self.behind_main(write={"src/feature/x.py": "theirs\n"}, delete=[".claude/rules/b.md"])
+        self.around(f"! {MERGE} origin/main")
+
+        done = self.around("git checkout -q --ours src/feature/x.py && git add src/feature/x.py "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules/b.md")
+
+    def test_residual_a_harness_conflict_settled_in_place_to_one_side_is_reported_only_when_it_stops(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        stopped = self.around(f"! {MERGE} origin/main")
+        settled = self.around("echo two > .claude/rules/a.md && git add -A "
+                              "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assertIn(".claude/rules/a.md: ", stopped.stderr)
+        self.assertEqual((settled.returncode, settled.stderr), (0, ""))
 
     def test_a_merge_beside_a_harness_change_of_the_branchs_own_passes(self):
         self.behind_main(write={".claude/rules/a.md": "two\n"})
