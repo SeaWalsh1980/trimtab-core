@@ -22,8 +22,10 @@ merge of the default branch into the branch.
 | A check whose merge-base result you cannot read or find | Not decidable: a stop |
 
 An in-scope finding is fixed, whatever its severity. An out-of-scope finding becomes its own
-register entry (plan-item/references/records.md), unless an entry already records it; one graded
-CRITICAL or HIGH is also a stop. This scope is separate from the write scope (section 4's third
+register entry (plan-item/references/records.md), unless an entry already records it. One graded
+CRITICAL or HIGH is also a stop, except an in-session round's finding that `trimtab review-round
+verdict` files as pre-existing (plan-item/references/rounds.md). A CI review's never has that
+exception. This scope is separate from the write scope (section 4's third
 condition): a fix must also stay inside the plan's write scope.
 
 ## The fix limits

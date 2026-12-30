@@ -22,29 +22,30 @@ FILES = {FILE: ["import os", "def f():", "    return os.sep", "# old line"]}
 
 
 def finding(severity="high", line=2, category="error-handling", skill=CODE, key=None, rule="ENG-2",
-            path=FILE, text="The error is swallowed.", fix="Re-raise it."):
-    return rr.Finding(skill=skill, severity=severity, path=path, line=line, category=category, rule=rule,
+            path=FILE, text="The error is swallowed.", fix="Re-raise it.", origin="unknown"):
+    return rr.Finding(skill=skill, severity=severity, path=path, line=line, category=category, rule=rule, origin=origin,
                       key=key or f"{category}-{line}".ljust(64, "0")[:64], text=text, fix=fix)
 
 
 def round_(number=1, head=H1, found=(), required=FLOOR, recorded=None, submitted=None, added=None,
-           triage_failed=""):
+           triage_failed="", at_base=frozenset()):
     recorded = FLOOR if recorded is None else recorded
     by_skill = {s: () for s in (FLOOR if submitted is None else submitted)}
     for f in found:
         by_skill[f.skill] = by_skill.get(f.skill, ()) + (f,)
     return rr.Round(number=number, head=head, required=frozenset(required), recorded=frozenset(recorded),
-                    submitted=by_skill, added=ADDED if added is None else added, triage_failed=triage_failed)
+                    submitted=by_skill, added=ADDED if added is None else added, triage_failed=triage_failed,
+                    at_base=frozenset(at_base))
 
 
 def mine(*commits):
     return rr.Authorship(commits=commits or (C1,), session=frozenset(commits or (C1,)), user=frozenset())
 
 
-def decide(rounds, head=None, authorship=None, breaches=(), scan="", touched=None, run=False):
+def decide(rounds, head=None, authorship=None, breaches=(), scan="", touched=None, run=False, plan=False):
     head = head or rounds[-1].head if rounds else head or H1
     return rr.decide(head, tuple(rounds), authorship or mine(), tuple(breaches), scan=scan, touched=touched,
-                     run=run)
+                     run=run, plan=plan)
 
 
 # ---- the findings block ------------------------------------------------------------------------------------
@@ -54,8 +55,8 @@ def block(*rows):
 
 
 def row(severity="high", path=FILE, line="2", category="error-handling", rule="ENG-2",
-        text="The error is swallowed.", fix="Re-raise it."):
-    return f"| {severity} | {path} | {line} | {category} | {rule} | {text} | {fix} |"
+        text="The error is swallowed.", fix="Re-raise it.", origin="introduced"):
+    return f"| {severity} | {path} | {line} | {category} | {rule} | {origin} | {text} | {fix} |"
 
 
 def read_line(path, line):
@@ -75,6 +76,27 @@ class Block(unittest.TestCase):
         found = rr.parse_findings(CODE, block(*rows), read_line)
 
         self.assertEqual([f.severity for f in found], list(rr.SEVERITIES))
+
+    def test_a_row_carries_where_the_finding_came_from(self):
+        for origin in ("introduced", "worsened", "pre-existing", "unknown"):
+            with self.subTest(origin):
+                self.assertEqual(rr.parse_findings(CODE, block(row(origin=origin)), read_line)[0].origin, origin)
+
+    def test_an_origin_out_of_shape_fails(self):
+        for origin in ("old", "Pre-existing", ""):
+            with self.subTest(origin), self.assertRaises(FactsError):
+                rr.parse_findings(CODE, block(row(origin=origin)), read_line)
+
+    def test_a_version_1_block_is_read_with_its_origin_unknown(self):
+        body = "\n".join(["<!-- trimtab-round-findings v1 -->",
+                          "| severity | path | line | category | rule | finding | fix |", "|---|---|---|---|---|---|---|",
+                          "| high | app/x.py | 2 | naming | ENG-1 | Vague. | Rename. |", rr.CLOSE])
+
+        self.assertEqual([f.origin for f in rr.parse_findings(CODE, body, read_line)], ["unknown"])
+
+    def test_the_same_finding_listed_with_two_origins_fails(self):
+        with self.assertRaises(FactsError):
+            rr.parse_findings(CODE, block(row(), row(origin="pre-existing")), read_line)
 
     def test_an_empty_block_means_no_findings(self):
         self.assertEqual(rr.parse_findings(CODE, block(), read_line), [])
@@ -784,6 +806,136 @@ class Runs(unittest.TestCase):
         v = decide([round_(found=[finding(severity="critical", line=4)])], run=True)
 
         self.assertEqual(len(v.decisions), 1)
+
+
+OLD = "pre-existing"
+
+
+class OldFindingsInAPlanRun(unittest.TestCase):
+    """A CRITICAL or HIGH the merge-base already has, and the change does not make worse, is filed and listed; the
+    run goes on (ADR 0112). Everything else keeps the stop."""
+
+    def old(self, line=4, **kw):
+        return finding(severity="high", line=line, origin=OLD, **kw)
+
+    def round(self, *found, number=1, head=H1, at_base=((FILE, 4),), **kw):
+        return round_(number=number, head=head, found=found, at_base=at_base, **kw)
+
+    def test_it_is_filed_and_the_run_goes_on(self):
+        v = decide([self.round(self.old())], run=True, plan=True)
+
+        self.assertEqual((v.kind, [f.line for f in v.to_file]), ("done", [4]))
+
+    def test_it_is_named_as_a_decision_and_listed(self):
+        rounds = (self.round(self.old()),)
+        v = decide(rounds, run=True, plan=True)
+
+        self.assertEqual(["older than the change" in d for d in v.decisions], [True])
+        self.assertEqual([(f.severity, f.line) for f in rr.old_findings(rounds)], [("high", 4)])
+
+    def test_any_other_origin_stops(self):
+        for origin in ("introduced", "worsened", "unknown"):
+            with self.subTest(origin):
+                v = decide([self.round(finding(line=4, origin=origin))], run=True, plan=True)
+
+                self.assertEqual((v.kind, v.code), ("stop", "off_scope_blocker"))
+
+    def test_a_line_not_shown_at_the_merge_base_stops(self):
+        v = decide([self.round(self.old(), at_base=())], run=True, plan=True)
+
+        self.assertEqual(v.code, "off_scope_blocker")
+
+    def test_passes_that_disagree_on_the_origin_stop(self):
+        for other in ("worsened", "unknown"):
+            with self.subTest(other):
+                found = (self.old(), finding(severity="low", line=4, skill=TESTS, origin=other))
+
+                self.assertEqual(decide([self.round(*found)], run=True, plan=True).code, "off_scope_blocker")
+
+    def test_another_finding_on_that_line_the_change_caused_stops(self):
+        found = (self.old(), finding(severity="low", line=4, category="naming", skill=TESTS, origin="introduced"))
+
+        self.assertEqual(decide([self.round(*found)], run=True, plan=True).code, "off_scope_blocker")
+
+    def test_an_old_finding_never_hides_a_new_one_with_the_same_text(self):
+        key = "s" * 64
+        for new_line, old_line in ((4, 5), (5, 4)):
+            with self.subTest(new_line=new_line):
+                found = (finding(line=new_line, key=key, origin="introduced"), self.old(line=old_line, key=key))
+
+                v = decide([self.round(*found, at_base=((FILE, 4), (FILE, 5)))], run=True, plan=True)
+
+                self.assertEqual((v.kind, v.code), ("stop", "off_scope_blocker"))
+
+    def test_two_old_findings_with_the_same_text_are_both_listed(self):
+        rounds = (self.round(self.old(line=4, key="s" * 64), self.old(line=5, key="s" * 64),
+                             at_base=((FILE, 4), (FILE, 5))),)
+
+        self.assertEqual([f.line for f in rr.old_findings(rounds)], [4, 5])
+        self.assertEqual(len(decide(rounds, run=True, plan=True).decisions), 2)
+
+    def test_on_a_line_the_change_adds_it_is_fixed(self):
+        v = decide([self.round(self.old(line=2), at_base=((FILE, 2),))], run=True, plan=True)
+
+        self.assertEqual((v.kind, [f.line for f in v.to_fix]), ("fix", [2]))
+
+    def test_raised_again_in_a_later_round_it_does_not_stop(self):
+        rs = [self.round(self.old(), finding(line=2)), self.round(self.old(), number=2, head=H2)]
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual((v.kind, v.to_file), ("done", ()))
+
+    def test_filed_lower_and_back_as_an_old_blocker_it_does_not_stop(self):
+        key = "k" * 64
+        rs = [self.round(finding(severity="low", line=4, key=key), finding(line=2)),
+              self.round(self.old(key=key), number=2, head=H2)]
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual((v.kind, [f.line for f in rr.old_findings(tuple(rs))]), ("done", [4]))
+
+    def test_worsened_by_a_later_fix_it_stops(self):
+        for origin in ("worsened", "introduced", "unknown"):
+            with self.subTest(origin):
+                rs = [self.round(self.old(), finding(line=2)),
+                      self.round(finding(line=4, origin=origin), number=2, head=H2)]
+
+                self.assertEqual(decide(rs, run=True, plan=True).code, "off_scope_blocker")
+
+    def test_worsened_after_its_line_was_rewritten_it_stops(self):
+        rs = [self.round(self.old(key="a" * 64), finding(line=2)),
+              self.round(finding(line=4, key="b" * 64, origin="worsened"), number=2, head=H2)]
+
+        self.assertEqual(decide(rs, run=True, plan=True).code, "off_scope_blocker")
+
+    def test_on_a_line_a_later_fix_adds_it_is_fixed(self):
+        rs = [self.round(self.old(), finding(line=2)),
+              self.round(self.old(), number=2, head=H2, added={FILE: frozenset({1, 2, 3, 4})})]
+
+        self.assertEqual([f.line for f in decide(rs, run=True, plan=True).to_fix], [4])
+
+    def test_an_issue_run_keeps_the_stop(self):
+        self.assertEqual(decide([self.round(self.old())], run=True).code, "off_scope_blocker")
+
+    def test_a_secret_scan_failure_still_stops(self):
+        v = decide([self.round(self.old())], run=True, plan=True, scan="the scan job on the head is fail")
+
+        self.assertEqual(v.code, "secret_scan")
+
+    def test_a_security_one_is_held_on_a_repository_not_known_to_be_private(self):
+        rounds = (self.round(self.old(rule="SEC-2")),)
+
+        v = rr.hold_unfileable(decide(rounds, run=True, plan=True), rounds, private=False)
+
+        self.assertEqual((v.kind, v.code, v.to_file), ("stop", "security_unfileable", ()))
+
+    def test_the_comment_lists_it_first(self):
+        rounds = (self.round(self.old()),)
+
+        text = rr.render_comment(H1, rounds, private=True, verdict=decide(rounds, run=True, plan=True))
+
+        self.assertLess(text.index("older than the change"), text.index("### Round 1"))
 
 
 class InScopeMatching(unittest.TestCase):

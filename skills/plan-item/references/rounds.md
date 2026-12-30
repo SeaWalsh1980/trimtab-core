@@ -23,8 +23,19 @@ Grade each finding at the higher of the pass's own severity and the doctrine's f
 rule: raise a pass's grade, never lower it. Whether a finding is within the item's scope is decided
 only as plan-item/references/scope.md says.
 
+**Say where each finding came from.** Tell every pass the merge-base, and to give each finding one origin
+after reading the code there: `introduced` (the change causes it), `worsened` (the merge-base has it and
+the change makes it more likely, wider or more harmful), `pre-existing` (the merge-base has it and the
+change does not make it worse) or `unknown` (the pass cannot tell). Submit the pass's own answer in the
+`origin` column of the findings block, never yours; a pass that gave none is `unknown`.
+
 Each finding outside the item's scope becomes its own register entry, unless an entry already
-records it; one graded CRITICAL or HIGH is also a stop, in any round. Each round's outcome goes into
+records it. One graded CRITICAL or HIGH is also a stop, in any round, unless
+`trimtab review-round verdict` files it as pre-existing (trimtab-core ADR 0112). The command decides
+that, never the session. Every finding in the verdict's `pre_existing` list goes at the top of the PR
+body, above everything but the title line, under `## Older CRITICAL or HIGH findings, not fixed here`:
+severity, place, what is wrong, and a link to its register entry. One the verdict marks `security` goes
+there only where the repository is known to be private. Each round's outcome goes into
 the progress record (plan-item/references/records.md). The guard records each round in the part's
 ledger (E11); the record is the run's account, the ledger the count.
 
@@ -58,4 +69,4 @@ before a re-review is requested or the PR is marked ready:
 | Nothing within scope | Push the round's outcome line (and any register entries it wrote) as the one push after its head, then request the re-review. |
 | In-scope findings it can fix | Fix them, with the outcome line and any register entries, in that one push, then request the re-review. Those fixes get no further round: the next CI review alone covers them. |
 | An in-scope finding it cannot fix (any severity) | A stop. |
-| Out-of-scope findings | Register entries, in the same one push; a CRITICAL or HIGH among them is a stop. |
+| Out-of-scope findings | Register entries, in the same one push; a CRITICAL or HIGH among them is a stop, unless the verdict files it as pre-existing: then add it to the PR body's list too. |
