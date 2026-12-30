@@ -4,8 +4,8 @@ guard-paths judges the Edit-family tools against the repository's write allowlis
 autonomous plan run, the plan's scope (layer 3) before they write. It cannot do that for Bash, whose
 writing commands cannot be listed (ADR 0039). The paths a command changed can be: this module compares
 the repository before and after the call, and judges every path the call changed by the same rules. One
-exception: a harness path that a merge of the default branch changed, and that holds exactly what that
-branch held before the call, is not reported (ADR 0113).
+exception: a harness path that a merge of the default branch changed, that only that branch had changed,
+and that holds exactly what that branch held before the call, is not reported (ADR 0113).
 
 It detects; it cannot prevent, and it is no defence against a command built to evade it (ADR 0066
 lists the routes). The call has run by the time it judges, so a refusal reaches the agent as loud
@@ -217,26 +217,32 @@ class Merge:
 
 def merged_paths(paths: list[str], before: dict[str, str], after: dict[str, str], merge: Merge,
                  holds) -> frozenset[str]:
-    """Of the harness paths that moved, those the merged default branch changed and that now hold exactly
-    what it holds (ADR 0113).
+    """Of the harness paths that moved, those only the merged default branch changed and that now hold
+    exactly what it holds (ADR 0113).
 
-    Changed by it: its tree and the tree where the two branches last met differ on the path. Without that,
-    a call could drop the branch's own harness change inside the merge commit, which the combined diff of
-    the commit check does not show. A file: HEAD and the default branch agree on its mode and blob, git
-    status does not list it, and `holds(path, mode, blob)` finds that blob's raw bytes on the disk. A
-    deletion: HEAD tracked it before the call, and it is in neither tree nor on the disk (a path in `paths`
-    and not in `after` is gone from the disk). A directory: it was one before and after with the same
-    permissions, one of those files or deletions is directly in it, and every other changed entry directly
-    in it is in `paths`, so exempt or reported by name: `moved` leaves out a file that is HEAD's content
-    again, and its directory is then the only sign of it. A directory the merge made or removed is not
-    exempt."""
+    Changed by it alone: its tree differs on the path from the tree where the two branches last met, and
+    the HEAD before the call does not. Without that, a call could drop the branch's own harness change
+    inside the merge commit, which the combined diff of the commit check does not show. HEAD must hold
+    every such change, or nothing is exempt: a merge that leaves some out is a choice of harness files.
+
+    Nothing local lost: a path HEAD tracked was clean before the call, and one it did not was not there.
+    A file: `holds(path, mode, blob)` finds the default branch's blob, as raw bytes, on the disk, and git
+    status does not list it. A deletion: it is gone from the disk (a path in `paths` and not in `after`
+    is). A directory: it was one before and after with the same permissions, one of those files or
+    deletions is directly in it, and every other changed entry directly in it is in `paths`, so exempt or
+    reported by name: `moved` leaves out a file that is HEAD's content again, and its directory is then
+    the only sign of it. A directory the merge made or removed is not exempt."""
+    brought = {path for path in merge.met.keys() | merge.theirs.keys()
+               if merge.met.get(path) != merge.theirs.get(path) and merge.was.get(path) == merge.met.get(path)}
+    if any(merge.now.get(path) != merge.theirs.get(path) for path in brought):
+        return frozenset()
     same = set()
-    for path in paths:
-        theirs = merge.theirs.get(path)
-        if merge.met.get(path) == theirs or merge.now.get(path) != theirs:
+    for path in brought.intersection(paths):
+        if not (_walked_mode(before.get(path)) if path in merge.was else path not in before):
             continue
+        theirs = merge.theirs.get(path)
         if theirs is None:
-            if path in merge.was and path not in after:
+            if path not in after:
                 same.add(path)
         elif stat.S_ISREG(_walked_mode(after.get(path))) and holds(path, *theirs):
             same.add(path)
@@ -377,6 +383,7 @@ class Deadline:
 HARNESS_FILES = ("CLAUDE.md", "CLAUDE.local.md")
 HARNESS_DIR = ".claude"
 HARNESS_SKIP = ".claude/worktrees"
+DEFAULT_REF = "refs/remotes/origin/HEAD"
 
 
 def harness_paths(root: str, deadline: "Deadline | None" = None) -> dict[str, os.stat_result]:
@@ -547,10 +554,16 @@ class Repo:
 
     def default_tip(self) -> str | None:
         """The commit origin's default branch is at, as this clone last saw it, or None when the clone does
-        not say; then no merge of it is recognised, and its harness changes are reported."""
-        rc, out = self.run("rev-parse", "--verify", "-q", "refs/remotes/origin/HEAD^{commit}", ok=(0, 1, 128))
-        sha = out.decode("ascii", errors="replace").strip()
-        return sha if rc == 0 and SHA.fullmatch(sha) else None
+        not say; then no merge of it is recognised, and its harness changes are reported. Listed by its full
+        name: rev-parse would try a tag or a branch of the same name when the ref is absent. It counts only
+        as the link to a branch of origin's that `git clone` and `git remote set-head` make."""
+        out = self.out("for-each-ref", "--format=%(refname) %(symref) %(objectname)", DEFAULT_REF)
+        for line in out.decode("utf-8", errors="replace").splitlines():
+            name, _, rest = line.partition(" ")
+            target, _, sha = rest.partition(" ")
+            if name == DEFAULT_REF and target.startswith("refs/remotes/origin/") and SHA.fullmatch(sha):
+                return sha
+        return None
 
     def is_ancestor(self, sha: str, of: str) -> bool:
         return self.run("merge-base", "--is-ancestor", sha, of, ok=(0, 1))[0] == 0
@@ -569,26 +582,29 @@ class Repo:
         if default is None:
             raise BashWritesError("this clone does not say which branch is origin's default: "
                                   "git remote set-head origin -a")
-        rc, out = self.run("merge-base", was, default, ok=(0, 1))
-        met = out.decode("ascii", errors="replace").strip()
-        if met == default or not self.is_ancestor(default, now):
+        _, out = self.run("merge-base", "--all", was, default, ok=(0, 1))
+        met = out.decode("ascii", errors="replace").split()
+        if default in met or not self.is_ancestor(default, now):
             return None
-        if rc != 0 or not SHA.fullmatch(met):
+        if not met:
             raise BashWritesError("the default branch and the HEAD before the call have no commit in common")
+        if len(met) > 1:  # which side changed a path can differ from one to the other
+            raise BashWritesError("the default branch and the HEAD before the call have more than one merge-base")
         return Merge(was=self.harness_tree(was), now=self.harness_tree(now), theirs=self.harness_tree(default),
-                     met=self.harness_tree(met))
+                     met=self.harness_tree(met[0]))
 
     def holds(self, path: str, mode: str, blob: str) -> bool:
         """Whether the regular file on the disk is this blob, by its raw bytes: hashed here, so no clean
         filter, attribute or index entry the call wrote has a say. A link is never followed, nor exempt, nor
-        is a file anyone may write, a permission git does not record. Raises when it cannot be read."""
+        is a file anyone may write, a permission git does not record, or one with a second name (a hard
+        link), through which it could be written unseen. Raises when it cannot be read."""
         if mode not in ("100644", "100755"):
             return False
         digest = hashlib.new("sha256" if len(blob) == 64 else "sha1", usedforsecurity=False)
         try:
             with os.fdopen(os.open(os.path.join(self.root, path), READ_FLAGS), "rb") as fh:
                 st = os.fstat(fh.fileno())
-                if (not stat.S_ISREG(st.st_mode) or st.st_mode & stat.S_IWOTH
+                if (not stat.S_ISREG(st.st_mode) or st.st_mode & stat.S_IWOTH or st.st_nlink != 1
                         or bool(st.st_mode & stat.S_IXUSR) != (mode == "100755")):
                     return False
                 digest.update(b"blob %d\0" % st.st_size)
