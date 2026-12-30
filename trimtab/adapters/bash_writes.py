@@ -180,8 +180,8 @@ def moved(before: dict[str, str], after: dict[str, str], on_disk) -> list[str]:
     return sorted(changed | gone)
 
 
-def parse_tree(out: bytes) -> dict[str, tuple[str, str]]:
-    """Each path `git ls-tree -r -z` lists, with its mode and object ID."""
+def parse_tree(out: bytes, wanted=lambda path: True) -> dict[str, tuple[str, str]]:
+    """Each wanted path `git ls-tree -r -z` lists, with its mode and object ID. Only those count to the bound."""
     found: dict[str, tuple[str, str]] = {}
     for entry in out.split(b"\0"):
         if not entry:
@@ -190,7 +190,10 @@ def parse_tree(out: bytes) -> dict[str, tuple[str, str]]:
         parts = meta.decode("ascii", errors="replace").split(" ")
         if not tab or len(parts) != 3 or not SHA.fullmatch(parts[2]):
             raise BashWritesError("git ls-tree gave an entry that could not be parsed")
-        found[os.fsdecode(path)] = (parts[0], parts[2])
+        name = os.fsdecode(path)
+        if not wanted(name):
+            continue
+        found[name] = (parts[0], parts[2])
         if len(found) > MAX_PATHS:
             raise BashWritesError(f"more than {MAX_PATHS} harness files in a commit; too many to judge")
     return found
@@ -223,7 +226,8 @@ def merged_paths(paths: list[str], before: dict[str, str], after: dict[str, str]
     Changed by it alone: its tree differs on the path from the tree where the two branches last met, and
     the HEAD before the call does not. Without that, a call could drop the branch's own harness change
     inside the merge commit, which the combined diff of the commit check does not show. HEAD must hold
-    every such change, or nothing is exempt: a merge that leaves some out is a choice of harness files.
+    every such change, and each the harness walk covers must have moved on the disk, or nothing is exempt:
+    a merge that leaves some out is a choice of harness files.
 
     Nothing local lost: a path HEAD tracked was clean before the call, and one it did not was not there.
     A file: `holds(path, mode, blob)` finds the default branch's blob, as raw bytes, on the disk, and git
@@ -235,6 +239,8 @@ def merged_paths(paths: list[str], before: dict[str, str], after: dict[str, str]
     brought = {path for path in merge.met.keys() | merge.theirs.keys()
                if merge.met.get(path) != merge.theirs.get(path) and merge.was.get(path) == merge.met.get(path)}
     if any(merge.now.get(path) != merge.theirs.get(path) for path in brought):
+        return frozenset()
+    if any(_walked(path) for path in brought.difference(paths)):
         return frozenset()
     same = set()
     for path in brought.intersection(paths):
@@ -384,6 +390,11 @@ HARNESS_FILES = ("CLAUDE.md", "CLAUDE.local.md")
 HARNESS_DIR = ".claude"
 HARNESS_SKIP = ".claude/worktrees"
 DEFAULT_REF = "refs/remotes/origin/HEAD"
+
+
+def _walked(path: str) -> bool:
+    """Whether harness_paths lists this path when it is on the disk."""
+    return path in HARNESS_FILES or path.startswith(f"{HARNESS_DIR}/") and not path.startswith(f"{HARNESS_SKIP}/")
 
 
 def harness_paths(root: str, deadline: "Deadline | None" = None) -> dict[str, os.stat_result]:
@@ -569,8 +580,10 @@ class Repo:
         return self.run("merge-base", "--is-ancestor", sha, of, ok=(0, 1))[0] == 0
 
     def harness_tree(self, sha: str) -> dict[str, tuple[str, str]]:
-        """The commit's files among those the harness walk covers, in one call."""
-        return parse_tree(self.out("ls-tree", "-r", "-z", "--full-tree", sha, "--", HARNESS_DIR, *HARNESS_FILES))
+        """The commit's harness and control files, wherever they are in the repository, in one call."""
+        from trimtab import planscope  # its pure rules only; no git
+
+        return parse_tree(self.out("ls-tree", "-r", "-z", "--full-tree", sha), planscope.refused)
 
     def default_merge(self, default: str | None, was: str | None) -> Merge | None:
         """The merge that put the default branch's recorded commit in HEAD's history during the call, or None
@@ -595,9 +608,9 @@ class Repo:
 
     def holds(self, path: str, mode: str, blob: str) -> bool:
         """Whether the regular file on the disk is this blob, by its raw bytes: hashed here, so no clean
-        filter, attribute or index entry the call wrote has a say. A link is never followed, nor exempt, nor
-        is a file anyone may write, a permission git does not record, or one with a second name (a hard
-        link), through which it could be written unseen. Raises when it cannot be read."""
+        filter, attribute or index entry the call wrote has a say. Never so for a link, which is not followed;
+        a file anyone may write, since git does not record that permission; or a file with a second hard
+        link, through which it could be written unseen. Raises when it cannot be read."""
         if mode not in ("100644", "100755"):
             return False
         digest = hashlib.new("sha256" if len(blob) == 64 else "sha1", usedforsecurity=False)
