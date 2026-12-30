@@ -4,10 +4,9 @@
 
 Accepted when the pull request that carries it merges. It changes a security control (SEC-7),
 `trimtab/adapters/bash_writes.py`, authorised in chat by the operator on 2026-12-30 for this behaviour and nothing
-wider. The same day the operator authorised the narrower rules that a review of the first version asked for (see
-Measurements). It amends ADR 0066
-(`docs/adr/0066-a-detector-judges-bash-writes-against-the-write-allowlist.md`), whose text stays but for a dated
-amendment that links here.
+wider. The same day the operator authorised the narrower rules that two reviews asked for (see Measurements).
+It amends ADR 0066 (`docs/adr/0066-a-detector-judges-bash-writes-against-the-write-allowlist.md`), whose text
+stays but for a dated amendment that links here.
 
 ## Context
 
@@ -22,26 +21,32 @@ amendment that links here.
 ## Decision
 
 1. **The snapshot records two more commits before the call:** HEAD, and the one `refs/remotes/origin/HEAD` leads to.
-   `SNAPSHOT_VERSION` is 4. The default branch is never read after the call, because a call can move that ref itself.
+   That ref is read by its full name and must link to a branch under `refs/remotes/origin/`, so a tag or a local
+   branch cannot stand in for it. The default branch is never read after the call, because a call can move that ref
+   itself. Each fingerprint now holds the permissions as well as the type, for the directory rule in decision 3.
+   `SNAPSHOT_VERSION` is 4.
 2. **The call merged the default branch** when that recorded commit is an ancestor of HEAD now and was not an ancestor
    of the recorded HEAD.
-3. **After such a merge, a harness path the walk found changed is not reported when the default branch changed it and
-   it holds exactly what the recorded commit holds.** The default branch changed it when that commit differs on the path
-   from the merge-base of that commit and the recorded HEAD. Then:
-   - a file: HEAD and that commit give it the same mode and blob, `git status` does not list it, no index flag hides
-     it, its bytes on the disk, hashed by the detector itself, are that blob, with the same executable bit, and it is
-     not writable by everyone;
-   - a deletion: HEAD tracked it before the call, and it is now in neither HEAD, nor that commit, nor on the disk;
-   - a directory: it was one before and after, with the same permissions; one of those files or deletions is directly
+3. **After such a merge, a harness path the walk found changed is not reported when only the default branch had changed
+   it, it holds exactly what the recorded commit holds, and nothing local was lost.** Each part is needed:
+   - *only the default branch changed it*: on that path the recorded commit differs from the merge-base, and the
+     recorded HEAD does not. With more than one merge-base this cannot be told, so nothing is exempt;
+   - *the whole take*: HEAD now holds every harness change of that kind, among the files compared (`.claude/` and the
+     root's instruction files). If the merge left one out, nothing is exempt;
+   - *a file*: `git status` does not list it, no index flag hides it, its bytes on the disk, hashed by the detector
+     itself, are that commit's, with the same executable bit, not everyone may write it, and it has no second hard link;
+   - *a deletion*: it is gone from HEAD and from the disk;
+   - *nothing local lost*: a path HEAD tracked was clean before the call, and a path it did not track was not there;
+   - *a directory*: it was one before and after, with the same permissions; one of those files or deletions is directly
      in it; and every other changed entry directly in it is exempt too or reported by name.
-4. **Anything unread exempts nothing, and the report says why.** No `origin/HEAD`, a git call that fails, a file that
-   cannot be opened: the paths are reported as before, with the reason. When the phase's deadline is spent, the call is
-   reported as one that could not be judged, without names, as for any other read. A failure while the snapshot is
-   taken blocks the call, as before.
+4. **Anything unread exempts nothing, and the report says why.** No `origin/HEAD`, more than one merge-base, a git call
+   that fails, a file that cannot be opened: the paths are reported as before, with the reason. When the phase's
+   deadline is spent, the call is reported as one that could not be judged, without names, as for any
+   other read. A failure while the snapshot is taken blocks the call, as before.
 5. **The commit check is unchanged.** A harness path that one of the call's own ordinary commits changed is still
    reported, even when it ends as the default branch has it. A merge commit's combined diff leaves out a path that
-   equals either parent, so a change folded into the merge is not seen there; decision 3's "the default branch changed
-   it" is what keeps the branch's own harness changes from being dropped that way.
+   equals either parent, so a change folded into the merge is not seen there; decision 3's "only the default
+   branch changed it" is what keeps the branch's own harness changes from being dropped that way.
 6. **Cost:** two git calls more before the call. After it, at most seven more in all, and only when a harness path
    moved; none is per path. All are under the phase's one deadline.
 
@@ -53,6 +58,9 @@ amendment that links here.
 | Compare with `origin/<default>` as it is after the call | A call can move the ref to its own commit and then merge it. A fetch and merge in one call is reported instead |
 | Compare content alone, with no merge required | `git checkout origin/main -- <file>` would pass, and with it a run choosing which harness files to take |
 | Compare with the default branch alone, not with where the branches last met | The first version did. One call could merge and also delete, or revert, the branch's own harness change in the merge commit, and nothing reported it |
+| Require only that the default branch changed the path | The second version did. Where both sides had changed a file, taking the default branch's side dropped the branch's own version unreported |
+| Judge each path alone | The second version did. A merge commit that took only some of the default branch's harness changes, such as a wider allowlist without its hook, was not reported |
+| Accept any one merge-base, or judge each path against all of them | One base can show as the default branch's a change only this branch made. Reading a tree for every base has no fixed cost, and such a history is rare on a run's branch |
 | Trust `git status` and HEAD's tree without hashing the file | A clean filter or an index flag makes other bytes on the disk read as clean |
 | Hash through git (`hash-object`) | It is one more call that reads the repository's configuration; hashing the bytes here needs neither |
 | Exempt a directory whenever one exempt file is in it | The first version did. A file that was already changed and takes another branch's content is not named (ADR 0066), and its directory's report was the only sign of it |
@@ -70,7 +78,17 @@ amendment that links here.
   stops a run. Two tests pin this. Exempting such a directory needs its own authorisation.
 - **A merge that stops on a conflict is still reported**, whichever file conflicts: HEAD has not moved, so decision 2
   is not met, and the harness files the merge brought are on the disk. This stops a run that merges to resolve a
-  conflict (ADR 0063 §5a). The call that concludes such a merge is not reported. A test pins both.
+  conflict (ADR 0063 §5a). The call that concludes such a merge is not reported when no harness file conflicted. A
+  harness file resolved in that call is, by name or through its directory. A test pins each.
+- **A harness file both sides changed is reported whenever the merge moves it**, even when it ends as the default
+  branch has it, so a run that settles a harness conflict in the default branch's favour stops. The operator chose this
+  over losing the branch's version without a word.
+- **A harness change left out is seen only where the files are compared.** A call that takes the default branch's
+  `.claude/` changes and leaves out its change to, say, `.github/` is not reported, nor is one that keeps the branch's
+  own version of a file both sides changed. Neither moved anything on the disk, and neither was reported before.
+- **A history with more than one merge-base has no exemption.** It arises when each branch has merged the other.
+- **A merged file with a second hard link is reported.** A checkout that a tool deduplicates or copies by hard links
+  has no exemption for those files.
 - **A clone with no `origin/HEAD` has no exemption.** The report says so and names the remedy,
   `git remote set-head origin -a`.
 - **A symbolic link the merge brings is still reported**, as is a file git changes at checkout (line endings, a smudge
@@ -80,8 +98,8 @@ amendment that links here.
   the merge that gives the group write access, or takes access away and leaves the file readable, leaves no name.
 - **A fetch and merge in one call may still be reported.** Run them as two calls.
 - **More than a merge meets decision 2.** A fast-forward, a rebase onto the default branch, a reset to it and a switch
-  to a branch that holds it all do. Only the paths that then equal the default branch are exempt; what the other branch
-  has of its own is reported.
+  to a branch that holds it all do. Decision 3 applies to each alike; what the other branch has of its own is
+  reported.
 - **A forged ref passes.** An earlier call can point `refs/remotes/origin/<default>`, or `origin/HEAD`, at a commit of
   its own. The next call's snapshot records that commit as the default branch's, and merging it is not reported. The
   detector asks no server: it runs on every Bash call. ADR 0066 already accepts that it is no defence against a command
@@ -97,17 +115,25 @@ amendment that links here.
 
 ## Measurements
 
-On the workstation, 2026-12-30, medians of 12 runs each, in a repository with 2,000 harness files, old and new code in
-turn:
+On the workstation, 2026-12-30, in a repository with 2,000 harness files. Old and new code took turns call by call, 40
+calls each, both from fresh copies; medians, with the middle half of the runs in brackets:
 
-- before the call: 76 and 78 ms old, 70 and 68 ms new;
-- after a call that changed nothing: 83 and 82 ms old, 69 and 70 ms new, so no added cost shows;
-- after a merge that changed all 2,000 files: 111 ms (five runs).
+- before the call: 81 ms (79-82) old, 84 ms (82-87) new;
+- after a call that changed nothing: 86 ms (84-88) old, 87 ms (85-89) new;
+- after a merge that changed all 2,000 files: 127 ms, between 116 and 163 (12 runs).
 
-A review of the first version found, and tests driven through the hook then reproduced, that one call could drop the
-branch's own harness change beside the merge, hide a file that was already changed, or change permissions, each
-unreported. Decision 3 is the narrower rule that followed.
+An earlier trial showed the new code as the faster. It had compared a checkout holding compiled Python files with one
+that held none. Larger repositories and long histories were not timed; the phase's deadline bounds both.
 
-Eighteen conditions of decisions 1 to 5 were each removed in turn, in a copy, and the tests run. Sixteen removals failed
-a test. The other two change nothing a test could see: when the recorded HEAD already holds the default branch, no path
-differs from the merge-base, and only a directory can have an exempt entry in it.
+Two reviews narrowed decision 3. Tests driven through the hook reproduced each gap before its fix:
+
+- in the first version, one call could drop the branch's own harness change beside the merge, hide a file that was
+  already changed, or change permissions, each unreported;
+- in the second, a call could drop the branch's version of a file both sides had changed, take only some of the default
+  branch's changes, overwrite an ignored local file or lose an uncommitted edit, be judged from the wrong one of two
+  merge-bases, or merge a tag named like the default branch's ref, each unreported.
+
+Thirty-two conditions of the final rule were removed in turn, in a copy; 28 removals failed a test. The other four
+change nothing a test can see: the default branch being merged already (it then brings nothing), the check that an
+opened file is a regular one (a pipe's bytes match no blob, and a directory cannot be read), the check that an exempt
+directory still is one (it holds an exempt entry), and the type of a snapshot field that is refused by its form anyway.

@@ -1391,6 +1391,17 @@ class Hook(unittest.TestCase):
 
         self.assert_harness_reported(done, ".claude/rules/a.md")
 
+    def test_a_harness_conflict_settled_the_default_branchs_way_in_a_later_call_is_reported(self):
+        # The file is HEAD's content again, so it is not named (ADR 0066); its directory's change is.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+        self.around(f"! {MERGE} origin/main")
+
+        done = self.around("git checkout -q --theirs .claude/rules/a.md && git add -A "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules")
+
     def test_wherever_the_time_runs_out_a_merge_is_never_passed_unjudged(self):
         self.behind_main(write={".claude/rules/a.md": "two\n"})
         self.assertEqual(self.hook("pre", "toolu_time").returncode, 0)

@@ -275,8 +275,9 @@ files, 2026-11-12):
 
 ## Amendment 1: a merge of the default branch is not reported (2026-12-30)
 
-After a call that merges the default branch, a harness path that branch changed, and that holds exactly what it held
-before the call, is no longer reported. Directories the merge makes or removes, links, and a merge stopped on a
-conflict still are. The snapshot also records HEAD, on its own, and that branch's commit. The rules, the rejected
+After a call that merges the default branch, a harness path is no longer reported when only that branch had changed it
+and the path now holds exactly what the default branch held before the call. Directories the merge makes or removes,
+links, and a merge stopped on a conflict are still reported. The snapshot also records HEAD's commit on its own and the
+default branch's commit, and a fingerprint now holds the permissions as well as the type. The rules, the rejected
 options and the residuals are in `docs/adr/0113-a-default-branch-merge-is-not-a-harness-write.md`. The rest of this
 record stands.
