@@ -92,6 +92,12 @@ class Tree(unittest.TestCase):
             bw.parse_tree(out)
 
 
+    def test_only_the_wanted_tree_entries_count_to_the_bound(self):
+        out = b"".join(f"100644 blob {self.BLOB}\tf{i}\0".encode() for i in range(bw.MAX_PATHS + 1))
+
+        self.assertEqual(bw.parse_tree(out, lambda path: path == "f7"), {"f7": ("100644", self.BLOB)})
+
+
 class Holds(unittest.TestCase):
     """Whether a file on the disk is a blob, asked of the file alone."""
 
@@ -1267,6 +1273,14 @@ class Hook(unittest.TestCase):
                                 "src/CLAUDE.md": "two\n"})
 
         done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_merge_that_leaves_out_a_change_outside_the_harness_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n", "src/a.py": "two\n"})
+
+        done = self.around(f"{MERGE} --no-commit origin/main && git checkout -q HEAD -- src/a.py "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
 
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
