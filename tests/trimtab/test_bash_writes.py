@@ -1194,6 +1194,24 @@ class Hook(unittest.TestCase):
 
         self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
 
+    def test_a_harness_file_the_merge_deletes_and_the_call_writes_again_is_reported(self):
+        self.behind_main(delete=[".claude/rules/b.md"])
+
+        done = self.around(f"{MERGE} origin/main && echo mine > .claude/rules/b.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
+    def test_an_untracked_harness_file_removed_beside_a_merge_that_deletes_it_is_reported(self):
+        # The branch had stopped tracking it and kept its own copy, which no commit holds.
+        self.behind_main(delete=[".claude/rules/b.md"])
+        git(self.repo, "rm", "-q", "--cached", ".claude/rules/b.md")
+        git(self.repo, "commit", "-qm", "untrack")
+        (self.repo / ".git" / "info" / "exclude").write_text("b.md\n")
+
+        done = self.around(f"{MERGE} origin/main && rm .claude/rules/b.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
     def test_a_conflict_resolved_to_the_default_branchs_version_passes(self):
         self.behind_main(write={".claude/rules/a.md": "two\n"})
         self.commit_here(".claude/rules/a.md", "ours\n")
