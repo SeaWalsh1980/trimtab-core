@@ -5,6 +5,7 @@ with a JSON payload on stdin, `pre` before a command and `post` after it, in a t
 with its own origin, and the exit code and stderr observed.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -25,7 +26,7 @@ PLAN = "0001-demo"
 PLAN_BRANCH = f"plan/{PLAN}/item-01-part1"
 THEIR_COMMIT_DATE = "2026-01-01T00:00:00+00:00"
 MERGE = "git -c user.email=t@t -c user.name=t merge -q --no-ff --no-edit"
-ALLOWLIST_TEXT ="src/**\n+docs/notes/**\ntests/\n" + "docs/" + "plans/**\n"
+ALLOWLIST_TEXT = "src/**\n+docs/notes/**\ntests/\n" + "docs/" + "plans/**\n"
 
 
 def scope(**kw):
@@ -69,6 +70,83 @@ class Status(unittest.TestCase):
         out = b"H src/a.py\0S hidden.json\0h quiet.md\0"
 
         self.assertEqual(bw.parse_flagged(out), {"hidden.json": "S", "quiet.md": "h"})
+
+
+class Tree(unittest.TestCase):
+    BLOB = "a" * 40
+
+    def test_each_file_of_a_tree_is_read_with_its_mode_and_blob(self):
+        out = f"100755 blob {self.BLOB}\ta file.md\0".encode()
+
+        self.assertEqual(bw.parse_tree(out), {"a file.md": ("100755", self.BLOB)})
+
+    def test_a_tree_entry_in_another_form_is_refused_not_skipped(self):
+        for entry in (b"garbage\0", b"100644 blob short\tf\0", f"100644 {self.BLOB}\tf\0".encode()):
+            with self.subTest(entry=entry), self.assertRaises(bw.BashWritesError):
+                bw.parse_tree(entry)
+
+    def test_more_tree_entries_than_the_bound_are_refused(self):
+        out = b"".join(f"100644 blob {self.BLOB}\tf{i}\0".encode() for i in range(bw.MAX_PATHS + 1))
+
+        with self.assertRaises(bw.BashWritesError):
+            bw.parse_tree(out)
+
+
+class Holds(unittest.TestCase):
+    """Whether a file on the disk is a blob, asked of the file alone."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.file = self.root / "f"
+        self.file.write_bytes(b"two\n")
+        self.file.chmod(0o644)
+
+    def holds(self, mode="100644", algorithm="sha1", deadline=None):
+        blob = hashlib.new(algorithm, b"blob 4\0two\n").hexdigest()
+        return bw.Repo(str(self.root), deadline or bw.Deadline(60)).holds("f", mode, blob)
+
+    def test_the_same_bytes_and_mode_are_the_blob(self):
+        self.assertTrue(self.holds())
+
+    def test_a_repository_with_sha256_objects_is_read(self):
+        self.assertTrue(self.holds(algorithm="sha256"))
+
+    def test_other_bytes_are_not_the_blob(self):
+        self.file.write_bytes(b"six\n")
+
+        self.assertFalse(self.holds())
+
+    def test_another_executable_bit_is_not_the_blob(self):
+        self.assertFalse(self.holds(mode="100755"))
+
+    def test_a_link_in_the_tree_is_never_the_blob(self):
+        self.assertFalse(self.holds(mode="120000"))
+
+    def test_a_file_anyone_may_write_is_not_the_blob(self):
+        self.file.chmod(0o646)
+
+        self.assertFalse(self.holds())
+
+    def test_a_file_that_cannot_be_opened_raises(self):
+        self.file.unlink()
+
+        with self.assertRaises(bw.BashWritesError):
+            self.holds()
+
+    def test_a_link_on_the_disk_is_not_followed(self):
+        self.file.rename(self.root / "elsewhere")
+        self.file.symlink_to("elsewhere")
+
+        with self.assertRaises(bw.BashWritesError):
+            self.holds()
+
+    def test_a_spent_deadline_stops_the_reading(self):
+        ticks = iter([0.0, 10.0])
+
+        with self.assertRaises(bw.BashWritesError):
+            self.holds(deadline=bw.Deadline(7.0, clock=lambda: next(ticks)))
 
 
 def GONE(path):
@@ -1071,6 +1149,120 @@ class Hook(unittest.TestCase):
     def test_a_merge_with_no_known_default_branch_is_reported(self):
         self.behind_main(write={".claude/rules/a.md": "two\n"})
         git(self.repo, "remote", "set-head", "origin", "-d")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+        self.assertIn("could not be checked", done.stderr)
+
+    def test_a_merge_git_cannot_read_is_reported_with_the_reason(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.assertEqual(self.hook("pre", "toolu_unread").returncode, 0)
+        data = json.loads(self.snapshot_file("toolu_unread").read_text())
+        data["default"] = "1" * 40  # a commit this clone does not hold
+        self.snapshot_file("toolu_unread").write_text(json.dumps(data))
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "origin/main")
+
+        done = self.hook("post", "toolu_unread")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+        self.assertIn("could not be checked (git merge-base exited 128)", done.stderr)
+
+    def test_a_harness_write_with_no_merge_says_nothing_of_one(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around("echo mine > .claude/rules/a.md")
+
+        self.assertNotIn("could not be checked", done.stderr)
+
+    def test_the_branchs_own_harness_file_dropped_in_the_merge_commit_is_reported(self):
+        # The default branch never had it, so the merge did not remove it, and the combined diff is silent.
+        self.behind_main(write={".claude/trimtab.json": "two\n"})
+        self.commit_here(".claude/rules/mine.md", "mine\n")
+
+        done = self.around(f"{MERGE} origin/main && git rm -q .claude/rules/mine.md "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/mine.md")
+
+    def test_the_branchs_own_harness_edit_undone_in_the_merge_commit_is_reported(self):
+        self.behind_main(write={".claude/trimtab.json": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        done = self.around(f"{MERGE} origin/main && git checkout -q origin/main -- .claude/rules/a.md "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_conflict_resolved_to_the_default_branchs_version_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        done = self.around(f"{MERGE} -X theirs origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_harness_file_the_call_commits_itself_is_reported_whatever_it_merges(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around("git checkout -q origin/main -- .claude/rules/a.md "
+                           f"&& git -c user.email=t@t -c user.name=t commit -qm take && {MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules/a.md")
+
+    def test_a_dirty_harness_file_another_branch_replaces_is_not_hidden_by_its_directory(self):
+        # b.md is HEAD's content again, so it is not named (ADR 0066); its directory's change must be.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "switch", "-qc", "other", "origin/main")
+        self.commit_here(".claude/rules/b.md", "theirs\n")
+        git(self.repo, "switch", "-q", PLAN_BRANCH)
+        (self.repo / ".claude" / "rules" / "b.md").write_text("dirty\n")
+
+        done = self.around("git checkout -q -f other")
+
+        self.assert_harness_reported(done, ".claude/rules")
+
+    def test_a_merged_harness_file_made_writable_by_anyone_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && chmod 666 .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_directory_whose_permissions_change_beside_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && chmod 777 .claude/rules")
+
+        self.assert_harness_reported(done, ".claude/rules")
+
+    def test_residual_a_merge_that_stops_on_a_conflict_is_reported(self):
+        # Accepted cost (ADR 0113): HEAD has not moved, so the call merged nothing yet. The call that
+        # concludes the merge has nothing left to report.
+        self.behind_main(write={".claude/rules/a.md": "two\n", "src/feature/x.py": "theirs\n"})
+
+        stopped = self.around(f"! {MERGE} origin/main")
+        concluded = self.around("git checkout -q --ours src/feature/x.py && git add src/feature/x.py "
+                                "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(stopped, ".claude/rules", ".claude/rules/a.md")
+        self.assertEqual((concluded.returncode, concluded.stderr), (0, ""))
+
+    def test_residual_a_link_the_merge_brings_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        origin = self.config.parent / "origin"
+        (origin / ".claude" / "rules" / "link.md").symlink_to("a.md")
+        git(origin, "add", "-A")
+        git(origin, "commit", "-qm", "link")
+        git(self.repo, "fetch", "-q", "origin")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules/link.md")
+
+    def test_residual_a_file_git_converts_at_checkout_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "config", "core.autocrlf", "true")
 
         done = self.around(f"{MERGE} origin/main")
 
