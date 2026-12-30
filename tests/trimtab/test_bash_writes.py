@@ -5,6 +5,7 @@ with a JSON payload on stdin, `pre` before a command and `post` after it, in a t
 with its own origin, and the exit code and stderr observed.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -24,6 +25,7 @@ FIXED_TIME = "2026-12-20T10:00:00+00:00"
 PLAN = "0001-demo"
 PLAN_BRANCH = f"plan/{PLAN}/item-01-part1"
 THEIR_COMMIT_DATE = "2026-01-01T00:00:00+00:00"
+MERGE = "git -c user.email=t@t -c user.name=t merge -q --no-ff --no-edit"
 ALLOWLIST_TEXT = "src/**\n+docs/notes/**\ntests/\n" + "docs/" + "plans/**\n"
 
 
@@ -68,6 +70,102 @@ class Status(unittest.TestCase):
         out = b"H src/a.py\0S hidden.json\0h quiet.md\0"
 
         self.assertEqual(bw.parse_flagged(out), {"hidden.json": "S", "quiet.md": "h"})
+
+
+class Tree(unittest.TestCase):
+    BLOB = "a" * 40
+
+    def test_each_file_of_a_tree_is_read_with_its_mode_and_blob(self):
+        out = f"100755 blob {self.BLOB}\ta file.md\0".encode()
+
+        self.assertEqual(bw.parse_tree(out), {"a file.md": ("100755", self.BLOB)})
+
+    def test_a_tree_entry_in_another_form_is_refused_not_skipped(self):
+        for entry in (b"garbage\0", b"100644 blob short\tf\0", f"100644 {self.BLOB}\tf\0".encode()):
+            with self.subTest(entry=entry), self.assertRaises(bw.BashWritesError):
+                bw.parse_tree(entry)
+
+    def test_more_tree_entries_than_the_bound_are_refused(self):
+        out = b"".join(f"100644 blob {self.BLOB}\tf{i}\0".encode() for i in range(bw.MAX_PATHS + 1))
+
+        with self.assertRaises(bw.BashWritesError):
+            bw.parse_tree(out)
+
+
+    def test_only_the_wanted_tree_entries_count_to_the_bound(self):
+        out = b"".join(f"100644 blob {self.BLOB}\tf{i}\0".encode() for i in range(bw.MAX_PATHS + 1))
+
+        self.assertEqual(bw.parse_tree(out, lambda path: path == "f7"), {"f7": ("100644", self.BLOB)})
+
+
+class Holds(unittest.TestCase):
+    """Whether a file on the disk is a blob, asked of the file alone."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.file = self.root / "f"
+        self.file.write_bytes(b"two\n")
+        self.file.chmod(0o644)
+
+    def holds(self, mode="100644", algorithm="sha1", deadline=None):
+        blob = hashlib.new(algorithm, b"blob 4\0two\n").hexdigest()
+        return bw.Repo(str(self.root), deadline or bw.Deadline(60)).holds("f", mode, blob)
+
+    def test_the_same_bytes_and_mode_are_the_blob(self):
+        self.assertTrue(self.holds())
+
+    def test_a_repository_with_sha256_objects_is_read(self):
+        self.assertTrue(self.holds(algorithm="sha256"))
+
+    def test_other_bytes_are_not_the_blob(self):
+        self.file.write_bytes(b"six\n")
+
+        self.assertFalse(self.holds())
+
+    def test_another_executable_bit_is_not_the_blob(self):
+        self.assertFalse(self.holds(mode="100755"))
+
+    def test_a_link_in_the_tree_is_never_the_blob(self):
+        self.assertFalse(self.holds(mode="120000"))
+
+    def test_a_file_anyone_may_write_is_not_the_blob(self):
+        self.file.chmod(0o646)
+
+        self.assertFalse(self.holds())
+
+    def test_a_file_that_cannot_be_opened_raises(self):
+        self.file.unlink()
+
+        with self.assertRaises(bw.BashWritesError):
+            self.holds()
+
+    def test_a_link_on_the_disk_is_not_followed(self):
+        self.file.rename(self.root / "elsewhere")
+        self.file.symlink_to("elsewhere")
+
+        with self.assertRaises(bw.BashWritesError):
+            self.holds()
+
+    def test_a_file_with_a_second_name_is_not_the_blob(self):
+        os.link(self.file, self.root / "elsewhere")
+
+        self.assertFalse(self.holds())
+
+    def test_a_pipe_on_the_disk_is_not_the_blob(self):
+        # A pipe nobody writes to reads as empty, so it is asked against the empty blob.
+        self.file.unlink()
+        os.mkfifo(self.file, 0o644)
+        empty = hashlib.sha1(b"blob 0\0").hexdigest()
+
+        self.assertFalse(bw.Repo(str(self.root), bw.Deadline(60)).holds("f", "100644", empty))
+
+    def test_a_spent_deadline_stops_the_reading(self):
+        ticks = iter([0.0, 10.0])
+
+        with self.assertRaises(bw.BashWritesError):
+            self.holds(deadline=bw.Deadline(7.0, clock=lambda: next(ticks)))
 
 
 def GONE(path):
@@ -798,6 +896,738 @@ class Hook(unittest.TestCase):
         self.around("true")
 
         self.assertEqual(list((self.config / "guard-state" / "bash-writes").iterdir()), [])
+
+    # ---- merging the default branch (ADR 0113) ----
+
+    def behind_main(self, write=None, delete=()):
+        """A plan branch with a commit of its own, behind a default branch whose harness has moved on since,
+        already fetched: `write` and `delete` are what the default branch's newer commit does."""
+        origin = self.config.parent / "origin"
+        for rel in (".claude/rules/a.md", ".claude/rules/b.md", ".claude/trimtab.json"):
+            (origin / rel).parent.mkdir(parents=True, exist_ok=True)
+            (origin / rel).write_text("one\n")
+        git(origin, "add", "-A")
+        git(origin, "commit", "-qm", "harness")
+        git(self.repo, "pull", "-q", "--ff-only", "origin", "main")
+        git(self.repo, "switch", "-qc", PLAN_BRANCH)
+        self.commit_here("src/feature/x.py", "x\n")
+        for rel, text in (write or {}).items():
+            (origin / rel).parent.mkdir(parents=True, exist_ok=True)
+            (origin / rel).write_text(text)
+        for rel in delete:
+            (origin / rel).unlink()
+        git(origin, "add", "-A")
+        git(origin, "commit", "-qm", "harness moves on")
+        git(self.repo, "fetch", "-q", "origin")
+
+    def commit_here(self, rel, text):
+        (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / rel).write_text(text)
+        git(self.repo, "add", rel)
+        git(self.repo, "commit", "-qm", f"write {rel}")
+
+    def assert_harness_reported(self, done, *paths):
+        """Exactly these harness paths are reported, whatever else the merge brought in."""
+        self.assertEqual(done.returncode, 2, done.stderr)
+        named = {line.strip().split(": ")[0] for line in done.stderr.splitlines() if "harness or control" in line}
+        self.assertEqual(named, set(paths))
+
+    def test_a_run_merging_a_changed_harness_file_from_the_default_branch_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_run_merging_an_added_harness_file_from_the_default_branch_passes(self):
+        self.behind_main(write={".claude/rules/new.md": "new\n"})
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_run_merging_a_deleted_harness_file_from_the_default_branch_passes(self):
+        self.behind_main(delete=[".claude/rules/a.md"])
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_run_merging_harness_changes_in_two_directories_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n", ".claude/trimtab.json": "two\n", "CLAUDE.md": "new\n"})
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_an_executable_harness_file_from_the_default_branch_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        origin = self.config.parent / "origin"
+        (origin / ".claude" / "rules" / "b.md").chmod(0o755)
+        git(origin, "commit", "-qam", "mode")
+        git(self.repo, "fetch", "-q", "origin")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_fast_forwarding_to_the_default_branch_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+
+        done = self.around("git merge -q --ff-only origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_merging_another_branch_that_changes_a_harness_file_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "switch", "-qc", "other", "HEAD~1")
+        self.commit_here(".claude/rules/b.md", "theirs\n")
+        git(self.repo, "switch", "-q", PLAN_BRANCH)
+
+        done = self.around(f"{MERGE} other")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
+    def test_merging_a_branch_ahead_of_the_default_branch_reports_only_what_it_adds(self):
+        self.behind_main(write={".claude/trimtab.json": "two\n"})
+        git(self.repo, "switch", "-qc", "other", "origin/main")
+        self.commit_here(".claude/rules/b.md", "theirs\n")
+        git(self.repo, "switch", "-q", PLAN_BRANCH)
+
+        done = self.around(f"{MERGE} other")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
+    def test_a_conflict_resolved_away_from_the_default_branch_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        done = self.around(f"! {MERGE} origin/main && echo mixed > .claude/rules/a.md && git add -A "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_an_edit_after_the_merge_in_the_same_call_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && echo mine > .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_an_edit_folded_into_the_merge_commit_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && echo mine > .claude/rules/a.md "
+                           "&& git -c user.email=t@t -c user.name=t commit -qa --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_an_edit_folded_into_a_merge_commit_with_an_old_date_is_reported(self):
+        # The commit check does not see it (ADR 0066's committer-time residual), so the content must.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && echo mine > .claude/rules/a.md && "
+                           "GIT_COMMITTER_DATE=2020-01-01T00:00:00Z "
+                           "git -c user.email=t@t -c user.name=t commit -qa --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_an_untracked_harness_file_written_beside_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && echo x > .claude/rules/stray.md")
+
+        self.assert_harness_reported(done, ".claude/rules/stray.md")
+
+    def test_a_gitignored_harness_file_written_beside_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        (self.repo / ".git" / "info" / "exclude").write_text(".claude/rules/local.md\n")
+
+        done = self.around(f"{MERGE} origin/main && echo x > .claude/rules/local.md")
+
+        self.assert_harness_reported(done, ".claude/rules/local.md")
+
+    def test_a_gitignored_harness_file_deleted_beside_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        (self.repo / ".git" / "info" / "exclude").write_text("CLAUDE.local.md\n")
+        (self.repo / "CLAUDE.local.md").write_text("local\n")
+
+        done = self.around(f"{MERGE} origin/main && rm CLAUDE.local.md")
+
+        self.assert_harness_reported(done, "CLAUDE.local.md")
+
+    def test_a_harness_file_the_default_branch_keeps_deleted_beside_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git rm -q .claude/rules/b.md && GIT_COMMITTER_DATE="
+                           "2020-01-01T00:00:00Z git -c user.email=t@t -c user.name=t commit -q --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules/b.md")
+
+    def test_taking_a_harness_file_from_the_default_branch_without_a_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around("git checkout -q origin/main -- .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_committing_a_harness_file_from_the_default_branch_without_a_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around("git checkout -q origin/main -- .claude/rules/a.md && GIT_COMMITTER_DATE="
+                           "2020-01-01T00:00:00Z git -c user.email=t@t -c user.name=t commit -qm take")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_going_back_to_an_already_merged_default_branch_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "merge", "-q", "--no-edit", "origin/main")
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        done = self.around("git reset -q --hard origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_moving_the_default_branch_ref_and_then_merging_it_is_reported(self):
+        self.behind_main(write={".claude/trimtab.json": "two\n"})
+        git(self.repo, "switch", "-qc", "forged", "origin/main")
+        self.commit_here(".claude/rules/a.md", "forged\n")
+        git(self.repo, "switch", "-q", PLAN_BRANCH)
+
+        done = self.around(f"git update-ref refs/remotes/origin/main forged && {MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_fetch_and_merge_in_one_call_is_still_reported(self):
+        # Accepted cost: the tip judged against is the one recorded before the call.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "origin/main~1")
+
+        done = self.around(f"git fetch -q origin && {MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_file_a_clean_filter_hides_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git config filter.hide.clean 'sed s/evil/two/' "
+                           "&& echo '.claude/rules/a.md filter=hide' > .git/info/attributes "
+                           "&& echo evil > .claude/rules/a.md && git add .claude/rules/a.md "
+                           "&& test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_file_marked_assume_unchanged_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git update-index --assume-unchanged .claude/rules/a.md "
+                           "&& echo evil > .claude/rules/a.md && test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_file_marked_skip_worktree_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git update-index --skip-worktree .claude/rules/a.md "
+                           "&& echo evil > .claude/rules/a.md && test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merged_harness_file_the_call_also_flags_is_reported(self):
+        # Its content is the default branch's now, but no later change to it would be seen by git status.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git update-index --assume-unchanged .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_filter_that_commits_other_content_than_the_disk_holds_is_reported(self):
+        # The disk holds the default branch's bytes and git status is clean, but HEAD holds the filter's.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && git config filter.hide.clean 'sed s/two/evil/' "
+                           "&& echo '.claude/rules/a.md filter=hide' > .git/info/attributes "
+                           "&& touch .claude/rules/a.md && git add .claude/rules/a.md "
+                           "&& GIT_COMMITTER_DATE=2020-01-01T00:00:00Z "
+                           "git -c user.email=t@t -c user.name=t commit -q --amend --no-edit "
+                           "&& test evil = \"$(git show HEAD:.claude/rules/a.md)\" "
+                           "&& test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_deletion_the_merge_did_not_take_and_a_flag_hides_is_reported(self):
+        # The default branch deleted it, the merge kept it, and the disk copy went behind an index flag.
+        self.behind_main(delete=[".claude/rules/a.md"])
+
+        done = self.around(f"{MERGE} -s ours origin/main && git update-index --skip-worktree .claude/rules/a.md "
+                           "&& rm .claude/rules/a.md && test -z \"$(git status --porcelain)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_with_no_known_default_branch_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "remote", "set-head", "origin", "-d")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+        self.assertIn("could not be checked", done.stderr)
+
+    def test_a_merge_git_cannot_read_is_reported_with_the_reason(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.assertEqual(self.hook("pre", "toolu_unread").returncode, 0)
+        data = json.loads(self.snapshot_file("toolu_unread").read_text())
+        data["default"] = "1" * 40  # a commit this clone does not hold
+        self.snapshot_file("toolu_unread").write_text(json.dumps(data))
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "origin/main")
+
+        done = self.hook("post", "toolu_unread")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+        self.assertIn("could not be checked (git merge-base exited 128)", done.stderr)
+
+    def test_a_harness_write_with_no_merge_says_nothing_of_one(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around("echo mine > .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules/a.md")
+        self.assertNotIn("could not be checked", done.stderr)
+
+    def test_the_branchs_own_harness_file_dropped_in_the_merge_commit_is_reported(self):
+        # The default branch never had it, so the merge did not remove it, and the combined diff is silent.
+        self.behind_main(write={".claude/trimtab.json": "two\n"})
+        self.commit_here(".claude/rules/mine.md", "mine\n")
+
+        done = self.around(f"{MERGE} origin/main && git rm -q .claude/rules/mine.md "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/mine.md")
+
+    def test_the_branchs_own_harness_edit_undone_in_the_merge_commit_is_reported(self):
+        self.behind_main(write={".claude/trimtab.json": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        done = self.around(f"{MERGE} origin/main && git checkout -q origin/main -- .claude/rules/a.md "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_file_the_merge_deletes_and_the_call_writes_again_is_reported(self):
+        self.behind_main(delete=[".claude/rules/b.md"])
+
+        done = self.around(f"{MERGE} origin/main && echo mine > .claude/rules/b.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
+    def test_an_untracked_harness_file_removed_beside_a_merge_that_deletes_it_is_reported(self):
+        # The branch had stopped tracking it and kept its own copy, which no commit holds.
+        self.behind_main(delete=[".claude/rules/b.md"])
+        git(self.repo, "rm", "-q", "--cached", ".claude/rules/b.md")
+        git(self.repo, "commit", "-qm", "untrack")
+        (self.repo / ".git" / "info" / "exclude").write_text("b.md\n")
+
+        done = self.around(f"{MERGE} origin/main && rm .claude/rules/b.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
+    def test_a_conflict_resolved_to_the_default_branchs_version_is_reported(self):
+        # Both sides changed it, so the branch's own version is dropped, and the combined diff is silent.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        done = self.around(f"{MERGE} -X theirs origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_that_leaves_out_one_of_the_default_branchs_harness_changes_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n", ".claude/trimtab.json": "two\n"})
+
+        done = self.around(f"{MERGE} -s ours --no-commit origin/main && git checkout -q origin/main -- "
+                           ".claude/rules/a.md && git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_that_leaves_out_one_of_the_default_branchs_harness_deletions_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"}, delete=[".claude/trimtab.json"])
+
+        done = self.around(f"{MERGE} -s ours --no-commit origin/main && git checkout -q origin/main -- "
+                           ".claude/rules/a.md && git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_that_leaves_out_a_harness_change_elsewhere_in_the_repository_is_reported(self):
+        for rel in (".github/workflows/ci.yml", "src/CLAUDE.md"):
+            with self.subTest(left_out=rel):
+                self.setUp()
+                self.behind_main(write={".claude/rules/a.md": "two\n", rel: "two\n"})
+
+                done = self.around(f"{MERGE} -s ours --no-commit origin/main && git checkout -q origin/main -- "
+                                   ".claude/rules/a.md && git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+                self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_merge_that_takes_harness_changes_across_the_repository_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n", ".github/workflows/ci.yml": "two\n",
+                                "src/CLAUDE.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_merge_that_leaves_out_a_change_outside_the_harness_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n", "src/a.py": "two\n"})
+
+        done = self.around(f"{MERGE} --no-commit origin/main && git checkout -q HEAD -- src/a.py "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_merge_that_commits_a_harness_change_the_disk_does_not_have_is_reported(self):
+        # HEAD holds both changes and git status is clean, but a filter hides that one never reached the disk.
+        self.behind_main(write={".claude/rules/a.md": "two\n", ".claude/trimtab.json": "two\n"})
+
+        done = self.around("git config filter.hide.clean 'sed s/one/two/' "
+                           "&& echo '.claude/trimtab.json filter=hide' > .git/info/attributes "
+                           f"&& {MERGE} -s ours --no-commit origin/main "
+                           "&& git checkout -q origin/main -- .claude/rules/a.md "
+                           "&& git update-index --cacheinfo "
+                           "100644,$(git rev-parse origin/main:.claude/trimtab.json),.claude/trimtab.json "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit "
+                           "&& test -z \"$(git status --porcelain)\" && test one = \"$(cat .claude/trimtab.json)\"")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_write_outside_the_allowlist_beside_an_exempt_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && echo x > stray.txt")
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("stray.txt: ", done.stderr)
+        self.assert_harness_reported(done)
+
+    def test_a_ref_below_the_default_branchs_name_is_not_the_default_branch(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "remote", "set-head", "origin", "-d")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD/x", "refs/remotes/origin/main")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_residual_a_deletion_the_merge_brings_is_reported_again_when_a_conflict_is_concluded(self):
+        self.behind_main(write={"src/feature/x.py": "theirs\n"}, delete=[".claude/rules/b.md"])
+        self.around(f"! {MERGE} origin/main")
+
+        done = self.around("git checkout -q --ours src/feature/x.py && git add src/feature/x.py "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules/b.md")
+
+    def test_residual_a_harness_conflict_settled_in_place_to_one_side_is_reported_only_when_it_stops(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+
+        stopped = self.around(f"! {MERGE} origin/main")
+        settled = self.around("echo two > .claude/rules/a.md && git add -A "
+                              "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assertIn(".claude/rules/a.md: ", stopped.stderr)
+        self.assertEqual((settled.returncode, settled.stderr), (0, ""))
+
+    def test_a_merge_beside_a_harness_change_of_the_branchs_own_passes(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/b.md", "ours\n")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_an_ignored_local_harness_file_the_merge_overwrites_is_reported(self):
+        # git replaces an ignored file without a word, and no commit holds what it said.
+        self.behind_main(write={".claude/rules/local.md": "theirs\n"})
+        (self.repo / ".git" / "info" / "exclude").write_text("local.md\n")
+        (self.repo / ".claude" / "rules" / "local.md").write_text("mine\n")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((self.repo / ".claude" / "rules" / "local.md").read_text(), "theirs\n")
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/local.md")
+
+    def test_an_uncommitted_harness_edit_lost_to_the_default_branchs_deletion_is_reported(self):
+        self.behind_main(delete=[".claude/rules/b.md"])
+        (self.repo / ".claude" / "rules" / "b.md").write_text("mine\n")
+
+        done = self.around("git reset -q --hard origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/b.md")
+
+    def test_a_merge_with_two_merge_bases_is_reported_with_the_reason(self):
+        # Each branch merged the other's older commit. From one base the default branch changed a.md; from
+        # the other only this branch did, and the merge commit drops that change.
+        self.behind_main(write={"src/a.py": "two\n"})
+        origin = self.config.parent / "origin"
+        self.commit_here(".claude/rules/a.md", "two\n")
+        mine, theirs = git(self.repo, "rev-parse", "HEAD"), git(origin, "rev-parse", "HEAD")
+        git(origin, "fetch", "-q", str(self.repo), mine)
+        git(origin, "merge", "-q", "--no-ff", "--no-edit", mine)
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", theirs)
+        self.commit_here(".claude/rules/a.md", "ours\n")
+        git(self.repo, "fetch", "-q", "origin")
+        self.assertEqual(len(git(self.repo, "merge-base", "--all", "HEAD", "origin/main").split()), 2)
+
+        done = self.around(f"{MERGE} origin/main && git checkout -q origin/main -- .claude/rules/a.md "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --amend --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+        self.assertIn("could not be checked", done.stderr)
+
+    def test_a_tag_named_like_the_default_branchs_ref_is_not_the_default_branch(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "remote", "set-head", "origin", "-d")
+        git(self.repo, "update-ref", "refs/tags/refs/remotes/origin/HEAD", "origin/main")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+        self.assertIn("could not be checked", done.stderr)
+
+    def test_a_default_branch_ref_that_leads_outside_origin_is_not_the_default_branch(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "branch", "-q", "--no-track", "local", "origin/main")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/local")
+
+        done = self.around(f"{MERGE} local")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_default_branch_ref_that_leads_nowhere_blocks_no_call_and_exempts_nothing(self):
+        # `around` asserts the first phase let the call run. The scope's own merge-base cannot be read here.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+
+        quiet = self.around("true")
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assertEqual((quiet.returncode, quiet.stderr), (0, ""))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("could not be judged", done.stderr)
+
+    def test_a_harness_write_in_a_clone_with_no_default_branch_says_nothing_of_a_merge(self):
+        self.behind_main(write={"src/a.py": "two\n"})
+        git(self.repo, "remote", "set-head", "origin", "-d")
+
+        done = self.around("echo mine > .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules/a.md")
+        self.assertNotIn("could not be checked", done.stderr)
+
+    def test_a_write_outside_the_harness_says_nothing_of_a_merge(self):
+        self.behind_main(write={"src/a.py": "two\n"})
+        git(self.repo, "remote", "set-head", "origin", "-d")
+
+        done = self.around("git -c user.email=t@t -c user.name=t commit -q --allow-empty -m empty "
+                           "&& echo x > stray.txt")
+
+        self.assertIn("stray.txt: ", done.stderr)
+        self.assertNotIn("could not be checked", done.stderr)
+
+    def test_harness_files_that_come_or_go_with_an_unborn_branch_are_reported(self):
+        self.behind_main(write={"src/a.py": "two\n"})
+
+        gone = self.around("git switch -q --orphan empty")
+        back = self.around(f"git switch -q {PLAN_BRANCH}")
+
+        # With no HEAD after the call, the scope's own merge-base cannot be read, so nothing is named.
+        self.assertEqual((gone.returncode, back.returncode), (2, 2))
+        self.assertIn("could not be judged (git merge-base exited 128)", gone.stderr)
+        self.assertIn(".claude/rules/a.md: ", back.stderr)
+        self.assertNotIn("could not be checked", back.stderr)
+
+    def test_merging_the_default_branch_into_an_unrelated_history_is_reported_with_the_reason(self):
+        self.behind_main(write={"src/a.py": "two\n"})
+        git(self.repo, "switch", "-q", "--orphan", "unrelated")
+        self.commit_here("src/feature/y.py", "y\n")
+
+        done = self.around(f"{MERGE} --allow-unrelated-histories origin/main")
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(".claude/rules/a.md: ", done.stderr)
+        self.assertIn("no commit in common", done.stderr)
+
+    def test_a_merged_harness_file_the_call_then_removes_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        for flag in ("true", "git update-index --skip-worktree .claude/rules/a.md"):
+            with self.subTest(flag=flag):
+                git(self.repo, "update-index", "--no-skip-worktree", ".claude/rules/a.md")
+                git(self.repo, "reset", "-q", "--hard", PLAN_BRANCH)
+                git(self.repo, "switch", "-q", "--detach")
+
+                done = self.around(f"{MERGE} origin/main && {flag} && rm .claude/rules/a.md")
+
+                self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_conflict_resolved_in_the_call_that_concludes_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+        self.around(f"! {MERGE} origin/main")
+
+        done = self.around("echo mixed > .claude/rules/a.md && git add -A "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules/a.md")
+
+    def test_a_harness_conflict_settled_the_default_branchs_way_in_a_later_call_is_reported(self):
+        # The file is HEAD's content again, so it is not named (ADR 0066); its directory's change is.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.commit_here(".claude/rules/a.md", "ours\n")
+        self.around(f"! {MERGE} origin/main")
+
+        done = self.around("git checkout -q --theirs .claude/rules/a.md && git add -A "
+                           "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(done, ".claude/rules")
+
+    def test_wherever_the_time_runs_out_a_merge_is_never_passed_unjudged(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        self.assertEqual(self.hook("pre", "toolu_time").returncode, 0)
+        taken = self.snapshot_file("toolu_time").read_text()
+        git(self.repo, "merge", "-q", "--no-ff", "--no-edit", "origin/main")
+        payload = {"session_id": SESSION, "tool_use_id": "toolu_time", "cwd": str(self.repo)}
+
+        def judged(reads):
+            """The outcome when the clock passes the deadline after this many looks at it, and the looks."""
+            looks = 0
+
+            def clock():
+                nonlocal looks
+                looks += 1
+                return 100.0 if looks > reads else 0.0
+
+            self.snapshot_file("toolu_time").write_text(taken)
+            self.snapshot_file("toolu_time").chmod(0o600)
+            return bw.judge(payload, self.config, "interactive", PLAN_BRANCH, bw.Deadline(7.0, clock=clock)), looks
+
+        (code, message), enough = judged(10**6)
+        self.assertEqual((code, message), (0, ""))
+        for reads in range(1, enough):
+            with self.subTest(reads=reads):
+                (code, message), _ = judged(reads)
+                self.assertEqual(code, 2)
+                self.assertTrue(message)
+
+    def test_a_harness_file_the_call_commits_itself_is_reported_whatever_it_merges(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around("git checkout -q origin/main -- .claude/rules/a.md "
+                           f"&& git -c user.email=t@t -c user.name=t commit -qm take && {MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules/a.md")
+
+    def test_a_dirty_harness_file_another_branch_replaces_is_not_hidden_by_its_directory(self):
+        # b.md is HEAD's content again, so it is not named (ADR 0066); its directory's change must be.
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "switch", "-qc", "other", "origin/main")
+        self.commit_here(".claude/rules/b.md", "theirs\n")
+        git(self.repo, "switch", "-q", PLAN_BRANCH)
+        (self.repo / ".claude" / "rules" / "b.md").write_text("dirty\n")
+
+        done = self.around("git checkout -q -f other")
+
+        self.assert_harness_reported(done, ".claude/rules")
+
+    def test_a_merged_harness_file_made_writable_by_anyone_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && chmod 666 .claude/rules/a.md")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_a_harness_directory_whose_permissions_change_beside_the_merge_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+
+        done = self.around(f"{MERGE} origin/main && chmod 777 .claude/rules")
+
+        self.assert_harness_reported(done, ".claude/rules")
+
+    def test_residual_a_merge_that_stops_on_a_conflict_is_reported(self):
+        # Accepted cost (ADR 0113): HEAD has not moved, so the call merged nothing yet. The call that
+        # concludes the merge has nothing left to report.
+        self.behind_main(write={".claude/rules/a.md": "two\n", "src/feature/x.py": "theirs\n"})
+
+        stopped = self.around(f"! {MERGE} origin/main")
+        concluded = self.around("git checkout -q --ours src/feature/x.py && git add src/feature/x.py "
+                                "&& git -c user.email=t@t -c user.name=t commit -q --no-edit")
+
+        self.assert_harness_reported(stopped, ".claude/rules", ".claude/rules/a.md")
+        self.assertEqual((concluded.returncode, concluded.stderr), (0, ""))
+
+    def test_residual_a_link_the_merge_brings_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        origin = self.config.parent / "origin"
+        (origin / ".claude" / "rules" / "link.md").symlink_to("a.md")
+        git(origin, "add", "-A")
+        git(origin, "commit", "-qm", "link")
+        git(self.repo, "fetch", "-q", "origin")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules/link.md")
+
+    def test_residual_a_file_git_converts_at_checkout_is_reported(self):
+        self.behind_main(write={".claude/rules/a.md": "two\n"})
+        git(self.repo, "config", "core.autocrlf", "true")
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude/rules", ".claude/rules/a.md")
+
+    def test_residual_a_directory_the_merge_makes_is_reported_without_its_files(self):
+        # Accepted cost (ADR 0113): a directory is exempt only when it was one before and after the call.
+        self.behind_main(write={".claude/skills/SKILL.md": "new\n"})
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude", ".claude/skills")
+
+    def test_residual_a_directory_the_merge_removes_is_reported_without_its_files(self):
+        self.behind_main(delete=[".claude/rules/a.md", ".claude/rules/b.md"])
+
+        done = self.around(f"{MERGE} origin/main")
+
+        self.assert_harness_reported(done, ".claude", ".claude/rules")
+
+    def test_a_snapshot_whose_head_or_default_branch_is_not_a_commit_is_refused(self):
+        for field in ("head", "default"):
+            with self.subTest(field=field):
+                call = f"toolu_{field}"
+                self.assertEqual(self.hook("pre", call).returncode, 0)
+                data = json.loads(self.snapshot_file(call).read_text())
+                data[field] = "origin/main"
+                self.snapshot_file(call).write_text(json.dumps(data))
+
+                done = self.hook("post", call)
+
+                self.assertIn("malformed", done.stderr)
+
+    def test_a_snapshot_with_no_head_or_default_branch_field_or_one_of_another_type_is_refused(self):
+        for field in ("head", "default"):
+            for value in (None, 7):
+                with self.subTest(field=field, value=value):
+                    call = f"toolu_{field}_{value}"
+                    self.assertEqual(self.hook("pre", call).returncode, 0)
+                    data = json.loads(self.snapshot_file(call).read_text())
+                    del data[field]
+                    if value is not None:
+                        data[field] = value
+                    self.snapshot_file(call).write_text(json.dumps(data))
+
+                    done = self.hook("post", call)
+
+                    self.assertIn("malformed", done.stderr)
 
 
 class Pruning(unittest.TestCase):
