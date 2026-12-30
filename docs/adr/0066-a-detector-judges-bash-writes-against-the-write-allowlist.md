@@ -272,3 +272,9 @@ files, 2026-11-12):
   The spread between runs is the machine's load more than the code. `pre`
   runs in parallel with the other PreToolUse hooks, so the wait it adds is
   less than its run time.
+
+## Amendment 1: a merge of the default branch is not reported (2026-12-30)
+
+After a call that merges the default branch, a harness path that holds exactly what that branch held before the call
+is no longer reported. The snapshot also records HEAD and that branch's commit. The rules, the rejected options and
+the residuals are in `docs/adr/0113-a-default-branch-merge-is-not-a-harness-write.md`. The rest of this record stands.
