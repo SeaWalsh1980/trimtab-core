@@ -200,6 +200,39 @@ class Block(unittest.TestCase):
                 for part in parts:
                     self.assertIn(part, str(refused))
 
+    def test_a_value_only_the_pass_can_supply_is_not_a_fault_of_shape(self):
+        for name, value in (("severity", "blocker"), ("severity", ""), ("origin", "old"), ("line", "0"), ("line", "-"),
+                            ("line", "12-15")):
+            with self.subTest(f"{name} {value!r}"):
+                refused = self.refusal(row(**{name: value}), row(rule="eng-2"))
+
+                self.assertNotIsInstance(refused, rr.ShapeError)
+                self.assertIn(f"row 1: {name} {value!r}", str(refused))
+
+    def test_a_value_written_another_way_is_a_fault_of_shape(self):
+        for name, value in (("severity", "HIGH"), ("origin", "Pre-Existing"), ("line", "02"), ("line", "L2")):
+            with self.subTest(f"{name} {value!r}"):
+                self.assertIsInstance(self.refusal(row(**{name: value})), rr.ShapeError)
+
+    def test_a_character_outside_ascii_is_refused_where_no_field_can_be_named(self):
+        for bad, parts in (("| high | caf\u00e9 |", ("row 2", "U+00E9")),
+                           ("\u00a0" + row(), ("row 2", "outside its cells"))):
+            with self.subTest(parts):
+                refused = self.refusal(row(line="1"), bad)
+
+                self.assertIsInstance(refused, rr.ShapeError)
+                for part in parts:
+                    self.assertIn(part, str(refused))
+
+    def test_a_refused_block_is_told_the_markers_and_header_it_needs(self):
+        for body, needed in (("no block", (rr.OPEN, rr.CLOSE)),
+                             (block().replace("| severity |", "| level |"), rr.HEADER)):
+            with self.subTest(body), self.assertRaises(rr.ShapeError) as caught:
+                rr.parse_findings(CODE, body, read_line)
+
+            for part in needed:
+                self.assertIn(part, str(caught.exception))
+
     def test_a_fault_of_shape_says_so_by_its_type(self):
         self.assertIsInstance(self.refusal(row(rule="eng-2")), rr.ShapeError)
         self.assertIsInstance(self.refusal(row(text="It\u2019s vague.")), rr.ShapeError)
@@ -842,6 +875,18 @@ class SessionDecisionWithholding(unittest.TestCase):
                 self.assertTrue(rr.reads_as_security(f"left {rule} unmet in the export handler"))
 
         self.assertFalse(rr.reads_as_security("left CT-LAYERING-5 unmet in the export handler"))
+
+    def test_a_security_rule_id_inside_a_longer_word_reads_as_security(self):
+        for name in ("SEC-2-compliant", "SEC-2a", "SEC-2.4-style", "CT-SEC-LOG-3-related", "CT-APPSEC-1-style"):
+            with self.subTest(name):
+                self.assertTrue(rr.reads_as_security(f"left the {name} handling out"))
+
+        self.assertFalse(rr.reads_as_security("kept the CT-LAYERING-5-style split"))
+
+    def test_a_numbered_session_or_branch_is_plain_prose(self):
+        for text in ("left for session-2 to decide", "merged fix/session-10 first", "race-1 is the old name"):
+            with self.subTest(text):
+                self.assertFalse(rr.reads_as_security(text))
 
     def test_plain_prose_does_not(self):
         self.assertFalse(rr.reads_as_security("kept the author's wording on the session's ADR"))

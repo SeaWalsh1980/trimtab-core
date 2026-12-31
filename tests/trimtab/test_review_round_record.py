@@ -227,6 +227,7 @@ class CallRecorder(Checkout):
         cases = {"a line the head lacks": (ROW.replace("| 1 |", "| 9 |"),),
                  "two severities": (ROW, ROW.replace("| high |", "| low |")),
                  "two origins": (ROW, ROW.replace("pre-existing", "introduced")),
+                 "a severity of its own": (ROW.replace("| high |", "| blocker |"),),
                  "too many rows": (ROW,) * (reviewround.MAX_ROWS + 1)}
         for name, rows in cases.items():
             with self.subTest(name):
@@ -246,6 +247,38 @@ class CallRecorder(Checkout):
         fixed = self.submit(block(ROW), skill="trimtab-review")
 
         self.assertEqual((bad.returncode, "submit it again" in bad.stderr, fixed.returncode), (2, True, 0))
+
+    def test_a_submission_on_an_earlier_head_does_not_stand_on_this_one(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        bad = self.submit(block(ROW.replace("ENG-1", "eng-1")))
+
+        self.assertEqual((bad.returncode, "already submitted" in bad.stderr, "submit it again" in bad.stderr),
+                         (2, False, True))
+
+    def test_two_different_files_for_one_pass_in_a_command_record_neither(self):
+        self.ledger.triage(self.head)
+        (self.repo / "one.md").write_text(block(ROW))
+        (self.repo / "two.md").write_text(block())
+        submit = "trimtab review-round submit --skill code-review --file"
+
+        done = self.hook(f"bash -c '{submit} one.md; {submit} two.md'")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+        for part in ("two different", "No findings were recorded", "stop and report"):
+            self.assertIn(part, done.stderr)
+
+    def test_a_pass_name_the_ledger_cannot_hold_leaves_the_commands_other_file_unrecorded(self):
+        self.ledger.triage(self.head)
+        (self.repo / "good.md").write_text(block(ROW))
+        submit = "trimtab review-round submit --file good.md --skill"
+
+        done = self.hook(f"bash -c '{submit} code-review; {submit} no/such'")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
 
     def test_a_malformed_file_with_no_round_open_is_refused_by_what_is_wrong_with_it(self):
         done = self.submit(block(ROW.replace("ENG-1", "eng-1")))
