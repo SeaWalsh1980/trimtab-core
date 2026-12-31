@@ -15,10 +15,9 @@ the refusal says so, when those steps are used up, or when it gives none.
 not read the command and saw no GitHub write in it. Write the same command out plainly, one step at a time;
 it is checked afresh. It is a stop when no simpler form passes.
 
-**Nor is a `guard-github` refusal that calls a findings file malformed and says to submit it again** (trimtab-core
-ADR 0114): correct its shape as plan-item/references/rounds.md says. Any other `guard-github` refusal is a stop, unless
-its own message says how to run the command again: never reword a command the guard called a GitHub write or a plan-run
-rule.
+**Nor is a refused `trimtab review-round submit` whose message says how to submit again** (trimtab-core ADR 0114): do what
+plan-item/references/rounds.md says, within its limits. Any other `guard-github` refusal is a stop: never reword a
+command the guard called a GitHub write or a plan-run rule.
 
 **Every stop** reports the blocker and proposes one to three ways forward for the operator (for
 example: approve a new plan covering it, make the guarded change by hand, or correct the record in a
@@ -55,6 +54,8 @@ These take the table's row of that name: no file write at all, not even the reco
   foreign author, a push the run cannot vouch for, or a read that failed.
 - **No round ledger for the part** (plan-pr/SKILL.md, "Who owns the PR"), whether the PR is ready
   (watch-only) or a draft. A ledger the session cannot read counts as none.
+- **Another session ran this branch's review loop** (plan-item/references/rounds.md, step 1): a commit here would end
+  that session's loop.
 
 ## Stops with a limited write
 

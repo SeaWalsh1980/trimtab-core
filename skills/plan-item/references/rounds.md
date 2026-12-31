@@ -8,20 +8,22 @@ instance's decision record that trimtab-core ADR 0063 designs against).
 
 ## A round
 
-**Before any pass, check that the round can finish** (trimtab-core ADR 0114), in this order:
+A round has three steps, in this order. The first two show, before any pass is paid for, whether it can finish
+(trimtab-core ADR 0114):
 
-1. Run `/review-triage`. On a `plan/*` branch the guard refuses it when another session ran this branch's loop. That
-   is a stop. Run no `trimtab review-round` command there: each one is recorded against the session that runs it,
-   so it would end the other session's loop too.
-2. Run `trimtab review-round verdict --run`:
+1. Run `/review-triage` on the branch's current head. On a `plan/*` branch the guard refuses it when another session
+   ran this branch's loop. That is a stop with no write (plan-run/references/stops.md). Run no `trimtab review-round`
+   command there and commit nothing: either one would end the other session's loop too.
+2. Run `trimtab review-round verdict --run` from the checkout, as a command of its own, without `cd`:
    - `review`: run the passes it lists as missing.
-   - `stop`: stop now, before a pass is paid for. A commit is credited to no one, for example, or an earlier round
-     was left incomplete.
+   - `stop`: stop now. A commit is credited to no one, for example, or an earlier round was left incomplete. If its
+     reason is that no session call is recorded on this head, the guard did not record the command: run it once more,
+     exactly as above.
    - `fix` or `done`: this head's round is already complete. Act on it.
    - no verdict (exit 2): run it once more. A second failure is a stop.
+3. Run every pass triage selected for that head, in parallel, folded into one report.
 
-A round first runs `/review-triage` on the branch's current head, then every pass it selects for that
-head, in parallel, folded into one report. Call each pass through the Skill tool by the name triage
+Call each pass through the Skill tool by the name triage
 gives, plugin prefix included: the guard records no other call. Triage alone decides the passes: add
 none and leave none out. When it fails or selects nothing, that is a stop: name its reason in the
 report. The guard works out the selection itself from the head's diff, so a round with a selected
@@ -42,9 +44,12 @@ change does not make it worse) or `unknown` (the pass cannot tell). Submit the p
 `origin` column of the findings block, never yours; a pass that gave none is `unknown`.
 
 **A findings file the guard calls malformed may be corrected,** when its message says to submit it again. Correct the
-shape of the row and field it names, change nothing the pass found, and submit the file again. For any other refusal
-of a submission, do what its own message allows, once. It is a stop when the message says so or allows nothing, or when
-the same refusal comes back. Never choose a severity, an origin or a line for a pass.
+shape of the row and field it names, change nothing the pass found, and submit the file again. Go on while each refusal
+names a new problem; the same problem named twice is a stop. Never choose a severity, an origin or a line for a pass:
+`HIGH` may become `high`, but a value the pass did not give is a stop.
+
+For any other refusal of a submission, do what its own message allows, once. It is a stop when the message says so or
+allows nothing, or when the same refusal comes back.
 
 Each finding outside the item's scope becomes its own register entry, unless an entry already
 records it. One graded CRITICAL or HIGH is also a stop, in any round, unless

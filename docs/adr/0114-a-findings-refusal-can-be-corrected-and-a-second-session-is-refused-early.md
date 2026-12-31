@@ -21,16 +21,21 @@ A plan run stopped in its second review round, after about 1.5 million tokens of
 
 1. **A rule ID may have several parts, digits included, up to 64 characters**: `CT-B2B-ORDERS-1`,
    `CT-LOGGING-AND-PII-3`, `ENG-7.2`. One shape (`reviewround_shape.RULE`) still serves the block and the ledger. No
-   contract version changes: every old line stays valid, and an older base refuses a new one. A field's accepted values
-   may be widened within a version for that reason; narrowing them needs a new one.
+   contract version changes: old lines stay valid (the length cap is new, and no real ID comes near it), and an older
+   base refuses a new one. For that reason the accepted values of a field in the block or the ledger, which are read
+   strictly, may be widened within a version. Narrowing them needs a new one, and so does a new value of a field
+   that a reader of the command's JSON branches on, such as `verdict`, unless its own record says why not.
 2. **A refusal of a field names the row, the field, the value and what the field accepts**, for up to five problems,
-   and counts the rest. A value is cut at 80 characters. A character outside printable ASCII is named by row, field
-   and code point, text of the wrong length by its length, and a row with the wrong cells by its number.
+   and counts the rest. A value is cut at 80 characters. A character outside printable ASCII is named by row and code
+   point, and by field where the row's cells can be told apart; text of the wrong length by its length; a row with the
+   wrong cells by its number.
 3. **A file out of shape may be corrected and submitted again.** The message says that no findings were recorded, and
    for which pass. Every file a command submits is read before any is recorded.
-   - **What a pass said is not a fault of shape.** A line that is not at the head, one finding at two severities or with
-     two origins, and more than 200 rows are refused and are a stop. The only way past them is to choose an answer or
-     drop a row, which is not the session's to do.
+   - **What a pass said is not a fault of shape.** These are refused and are a stop: a line that is not at the head, one
+     finding at two severities or with two origins, more than 200 rows, two different files for one pass in a
+     command, and a severity, origin or line that is not an accepted value written another way (`HIGH` and `L12` may be
+     corrected, `blocker` may not). The only way past them is to choose an answer or drop a row, which is not the
+     session's to do.
    - Once a pass has a submission on the head it stands. A different or malformed one is refused, and the message says
      to stop, not to run it again.
 4. **On a `plan/*` branch, `/review-triage` is refused when another session ran the loop.** No round opens. The test is
@@ -43,8 +48,9 @@ A plan run stopped in its second review round, after about 1.5 million tokens of
    goes first because its refusal records nothing (see Consequences).
 7. **A finding that cites a project's security rule is security detail.** Its ID is read as a category is, and also by
    its parts: `sec`, `appsec`, `infosec`, `mfa`, `login`, `oidc` and the words of `SECURITY_WORDS`, trailing digits aside.
-   The session's own decisions, which the PR comment prints, are read for such IDs by the same function. Most of these
-   IDs could not be submitted before decision 1. Accepting them without this would let their detail into a comment
+   The session's own decisions, which the PR comment prints, are read for such IDs by the same function, inside a longer
+   word too (`SEC-2-compliant`). A word and a number alone is judged there by the security words only, so
+   `session-2` stays plain. Most of these IDs could not be submitted before decision 1. Accepting them without this would let their detail into a comment
    on a repository not known to be private.
 
 Nothing here lets a change pass that did not pass before, or lets a session take over another's loop.
@@ -70,6 +76,7 @@ Nothing here lets a change pass that did not pass before, or lets a session take
 - **Looking can still end another session's loop.** Every `trimtab review-round` call, `status` included, is recorded
   against its session before it runs. RVL-1 asks for `status` before the loop, so a second session that runs it on
   one of the loop's heads makes every later verdict a stop, for the first session too. That is older than this record.
+  A commit by the second session does the same, so the plan skills make this a stop with no write.
 - **A later session can still resume a branch and learn only at its round that it cannot finish.** The plan skills
   still tell a run to resume its part's branch; this record does not change that.
 - **The doctrine's own text still says to stop on this refusal.** RVL-1 lets a refusal be answered only when the guard

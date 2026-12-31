@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Amendment 2 points to ADR 0107, which settles the judgement stops.
+Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Amendment 2 points to ADR 0107, which settles the judgement stops. Amendment 3 points to ADR 0114.
 Designed with the operator in an interactive session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
 selection and for session binding. It rewrites no record. It is the "sibling design" ADR 0088 line 19 depends on,
 and the trimtab-core record for the command that instance ADR 0055 decisions 6 and 7 require.
@@ -236,5 +236,6 @@ governs.
 
 ADR 0114 amends decision 4 (a rule ID may have several parts, and a findings file out of shape may be corrected), decision
 5 (on a `plan/*` branch `/review-triage` is refused when another session ran the loop), decision 9 (`status` reports that
-conflict, and a project's security rule is withheld as a `SEC` rule is) and decision 10 (a field's accepted values may
-be widened within a version). The rest of this record stands.
+conflict, and a project's security rule is withheld as a `SEC` rule is) and decision 10 (the accepted values of a field
+in the findings block or the ledger may be widened within a version, since an older base refuses a new one). Nothing
+above is rewritten but the Status line, which points here.
