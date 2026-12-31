@@ -1939,7 +1939,7 @@ def _findings_refusal(skill: str, why: str, *, stands: bool, shape: bool) -> str
     if shape:
         return (f"the findings file for {name} is malformed: {why}. No findings were recorded, so this pass has no "
                 "submission yet: correct only the shape of what is named, keep what the pass found, and submit it "
-                "again (ADR 0114).")
+                "again. If a problem you corrected is named again, stop and report this to the operator (ADR 0114).")
     return (f"the findings file for {name} is not recorded: {why}. No findings were recorded. This is about what the "
             "pass said, not the file's shape, so the answer is not this session's to choose: stop and report this to "
             "the operator (ADR 0114).")

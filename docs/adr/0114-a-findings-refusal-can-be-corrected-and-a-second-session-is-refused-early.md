@@ -83,6 +83,8 @@ Nothing here lets a change pass that did not pass before, or lets a session take
 - **The doctrine's own text still says to stop on this refusal.** RVL-1 lets a refusal be answered only when the guard
   could not read the command. Until the instance adds this case, a session that follows RVL-1 to the letter stops.
 - "Correct only the shape" rests on the session's word, as copying a pass's findings already does (ADR 0104).
+- The guard keeps no count of refused files, as before. The message and the plan skills say to stop when a corrected
+  problem is named again. A refused file records no findings, so repeating it passes nothing; it costs only the calls.
 - Some words read as security that are not, so a finding citing a project rule such as `CT-SESSION-2` is withheld on a
   repository not known to be private. If it is due to be filed there, the verdict is a stop (`security_unfileable`), and
   stays one for the branch.
