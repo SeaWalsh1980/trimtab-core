@@ -768,11 +768,13 @@ def is_security(f: Finding) -> bool:
 
 
 def _secret(f: Finding) -> bool:
-    """A security pass raised it, its category reads as security, or it cites a security rule: SEC-*, or a
-    project's whose ID reads as security as a category would (`CT-LOGGING-AND-PII-3`, ADR 0114)."""
-    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or f.rule.startswith("SEC-")
+    """A security pass raised it, its category reads as security, or it cites a security rule: one with
+    `SEC` or another security word as a part of its ID (`SEC-2`, `CT-SEC-3`), or whose ID reads as security as a
+    category would (`CT-LOGGING-AND-PII-3`, ADR 0114)."""
+    rule = f.rule.lower()
+    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool({"sec", *SECURITY_WORDS} & set(rule.split("-")))
             or any(words.search(name) for words in (SECURITY_CATEGORIES, SECURITY_STEMS)
-                   for name in (f.category.lower(), f.rule.lower())))
+                   for name in (f.category.lower(), rule)))
 
 
 # Markdown a finding's text could use to link, embed an image, mention or reference, written as entities.
