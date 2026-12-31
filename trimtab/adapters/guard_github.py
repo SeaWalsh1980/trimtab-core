@@ -1883,7 +1883,7 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
     from trimtab import reviewround
     from trimtab.adapters import bash_writes, review_round_record
     from trimtab.planrows import FactsError
-    from trimtab.reviewround_ledger import LedgerError
+    from trimtab.reviewround_ledger import SKILL, LedgerError
 
     try:
         found = review_round_record.checkout(where, CALL_SECONDS)
@@ -1906,8 +1906,10 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
 
             standing = {e["skill"]: e["digest"] for e in (ledger.rounds() or [[]])[-1]
                         if e["type"] == "findings" and e["head"] == found.head}
-            read = []  # every file is read before one is recorded, so a refused one leaves none recorded
-            for skill, body in submissions:
+            read: dict[str, tuple[str, list[dict]]] = {}  # all are read before one is recorded, so a refused one
+            for skill, body in submissions:               # leaves none recorded
+                if not SKILL.fullmatch(skill):
+                    raise LedgerError("a submission names a pass out of shape")
                 try:
                     items = reviewround.ledger_items(reviewround.parse_findings(skill, body, read_line))
                 except FactsError as err:
@@ -1917,8 +1919,10 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
                 digest = reviewround.submission_digest(items)
                 if standing.get(skill, digest) != digest:
                     raise FindingsRefused(_findings_refusal(skill, "it holds other findings", stands=True, shape=False))
-                read.append((skill, digest, items))
-            for skill, digest, items in read:
+                if read.setdefault(skill, (digest, items))[0] != digest:
+                    raise FindingsRefused(_findings_refusal(skill, "the command submits two different files for it",
+                                                            stands=False, shape=False))
+            for skill, (digest, items) in read.items():
                 ledger.findings(found.head, skill, digest, items)
     except (bash_writes.BashWritesError, LedgerError, FactsError, OSError) as err:
         return type(err).__name__ if isinstance(err, OSError) else str(err)

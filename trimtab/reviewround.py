@@ -227,21 +227,26 @@ FIELDS = ("severity", "path", "line", "category", "rule", "origin", "finding", "
 
 class ShapeError(FactsError):
     """The block or a row is out of shape, so whoever wrote the file may correct it. Any other refusal of a block
-    is about what the pass said (a line that is not there, one finding given two answers, more rows than one pass
-    may hold), and choosing its answer is not the session's (ADR 0114)."""
+    is about what the pass said (a line that is not there, a severity that is none of the four, one finding given two
+    answers, more rows than one pass may hold), and choosing its answer is not the session's (ADR 0114)."""
 
 
-def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
+# A line number written another way (`L12`, `012`): one number, and only one, so correcting it chooses nothing.
+LINE_SLIP = re.compile(r"[^0-9]*0*[1-9][0-9]{0,6}[^0-9]*")
+
+
+def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str], bool]:
     """One row's values, or None and what is wrong with it: each field out of shape, its value and what the field
-    accepts, so whoever wrote the row can correct it (ADR 0114)."""
+    accepts, so whoever wrote the row can correct it (ADR 0114). Last, whether only the pass can put it right: its
+    severity, origin or line is not the accepted value written another way."""
     if not PRINTABLE.fullmatch(raw):
-        return None, _unprintable(raw, FIELDS if origins else tuple(f for f in FIELDS if f != "origin"))
+        return None, _unprintable(raw, FIELDS if origins else tuple(f for f in FIELDS if f != "origin")), False
     if not (raw.startswith("| ") and raw.endswith(" |")):
-        return None, ["is not a table row: it must start with '| ' and end with ' |'"]
+        return None, ["is not a table row: it must start with '| ' and end with ' |'"], False
     cells = [c.strip() for c in raw[2:-2].split(" | ")]
     want = 8 if origins else 7
     if len(cells) != want or any("|" in c for c in cells):
-        return None, [f"must have exactly {want} cells, and no cell may hold a |"]
+        return None, [f"must have exactly {want} cells, and no cell may hold a |"], False
     origin = cells.pop(5) if origins else "unknown"
     severity, path, line, category, rule, text, fix = cells
     problems = [f"{name} {_shown(value)} is not accepted; it must be {accepted}" for name, value, ok, accepted in (
@@ -254,7 +259,9 @@ def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
         ("origin", origin, origin in ORIGINS, f"one of {', '.join(ORIGINS)}")) if not ok]
     problems += [f"{name} holds {len(value)} characters; it must hold 1 to {MAX_TEXT}"
                  for name, value in (("finding", text), ("fix", fix)) if not 1 <= len(value) <= MAX_TEXT]
-    return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems
+    theirs = (severity.lower() not in SEVERITIES or origin.lower() not in ORIGINS
+              or LINE_SLIP.fullmatch(line) is None)
+    return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems, theirs
 
 
 def _unprintable(raw: str, fields: tuple[str, ...]) -> list[str]:
@@ -275,17 +282,22 @@ def _shown(value: str) -> str:
 
 
 def _rows(raws: Sequence[str], *, origins: bool) -> list[Row]:
-    """Every row read, or one refusal that names each problem by row, up to MAX_PROBLEMS of them."""
-    rows, problems = [], []
+    """Every row read, or one refusal that names each problem by row, up to MAX_PROBLEMS of them. It is a
+    ShapeError only when no row needs the pass's own answer."""
+    rows, problems, refusal = [], [], ShapeError
     for n, raw in enumerate(raws, start=1):
-        values, wrong = _row(raw, origins=origins)
-        problems += [f"row {n}: {what}" for what in wrong]
+        values, wrong, theirs = _row(raw, origins=origins)
+        named = [f"row {n}: {what}" for what in wrong]
+        if theirs and refusal is ShapeError:
+            refusal, problems = FactsError, named + problems  # named first, so the cut never hides why it is a stop
+        else:
+            problems += named
         if values is not None:
             rows.append(values)
     if problems:
         more = len(problems) - MAX_PROBLEMS
-        raise ShapeError("the round findings block has rows out of shape: " + "; ".join(problems[:MAX_PROBLEMS])
-                         + (f"; and {more} more" if more > 0 else ""))
+        raise refusal("the round findings block has rows that are not accepted: " + "; ".join(problems[:MAX_PROBLEMS])
+                      + (f"; and {more} more" if more > 0 else ""))
     return rows
 
 
@@ -296,7 +308,8 @@ def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | 
     lines = [line.removesuffix("\r") for line in body.split("\n")]
     opens = [i for i, line in enumerate(lines) if line in (OPEN, OPEN_V1)]
     if len(opens) != 1 or sum(line == CLOSE for line in lines) != 1:
-        raise ShapeError("the submission must hold exactly one round findings block")
+        raise ShapeError(f"the submission must hold exactly one round findings block, from the line {OPEN} to the line "
+                         f"{CLOSE}")
     try:
         end = lines.index(CLOSE, opens[0])
     except ValueError:
@@ -304,7 +317,8 @@ def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | 
     inner = lines[opens[0] + 1:end]
     origins = lines[opens[0]] == OPEN
     if tuple(inner[:2]) != (HEADER if origins else HEADER_V1):
-        raise ShapeError("the round findings block does not open with its header rows")
+        raise ShapeError("the round findings block does not open with its header rows, "
+                         + " then ".join(HEADER if origins else HEADER_V1))
     if len(inner) - 2 > MAX_ROWS:
         raise FactsError(f"the round findings block holds more than {MAX_ROWS} rows")
     out: dict[tuple[str, int], Finding] = {}
@@ -815,11 +829,24 @@ _PATH = re.compile(r"[\w.-]*/[\w./-]+|\b[\w-]+\.[A-Za-z][\w]{0,7}\b")
 
 def reads_as_security(text: str) -> bool:
     """Whether prose reads as security, as a category would: the unambiguous stems anywhere, the short words
-    (`auth`, `token`, `keys`) as whole words of it, or a security rule ID in any case."""
+    (`auth`, `token`, `keys`) as whole words of it, or a security rule ID in any case, inside a longer word too."""
     lowered = text.lower()
     return bool(SECURITY_STEMS.search(lowered) or set(re.split(r"[^a-z0-9]+", lowered)) & SECURITY_WORDS
-                or any(_security_rule(name) for name in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)+", lowered)
-                       if name.rpartition("-")[2].isdigit()))
+                or re.search(r"\bsec-[0-9]", lowered)
+                or any(_holds_security_rule(name.split("-")) for name in _HYPHENATED.findall(lowered)))
+
+
+_HYPHENATED = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+
+
+def _holds_security_rule(parts: list[str]) -> bool:
+    """Whether a hyphenated word of prose, in its parts, starts with a security rule's ID: all of it up to its last
+    part that opens with a digit (`ct-sec-log-3` in `ct-sec-log-3-related`). A word and a number alone is judged
+    by the words that only security uses, so `session-2` stays plain."""
+    last = max((i for i, part in enumerate(parts) if i and part[0].isdigit()), default=0)
+    if last < 2:
+        return last == 1 and parts[0].rstrip("0123456789") in RULE_WORDS
+    return _security_rule("-".join(parts[:last + 1]))
 
 
 # The category list's short words that prose uses only for security. `session`, `access`, `race` and `eval` are
