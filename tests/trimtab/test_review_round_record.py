@@ -197,14 +197,14 @@ class CallRecorder(Checkout):
         self.assertEqual((done.returncode, [i["rule"] for i in self.submitted()["code-review"]]),
                          (0, ["CT-LOGGING-AND-PII-3"]), done.stderr)
 
-    def test_a_malformed_submission_says_nothing_was_recorded_and_may_be_corrected(self):
+    def test_a_malformed_submission_says_no_findings_were_recorded_and_may_be_corrected(self):
         self.ledger.triage(self.head)
 
         bad = self.submit(block(ROW.replace("ENG-1", "eng-1")))
         fixed = self.submit(block(ROW))
 
         self.assertEqual((bad.returncode, fixed.returncode, len(self.submitted()["code-review"])), (2, 0, 1))
-        for part in ("row 1", "rule 'eng-1'", "Nothing was recorded", "submit it again"):
+        for part in ("code-review", "row 1", "rule 'eng-1'", "No findings were recorded", "submit it again"):
             self.assertIn(part, bad.stderr)
         self.assertNotIn("if it fails again, stop", bad.stderr)
 
@@ -216,8 +216,41 @@ class CallRecorder(Checkout):
         other = self.submit(block())
 
         self.assertEqual((bad.returncode, other.returncode, len(self.submitted()["code-review"])), (2, 2, 1))
-        self.assertIn("already submitted", bad.stderr)
-        self.assertNotIn("submit it again", bad.stderr)
+        for refused in (bad, other):
+            for part in ("already submitted", "stop and report"):
+                self.assertIn(part, refused.stderr)
+            for part in ("submit it again", "Run it again"):
+                self.assertNotIn(part, refused.stderr)
+
+    def test_what_a_pass_says_is_not_the_sessions_to_correct(self):
+        self.ledger.triage(self.head)
+        cases = {"a line the head lacks": (ROW.replace("| 1 |", "| 9 |"),),
+                 "two severities": (ROW, ROW.replace("| high |", "| low |")),
+                 "two origins": (ROW, ROW.replace("pre-existing", "introduced")),
+                 "too many rows": (ROW,) * (reviewround.MAX_ROWS + 1)}
+        for name, rows in cases.items():
+            with self.subTest(name):
+                done = self.submit(block(*rows))
+
+                self.assertEqual((done.returncode, self.submitted()), (2, {}))
+                for part in ("No findings were recorded", "stop and report"):
+                    self.assertIn(part, done.stderr)
+                for part in ("submit it again", "Run it again"):
+                    self.assertNotIn(part, done.stderr)
+
+    def test_another_passs_submission_leaves_a_malformed_file_open_to_correction(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+
+        bad = self.submit(block(ROW.replace("ENG-1", "eng-1")), skill="trimtab-review")
+        fixed = self.submit(block(ROW), skill="trimtab-review")
+
+        self.assertEqual((bad.returncode, "submit it again" in bad.stderr, fixed.returncode), (2, True, 0))
+
+    def test_a_malformed_file_with_no_round_open_is_refused_by_what_is_wrong_with_it(self):
+        done = self.submit(block(ROW.replace("ENG-1", "eng-1")))
+
+        self.assertEqual((done.returncode, "rule 'eng-1'" in done.stderr, self.ledger.rounds()), (2, True, []))
 
     def test_one_malformed_file_among_several_records_none_of_them(self):
         self.ledger.triage(self.head)
@@ -228,6 +261,7 @@ class CallRecorder(Checkout):
         done = self.hook(f"bash -c '{submit} code-review --file good.md; {submit} trimtab-review --file bad.md'")
 
         self.assertEqual((done.returncode, self.submitted()), (2, {}))
+        self.assertIn("trimtab-review", done.stderr)
 
     def test_a_submission_after_another_part_of_the_command_is_refused(self):
         self.ledger.triage(self.head)
@@ -378,6 +412,12 @@ class PlanBranch(Checkout):
         self.ledger.call("an-earlier-session", self.head)
 
         self.assertEqual((self.skill("review-triage", "PreToolUse")[0], self.ledger.rounds()), (2, []))
+
+    def test_a_triage_that_names_no_session_is_refused_before_a_round_opens(self):
+        code, _ = rrr.decide({"hook_event_name": "PreToolUse", "tool_name": "Skill",
+                              "tool_input": {"skill": "review-triage"}, "cwd": str(self.repo)}, self.config)
+
+        self.assertEqual((code, self.ledger.rounds()), (2, []))
 
     def test_the_loops_own_session_opens_its_next_round(self):
         self.skill("review-triage", "PreToolUse")

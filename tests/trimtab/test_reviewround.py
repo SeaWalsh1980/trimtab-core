@@ -152,6 +152,61 @@ class Block(unittest.TestCase):
         self.assertLess(len(str(caught.exception)), 3000)
         self.assertIn("195 more", str(caught.exception))
 
+    def refusal(self, *rows):
+        with self.assertRaises(FactsError) as caught:
+            rr.parse_findings(CODE, block(*rows), read_line)
+        return caught.exception
+
+    def test_a_character_outside_ascii_is_refused_by_row_and_field(self):
+        for name, value in (("text", "It\u2019s vague."), ("fix", "Rename \u2014 now."), ("path", "app/\u00e9.py")):
+            with self.subTest(name):
+                why = str(self.refusal(row(line="1"), row(**{name: value})))
+
+                for part in ("row 2", {"text": "finding"}.get(name, name), f"U+{ord(max(value)):04X}", "ASCII"):
+                    self.assertIn(part, why)
+
+    def test_a_row_that_is_no_row_or_has_the_wrong_cells_is_refused_by_number(self):
+        for bad, why in (("high, app/x.py, 2", "table row"), ("| high | app/x.py | 2 |", "8 cells")):
+            with self.subTest(bad):
+                for part in ("row 2", why):
+                    self.assertIn(part, str(self.refusal(row(line="1"), bad)))
+
+    def test_a_finding_and_its_fix_hold_at_most_the_limit(self):
+        for name, field in (("text", "finding"), ("fix", "fix")):
+            with self.subTest(name):
+                self.assertEqual(len(rr.parse_findings(CODE, block(row(**{name: "a" * rr.MAX_TEXT})), read_line)), 1)
+                for part in ("row 1", field, str(rr.MAX_TEXT + 1)):
+                    self.assertIn(part, str(self.refusal(row(**{name: "a" * (rr.MAX_TEXT + 1)}))))
+
+    def test_problems_past_the_limit_are_counted_and_none_are_when_all_are_named(self):
+        self.assertNotIn("more", str(self.refusal(*[row(rule="eng-2")] * rr.MAX_PROBLEMS)))
+        self.assertIn("and 1 more", str(self.refusal(*[row(rule="eng-2")] * (rr.MAX_PROBLEMS + 1))))
+
+    def test_a_refused_value_is_cut_only_past_the_limit(self):
+        self.assertIn(repr("x" * rr.MAX_SHOWN), str(self.refusal(row(rule="x" * rr.MAX_SHOWN))))
+        self.assertIn(repr("x" * rr.MAX_SHOWN + "..."), str(self.refusal(row(rule="x" * (rr.MAX_SHOWN + 1)))))
+
+    def test_what_a_pass_says_is_not_a_fault_of_shape(self):
+        cases = {"a line the head lacks": ((row(line="1"), row(line="999")), ("row 2", "app/x.py:999")),
+                 "two severities": ((row(severity="high"), row(severity="low")), ("rows 1 and 2", "high", "low")),
+                 "two origins": ((row(origin="introduced"), row(origin="pre-existing")),
+                                 ("rows 1 and 2", "introduced", "pre-existing")),
+                 "too many rows": ((row(),) * (rr.MAX_ROWS + 1), (str(rr.MAX_ROWS),))}
+        for name, (rows, parts) in cases.items():
+            with self.subTest(name):
+                refused = self.refusal(*rows)
+
+                self.assertNotIsInstance(refused, rr.ShapeError)
+                for part in parts:
+                    self.assertIn(part, str(refused))
+
+    def test_a_fault_of_shape_says_so_by_its_type(self):
+        self.assertIsInstance(self.refusal(row(rule="eng-2")), rr.ShapeError)
+        self.assertIsInstance(self.refusal(row(text="It\u2019s vague.")), rr.ShapeError)
+        for body in ("no block", block().replace("| severity |", "| level |")):
+            with self.subTest(body), self.assertRaises(rr.ShapeError):
+                rr.parse_findings(CODE, body, read_line)
+
     def test_a_cell_holding_a_pipe_cannot_forge_a_row(self):
         with self.assertRaises(FactsError):
             rr.parse_findings(CODE, block(row(text="a | b")), read_line)
@@ -781,6 +836,13 @@ class SessionDecisionWithholding(unittest.TestCase):
     def test_a_rule_id_in_any_case_reads_as_security(self):
         self.assertTrue(rr.reads_as_security("followed sec-2.5 here"))
 
+    def test_prose_naming_a_projects_security_rule_reads_as_security(self):
+        for rule in ("CT-SEC-LOG-3", "CT-APPSEC-1", "CT-OAUTH2-1", "ct-session-2"):
+            with self.subTest(rule):
+                self.assertTrue(rr.reads_as_security(f"left {rule} unmet in the export handler"))
+
+        self.assertFalse(rr.reads_as_security("left CT-LAYERING-5 unmet in the export handler"))
+
     def test_plain_prose_does_not(self):
         self.assertFalse(rr.reads_as_security("kept the author's wording on the session's ADR"))
 
@@ -1339,7 +1401,8 @@ class Comment(unittest.TestCase):
 
     def test_a_finding_citing_a_projects_security_rule_is_security(self):
         for rule in ("CT-LOGGING-AND-PII-3", "CT-CREDENTIALS-1", "CT-SECURITY-2", "CT-SEC-3", "CT-SEC-LOG-3",
-                     "CT-JWT-1", "SEC-2.4"):
+                     "CT-JWT-1", "SEC-2.4", "CT-SESSION-2", "CT-ENCRYPTION-1", "CT-APPSEC-1", "CT-INFOSEC-2", "CT-MFA-1",
+                     "CT-LOGIN-1", "CT-OIDC-1", "CT-OAUTH2-1"):
             with self.subTest(rule):
                 self.assertTrue(rr.is_security(finding(category="naming", rule=rule)))
 
