@@ -1338,11 +1338,14 @@ class Comment(unittest.TestCase):
             self.assertNotIn(raw, text)
 
     def test_a_finding_citing_a_projects_security_rule_is_security(self):
-        for rule in ("CT-LOGGING-AND-PII-3", "CT-CREDENTIALS-1", "CT-SECURITY-2"):
+        for rule in ("CT-LOGGING-AND-PII-3", "CT-CREDENTIALS-1", "CT-SECURITY-2", "CT-SEC-3", "CT-SEC-LOG-3",
+                     "CT-JWT-1", "SEC-2.4"):
             with self.subTest(rule):
                 self.assertTrue(rr.is_security(finding(category="naming", rule=rule)))
 
-        self.assertFalse(rr.is_security(finding(category="naming", rule="CT-LAYERING-5")))
+        for rule in ("CT-LAYERING-5", "CT-SECTIONS-1", "ENG-7.2", "-"):
+            with self.subTest(rule):
+                self.assertFalse(rr.is_security(finding(category="naming", rule=rule)))
 
     def test_a_finding_citing_a_security_rule_is_withheld_whatever_pass_raised_it(self):
         hist = (round_(found=[finding(skill=TESTS, category="logging", rule="SEC-2", text="Token logged.")]),
