@@ -376,11 +376,9 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
 def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...],
                 found: instance.InstanceFile) -> reviewround.Authorship:
     try:
-        events = facts.ledger.session_events()
+        typed = _session_events(facts)
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
-    typed = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
-                                      sha=e.get("sha", "")) for e in events]
     commits, heads = facts.commits(base, head), frozenset(r.head for r in rounds)
     first = reviewround.bind(typed, commits, head, heads)
     if first.unbound:
@@ -638,6 +636,20 @@ def _recorder_problems(facts: Facts) -> list[str]:
     return []
 
 
+def _session_events(facts: Facts) -> list[reviewround.SessionEvent]:
+    return [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
+                                     sha=e.get("sha", "")) for e in facts.ledger.session_events()]
+
+
+def _session_problems(facts: Facts) -> list[str]:
+    """Why no verdict on this loop can be anything but a stop, whoever runs it, or []: said before a pass runs
+    (ADR 0114). Asked only of a checkout the recorders read and a ledger that is readable."""
+    heads = frozenset(r[0]["head"] for r in facts.ledger.rounds()) | {facts.sha("HEAD")}
+    if len(reviewround.loop_sessions(_session_events(facts), heads)) > 1:
+        return [f"{reviewround.MANY_SESSIONS}, so every verdict on this branch is a stop: run no pass for it"]
+    return []
+
+
 def status(facts: Facts, config: Path, environ) -> dict:
     """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live. Reads the
     facts; `reviewround.enforcement_problems` judges them."""
@@ -668,7 +680,10 @@ def status(facts: Facts, config: Path, environ) -> dict:
         settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)], layers=layers,
         hook_files=_hook_files(data, environ),
         base=(roots.code_root().name, found.base_sha) if found is not None else None)
-    problems += instance_problems + _recorder_problems(facts)
+    recorders = _recorder_problems(facts)
+    problems += instance_problems + recorders
+    if not recorders and not ledger_error:
+        problems += _session_problems(facts)
     return {"enforced": not problems, "problems": problems}
 
 

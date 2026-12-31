@@ -120,6 +120,10 @@ class Unreadable(Refused):
     simpler form of it may be sent and is judged afresh (ADR 0037, amendment 2026-12-29)."""
 
 
+class Malformed(Exception):
+    """A findings file out of shape, for a pass with no submission: nothing was recorded, so it may be corrected."""
+
+
 @dataclass(frozen=True)
 class Word:
     text: str          # quotes removed; HOLE where the shell would substitute
@@ -1875,7 +1879,7 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
     """Record that this session ran `trimtab review-round` on the checkout's head (ADR 0104 decision 5), and
     each pass's findings it submits (ADR 0105 decision 4), or say why they could not be. Nothing is
     recorded outside a branch of a checkout with one GitHub remote: the command then has no loop to read,
-    and the reader refuses it."""
+    and the reader refuses it. Raises Malformed for a file out of shape that its pass may still correct."""
     from trimtab import reviewround
     from trimtab.adapters import bash_writes, review_round_record
     from trimtab.planrows import FactsError
@@ -1900,8 +1904,16 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
                 lines = texts[path]
                 return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
 
+            read = []  # every file is read before one is recorded, so a malformed one records nothing
             for skill, body in submissions:
-                items = reviewround.ledger_items(reviewround.parse_findings(skill, body, read_line))
+                try:
+                    read.append((skill, reviewround.ledger_items(reviewround.parse_findings(skill, body, read_line))))
+                except FactsError as err:
+                    if any(e["type"] == "findings" and e["skill"] == skill and e["head"] == found.head
+                           for e in (ledger.rounds() or [[]])[-1]):
+                        return f"{skill} already submitted findings on this head, and those stand; this file: {err}"
+                    raise Malformed(str(err)) from err
+            for skill, items in read:
                 ledger.findings(found.head, skill, reviewround.submission_digest(items), items)
     except (bash_writes.BashWritesError, LedgerError, FactsError, OSError) as err:
         return type(err).__name__ if isinstance(err, OSError) else str(err)
@@ -2103,7 +2115,12 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
                 "recorded and does not count for the review loop; run it from the checkout without cd.")
     elif calls:
         from trimtab.guardstate import config_dir
-        problem = record_review_call(where, sid, config_dir(), submissions)
+        try:
+            problem = record_review_call(where, sid, config_dir(), submissions)
+        except Malformed as why:
+            return BLOCK, (f"guard-github: blocked: the findings file is malformed: {why}. Nothing was recorded, so "
+                           "this pass has no submission yet: correct only the shape of what is named, keep what the "
+                           "pass found, and submit it again (ADR 0114).")
         if problem:
             return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
                            f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104). "

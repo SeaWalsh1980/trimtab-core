@@ -22,16 +22,17 @@ from dataclasses import dataclass, field, replace
 
 from trimtab.planreview import TEST_FILE, check_e18, thread_key
 from trimtab.planrows import Change, FactsError, Refusal
-from trimtab.reviewfindings import path_ok
+from trimtab.reviewfindings import PATH, path_ok
 # One source for the shape of a finding: the block and the ledger hold the same values (ENG-4).
-from trimtab.reviewround_shape import (CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_TEXT, ORIGINS, PRE_EXISTING,
-                                       PRINTABLE, RULE, SEVERITIES)
+from trimtab.reviewround_shape import (CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_RULE, MAX_TEXT, ORIGINS,
+                                       PRE_EXISTING, PRINTABLE, RULE, SEVERITIES)
 
 # Each contract's version (ADR 0104 decision 10): the command's JSON, the findings block, the PR comment. The
 # ledger's lines carry their own (`reviewround_ledger.VERSION`).
 OUTPUT_VERSION = 1
 BLOCK_VERSION = 2
 COMMENT_VERSION = 1
+MANY_SESSIONS = "more than one session ran this loop"
 OPEN = f"<!-- trimtab-round-findings v{BLOCK_VERSION} -->"
 OLD_POINT = "pre_existing"  # the point `_classify` settles for a blocker the merge-base already has (ADR 0112)
 CLOSE = "<!-- /trimtab-round-findings -->"
@@ -46,6 +47,8 @@ FIX_ALL_ROUNDS = 3  # rounds 1-3 fix every in-scope finding; 4-10 only CRITICAL 
 # (`planledger.PASSES`), repeated here because this module imports no storage; a test holds the two equal.
 FALLBACK_PASSES = frozenset({"trimtab-review", "security-review", "code-review"})
 LINE = re.compile(r"[1-9][0-9]{0,6}")
+MAX_PROBLEMS = 5  # problems one refusal of a findings block names
+MAX_SHOWN = 80  # characters of a refused value it repeats
 # A finding is withheld from a comment on a repository not known to be private when any pass that raised it is
 # a security pass (matched on the skill's own name, any plugin prefix dropped) or its category reads as one.
 SECURITY_SKILLS = ("security-review", "security-auditor", "security-and-hardening", "security-implementation")
@@ -218,24 +221,51 @@ class _Replay:
 
 # ---- the findings block --------------------------------------------------------------------------------------
 
-def _row(raw: str, *, origins: bool) -> tuple[str, str, int, str, str, str, str, str]:
+Row = tuple[str, str, int, str, str, str, str, str]
+
+
+def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
+    """One row's values, or None and what is wrong with it: each field out of shape, its value and what the field
+    accepts, so whoever wrote the row can correct it (ADR 0114)."""
     if not (raw.startswith("| ") and raw.endswith(" |")):
-        raise FactsError("a findings row is not a table row")
+        return None, ["is not a table row: it must start with '| ' and end with ' |'"]
     cells = [c.strip() for c in raw[2:-2].split(" | ")]
-    if len(cells) != (8 if origins else 7) or any("|" in c for c in cells):
-        raise FactsError(f"a findings row must have exactly {'eight' if origins else 'seven'} cells")
+    want = 8 if origins else 7
+    if len(cells) != want or any("|" in c for c in cells):
+        return None, [f"must have exactly {want} cells, and no cell may hold a |"]
     origin = cells.pop(5) if origins else "unknown"
     severity, path, line, category, rule, text, fix = cells
-    if origin not in ORIGINS:
-        raise FactsError(f"a findings row's origin {origin!r} is not one of {', '.join(ORIGINS)}")
-    if severity not in SEVERITIES:
-        raise FactsError(f"a findings row's severity {severity!r} is not one of {', '.join(SEVERITIES)}")
-    if not path_ok(path) or not LINE.fullmatch(line) or not CATEGORY.fullmatch(category) \
-            or not RULE.fullmatch(rule):
-        raise FactsError("a findings row has a path, line, category or rule out of shape")
-    if not text or not fix or len(text) > MAX_TEXT or len(fix) > MAX_TEXT:
-        raise FactsError(f"a finding and its fix must each hold 1 to {MAX_TEXT} characters")
-    return severity, path, int(line), category, rule, origin, text, fix
+    problems = [f"{name} {_shown(value)} is not accepted; it must be {accepted}" for name, value, ok, accepted in (
+        ("severity", severity, severity in SEVERITIES, f"one of {', '.join(SEVERITIES)}"),
+        ("path", path, path_ok(path),
+         f"a repository-relative path matching {PATH.pattern}, with no empty, . or .. part"),
+        ("line", line, LINE.fullmatch(line), f"a line number matching {LINE.pattern}"),
+        ("category", category, CATEGORY.fullmatch(category), f"a match for {CATEGORY.pattern}"),
+        ("rule", rule, RULE.fullmatch(rule), f"a rule ID or -, at most {MAX_RULE} characters, matching {RULE.pattern}"),
+        ("origin", origin, origin in ORIGINS, f"one of {', '.join(ORIGINS)}")) if not ok]
+    problems += [f"{name} holds {len(value)} characters; it must hold 1 to {MAX_TEXT}"
+                 for name, value in (("finding", text), ("fix", fix)) if not 1 <= len(value) <= MAX_TEXT]
+    return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems
+
+
+def _shown(value: str) -> str:
+    """A refused value as a message repeats it: quoted, and cut when long."""
+    return repr(value if len(value) <= MAX_SHOWN else value[:MAX_SHOWN] + "...")
+
+
+def _rows(raws: Sequence[str], *, origins: bool) -> list[Row]:
+    """Every row read, or one refusal that names each problem by row, up to MAX_PROBLEMS of them."""
+    rows, problems = [], []
+    for n, raw in enumerate(raws, start=1):
+        values, wrong = _row(raw, origins=origins)
+        problems += [f"row {n}: {what}" for what in wrong]
+        if values is not None:
+            rows.append(values)
+    if problems:
+        more = len(problems) - MAX_PROBLEMS
+        raise FactsError("the round findings block has rows out of shape: " + "; ".join(problems[:MAX_PROBLEMS])
+                         + (f"; and {more} more" if more > 0 else ""))
+    return rows
 
 
 def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | None]) -> list[Finding]:
@@ -260,7 +290,7 @@ def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | 
     if len(inner) - 2 > MAX_ROWS:
         raise FactsError(f"the round findings block holds more than {MAX_ROWS} rows")
     out: dict[tuple[str, int], Finding] = {}
-    for severity, path, line, category, rule, origin, text, fix in (_row(r, origins=origins) for r in inner[2:]):
+    for severity, path, line, category, rule, origin, text, fix in _rows(inner[2:], origins=origins):
         anchored = read_line(path, line)
         if anchored is None:
             raise FactsError(f"a finding names {path}:{line}, which is not at the reviewed head")
@@ -449,6 +479,12 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
     return state, None
 
 
+def loop_sessions(events: Sequence[SessionEvent], heads: frozenset[str]) -> frozenset[str]:
+    """The sessions that ran `trimtab review-round` on any of a loop's `heads`. More than one is a stop, so the
+    verdict (`bind`), `status` and the hook that opens a round all ask this (ADR 0114)."""
+    return frozenset(e.session for e in events if e.type == "call" and e.head in heads)
+
+
 def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
          loop_heads: frozenset[str], *, user: frozenset[str] = frozenset(),
          authors: Mapping[str, tuple[str, str]] | None = None, agent: tuple[str, str] | None = None) -> Authorship:
@@ -460,10 +496,9 @@ def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
     `authors` maps each session commit to its (name, email), and `agent` is the instance's `accounts.agent_git`
     (ADR 0105 decision 5): a session commit with another author, or no identity to check against, is a
     mismatch. Names compare exactly, emails without case."""
-    calls = [e for e in events if e.type == "call" and (e.head in loop_heads or e.head == head)]
-    on_head = [e.session for e in calls if e.head == head]
-    if len({e.session for e in calls}) > 1:
-        unbound = "more than one session ran this loop"
+    on_head = [e.session for e in events if e.type == "call" and e.head == head]
+    if len(loop_sessions(events, loop_heads | {head})) > 1:
+        unbound = MANY_SESSIONS
     elif not on_head:
         unbound = "no session call is recorded on this head (the recorder is ADR 0104 PR B)"
     else:
@@ -733,10 +768,11 @@ def is_security(f: Finding) -> bool:
 
 
 def _secret(f: Finding) -> bool:
-    """A security pass raised it, its category reads as security, or it cites a security rule (SEC-*)."""
-    category = f.category.lower()
-    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(category))
-            or bool(SECURITY_STEMS.search(category)) or f.rule.startswith("SEC-"))
+    """A security pass raised it, its category reads as security, or it cites a security rule: SEC-*, or a
+    project's whose ID reads as security as a category would (`CT-LOGGING-AND-PII-3`, ADR 0114)."""
+    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or f.rule.startswith("SEC-")
+            or any(words.search(name) for words in (SECURITY_CATEGORIES, SECURITY_STEMS)
+                   for name in (f.category.lower(), f.rule.lower())))
 
 
 # Markdown a finding's text could use to link, embed an image, mention or reference, written as entities.

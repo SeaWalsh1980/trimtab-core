@@ -3,7 +3,9 @@
 A branch of guard-paths on the Skill tool, after the plan-run recorder (`plan_review_record`):
 
 - PreToolUse of `review-triage` (any plugin prefix) opens a round on the checkout's HEAD, or keeps the round
-  already open there. An eleventh round is refused: RVL-1 allows ten.
+  already open there. An eleventh round is refused: RVL-1 allows ten. On a `plan/*` branch a loop another
+  session ran is refused too, before any pass is paid for, since its verdict could only be a stop (ADR 0114).
+  Elsewhere the skill still runs, for a review that only reports.
 - PostToolUse of any other skill that did not fail, while a round is open on HEAD, records a `pass` under the
   skill's full name. With no round open nothing is recorded.
 
@@ -24,10 +26,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from trimtab import reviewround_repo
+from trimtab import reviewround, reviewround_repo
 from trimtab.adapters import bash_writes
 from trimtab.guardstate import config_dir
-from trimtab.reviewround_ledger import Ledger, LedgerError, utc_now
+from trimtab.planrows import plan_branch
+from trimtab.reviewround_ledger import Ledger, LedgerError, session_hash, utc_now
 
 ALLOW, BLOCK = 0, 2
 DEADLINE = 6  # seconds, inside the hook's own budget (ADR 0103)
@@ -80,6 +83,15 @@ def failed(payload: dict) -> bool:
     return False
 
 
+def another_session(ledger: Ledger, head: str, session_id: object) -> bool:
+    """Whether a session other than this one ran the loop a round on `head` would belong to: the rule the verdict
+    stops on (`reviewround.loop_sessions`), asked before this session's own call is recorded."""
+    heads = frozenset(r[0]["head"] for r in ledger.rounds()) | {head}
+    calls = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""))
+             for e in ledger.session_events()]
+    return bool(reviewround.loop_sessions(calls, heads) - {session_hash(session_id)})
+
+
 def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
     """(exit code, message) for one Skill call."""
     event = payload.get("hook_event_name")
@@ -100,6 +112,11 @@ def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
             return ALLOW, ""
         ledger = ledger_for(found, config)
         if triage:
+            if plan_branch(found.branch) and another_session(ledger, found.head, payload.get("session_id")):
+                return BLOCK, ("guard-paths: blocked: another session already ran this branch's review loop, so "
+                               "`trimtab review-round verdict` would be a stop whatever this session's passes find "
+                               "(ADR 0114). No round was opened. Run no review pass on this branch; stop and report "
+                               "this to the operator.")
             ledger.triage(found.head)
             return ALLOW, ""
         rounds = ledger.rounds()

@@ -8,6 +8,11 @@ instance's decision record that trimtab-core ADR 0063 designs against).
 
 ## A round
 
+**First, before `/review-triage`,** run `trimtab review-round verdict --run` on the head. A `stop` there is a stop
+now, before any pass is paid for: another session ran this branch's loop, a commit is credited to no one, or an
+earlier round was left incomplete (trimtab-core ADR 0114). On a `plan/*` branch the guard also refuses
+`/review-triage` when another session ran the loop.
+
 A round first runs `/review-triage` on the branch's current head, then every pass it selects for that
 head, in parallel, folded into one report. Call each pass through the Skill tool by the name triage
 gives, plugin prefix included: the guard records no other call. Triage alone decides the passes: add
@@ -28,6 +33,10 @@ after reading the code there: `introduced` (the change causes it), `worsened` (t
 the change makes it more likely, wider or more harmful), `pre-existing` (the merge-base has it and the
 change does not make it worse) or `unknown` (the pass cannot tell). Submit the pass's own answer in the
 `origin` column of the findings block, never yours; a pass that gave none is `unknown`.
+
+**A findings file refused as malformed may be corrected,** when the guard's own message says nothing was recorded.
+Correct the shape of the row and field it names, change nothing the pass found, and submit the file again. Any other
+refusal of a submission is a stop.
 
 Each finding outside the item's scope becomes its own register entry, unless an entry already
 records it. One graded CRITICAL or HIGH is also a stop, in any round, unless
