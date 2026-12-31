@@ -209,13 +209,41 @@ class Block(unittest.TestCase):
                 self.assertNotIsInstance(refused, rr.ShapeError)
                 self.assertIn(f"row 1: {name} {value!r}", str(refused))
 
+    def test_an_answer_the_pass_left_out_is_not_a_fault_of_shape(self):
+        for name, bad in (("no severity", row().replace("| high |", "| |")),
+                          ("no severity, spaced", row(severity="")),
+                          ("no line", row(line="").replace("|  |", "| |")),
+                          ("no path", row(path="")),
+                          ("no category", row(category="")),
+                          ("no finding", row(text="")),
+                          ("no fix", row(fix="")),
+                          ("a cell left out", row().replace(" introduced |", "")),
+                          ("a dash for a line", row(line="\u2014")),
+                          ("a range of lines", row(line="12\u201315")),
+                          ("a severity of its own beside a curly quote", row(severity="blocker", text="It\u2019s vague."))):
+            with self.subTest(name):
+                refused = self.refusal(bad)
+
+                self.assertNotIsInstance(refused, rr.ShapeError)
+                self.assertIn("row 1", str(refused))
+
+    def test_an_origin_the_pass_did_not_give_may_be_corrected_to_unknown(self):
+        for bad in (row(origin=""), row(origin="-"), row().replace("| introduced |", "| |")):
+            with self.subTest(bad):
+                self.assertIsInstance(self.refusal(bad), rr.ShapeError)
+
+    def test_a_stray_bar_or_a_broken_row_is_a_fault_of_shape(self):
+        for bad in (row(text="a | b"), row(text="a|b"), row().removesuffix(" |"), "", "Two findings follow."):
+            with self.subTest(bad):
+                self.assertIsInstance(self.refusal(bad), rr.ShapeError)
+
     def test_a_value_written_another_way_is_a_fault_of_shape(self):
         for name, value in (("severity", "HIGH"), ("origin", "Pre-Existing"), ("line", "02"), ("line", "L2")):
             with self.subTest(f"{name} {value!r}"):
                 self.assertIsInstance(self.refusal(row(**{name: value})), rr.ShapeError)
 
     def test_a_character_outside_ascii_is_refused_where_no_field_can_be_named(self):
-        for bad, parts in (("| high | caf\u00e9 |", ("row 2", "U+00E9")),
+        for bad, parts in ((row(text="caf\u00e9 | bar"), ("row 2", "U+00E9")),
                            ("\u00a0" + row(), ("row 2", "outside its cells"))):
             with self.subTest(parts):
                 refused = self.refusal(row(line="1"), bad)
