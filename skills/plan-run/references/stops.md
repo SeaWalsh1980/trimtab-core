@@ -13,8 +13,12 @@ the refusal says so, when those steps are used up, or when it gives none.
 
 **Nor is a `guard-github` refusal that says the command may be reissued in a simpler form.** The guard could
 not read the command and saw no GitHub write in it. Write the same command out plainly, one step at a time;
-it is checked afresh. It is a stop when no simpler form passes. Any other `guard-github` refusal is a stop: never
-reword a command the guard called a GitHub write or a plan-run rule.
+it is checked afresh. It is a stop when no simpler form passes.
+
+**Nor is a `guard-github` refusal that calls a findings file malformed and says to submit it again** (trimtab-core
+ADR 0114): correct its shape as plan-item/references/rounds.md says. Any other `guard-github` refusal is a stop, unless
+its own message says how to run the command again: never reword a command the guard called a GitHub write or a plan-run
+rule.
 
 **Every stop** reports the blocker and proposes one to three ways forward for the operator (for
 example: approve a new plan covering it, make the guarded change by hand, or correct the record in a

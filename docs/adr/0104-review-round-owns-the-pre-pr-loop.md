@@ -231,3 +231,10 @@ It also amends decision 10: outside a run, six codes are no longer emitted (`tri
 `OUTPUT_VERSION` 1 for the reasons 0107 gives. Nothing
 above is rewritten but the Status line, which points here; where 0107 decides something this record decided, 0107
 governs.
+
+## Amendment 3: refusals that can be corrected, and an early session conflict (ADR 0114, 2026-12-31)
+
+ADR 0114 amends decision 4 (a rule ID may have several parts, and a findings file out of shape may be corrected), decision
+5 (on a `plan/*` branch `/review-triage` is refused when another session ran the loop), decision 9 (`status` reports that
+conflict, and a project's security rule is withheld as a `SEC` rule is) and decision 10 (a field's accepted values may
+be widened within a version). The rest of this record stands.

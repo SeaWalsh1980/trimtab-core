@@ -8,10 +8,17 @@ instance's decision record that trimtab-core ADR 0063 designs against).
 
 ## A round
 
-**First, before `/review-triage`,** run `trimtab review-round verdict --run` on the head. A `stop` there is a stop
-now, before any pass is paid for: another session ran this branch's loop, a commit is credited to no one, or an
-earlier round was left incomplete (trimtab-core ADR 0114). On a `plan/*` branch the guard also refuses
-`/review-triage` when another session ran the loop.
+**Before any pass, check that the round can finish** (trimtab-core ADR 0114), in this order:
+
+1. Run `/review-triage`. On a `plan/*` branch the guard refuses it when another session ran this branch's loop. That
+   is a stop. Run no `trimtab review-round` command there: each one is recorded against the session that runs it,
+   so it would end the other session's loop too.
+2. Run `trimtab review-round verdict --run`:
+   - `review`: run the passes it lists as missing.
+   - `stop`: stop now, before a pass is paid for. A commit is credited to no one, for example, or an earlier round
+     was left incomplete.
+   - `fix` or `done`: this head's round is already complete. Act on it.
+   - no verdict (exit 2): run it once more. A second failure is a stop.
 
 A round first runs `/review-triage` on the branch's current head, then every pass it selects for that
 head, in parallel, folded into one report. Call each pass through the Skill tool by the name triage
@@ -34,9 +41,10 @@ the change makes it more likely, wider or more harmful), `pre-existing` (the mer
 change does not make it worse) or `unknown` (the pass cannot tell). Submit the pass's own answer in the
 `origin` column of the findings block, never yours; a pass that gave none is `unknown`.
 
-**A findings file refused as malformed may be corrected,** when the guard's own message says nothing was recorded.
-Correct the shape of the row and field it names, change nothing the pass found, and submit the file again. Any other
-refusal of a submission is a stop.
+**A findings file the guard calls malformed may be corrected,** when its message says to submit it again. Correct the
+shape of the row and field it names, change nothing the pass found, and submit the file again. For any other refusal
+of a submission, do what its own message allows, once. It is a stop when the message says so or allows nothing, or when
+the same refusal comes back. Never choose a severity, an origin or a line for a pass.
 
 Each finding outside the item's scope becomes its own register entry, unless an entry already
 records it. One graded CRITICAL or HIGH is also a stop, in any round, unless

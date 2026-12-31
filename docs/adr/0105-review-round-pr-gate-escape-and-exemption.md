@@ -251,3 +251,9 @@ refused with "this checkout has no review loop to record a submission for", and 
 - The loop is bound to one session (ADR 0104 decision 5), so a part stopped before its verdict is resumed in the
   session that made its commits; in another, the verdict stops.
 - No measurement drove this. The added work on a Skill call is the few git reads every other branch already pays.
+
+## Amendment 2: a findings file out of shape may be corrected (ADR 0114, 2026-12-31)
+
+ADR 0114 amends decision 4. A findings file refused for its shape may be corrected and submitted again while its pass has no
+submission on the head. A refusal of what the pass said is a stop, and a recorded submission still stands. The rest of
+this record stands.
