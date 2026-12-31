@@ -15,13 +15,14 @@ A round has three steps, in this order. The first two show, before any pass is p
    ran this branch's loop. That is a stop with no write (plan-run/references/stops.md). Run no `trimtab review-round`
    command there and commit nothing: either one would end the other session's loop too.
 2. Run `trimtab review-round verdict --run` from the checkout, as a command of its own, without `cd`:
-   - `review`: run the passes it lists as missing.
+   - `review`: go on to step 3.
    - `stop`: stop now. A commit is credited to no one, for example, or an earlier round was left incomplete. If its
      reason is that no session call is recorded on this head, the guard did not record the command: run it once more,
      exactly as above.
    - `fix` or `done`: this head's round is already complete. Act on it.
    - no verdict (exit 2): run it once more. A second failure is a stop.
-3. Run every pass triage selected for that head, in parallel, folded into one report.
+3. Run every pass the verdict lists as missing, in parallel, folded into one report. In a new round that is every pass
+   triage selected for the head. Never run a pass again once its submission is recorded on the head: it stands.
 
 Call each pass through the Skill tool by the name triage
 gives, plugin prefix included: the guard records no other call. Triage alone decides the passes: add
@@ -46,7 +47,7 @@ change does not make it worse) or `unknown` (the pass cannot tell). Submit the p
 **A findings file the guard calls malformed may be corrected,** when its message says to submit it again. Correct the
 shape of the row and field it names, change nothing the pass found, and submit the file again. Go on while each refusal
 names a new problem; the same problem named twice is a stop. Never choose a severity, an origin or a line for a pass:
-`HIGH` may become `high`, but a value the pass did not give is a stop.
+`HIGH` may become `high`, and an origin the pass did not give is `unknown`, but any other answer it left out is a stop.
 
 For any other refusal of a submission, do what its own message allows, once. It is a stop when the message says so or
 allows nothing, or when the same refusal comes back.

@@ -33,9 +33,10 @@ A plan run stopped in its second review round, after about 1.5 million tokens of
    for which pass. Every file a command submits is read before any is recorded.
    - **What a pass said is not a fault of shape.** These are refused and are a stop: a line that is not at the head, one
      finding at two severities or with two origins, more than 200 rows, two different files for one pass in a
-     command, and a severity, origin or line that is not an accepted value written another way (`HIGH` and `L12` may be
-     corrected, `blocker` may not). The only way past them is to choose an answer or drop a row, which is not the
-     session's to do.
+     command, an answer the pass left out, and a severity, origin or line that is not an accepted value written another
+     way (`HIGH` and `L12` may be corrected, `blocker` may not). The only way past them is to choose an answer or drop
+     a row, which is not the session's to do. An origin the pass left out may be corrected, because it is always
+     `unknown`, the answer that never files a finding as old.
    - Once a pass has a submission on the head it stands. A different or malformed one is refused, and the message says
      to stop, not to run it again.
 4. **On a `plan/*` branch, `/review-triage` is refused when another session ran the loop.** No round opens. The test is

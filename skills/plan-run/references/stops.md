@@ -15,8 +15,8 @@ the refusal says so, when those steps are used up, or when it gives none.
 not read the command and saw no GitHub write in it. Write the same command out plainly, one step at a time;
 it is checked afresh. It is a stop when no simpler form passes.
 
-**Nor is a refused `trimtab review-round submit` whose message says how to submit again** (trimtab-core ADR 0114): do what
-plan-item/references/rounds.md says, within its limits. Any other `guard-github` refusal is a stop: never reword a
+**Nor is a refused `trimtab review-round` call whose message says how to run or submit it again** (trimtab-core ADR 0114):
+do what plan-item/references/rounds.md says, within its limits. Any other `guard-github` refusal is a stop: never reword a
 command the guard called a GitHub write or a plan-run rule.
 
 **Every stop** reports the blocker and proposes one to three ways forward for the operator (for

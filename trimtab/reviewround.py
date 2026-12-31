@@ -235,18 +235,33 @@ class ShapeError(FactsError):
 LINE_SLIP = re.compile(r"[^0-9]*0*[1-9][0-9]{0,6}[^0-9]*")
 
 
-def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str], bool]:
+def _needs_the_pass(raw: str, *, origins: bool) -> bool:
+    """Whether only the pass can put a refused row right (ADR 0114): it left an answer out, or its severity, origin
+    or line is not an accepted value written another way. An origin it did not give is `unknown`, and a rule it did
+    not give is `-`, so neither needs it. A row with a cell too many is a stray |: its cells cannot be told apart."""
+    whole = raw.strip()
+    fields = FIELDS if origins else tuple(f for f in FIELDS if f != "origin")
+    cells = [c.strip() for c in whole.removeprefix("|").removesuffix("|").split("|")]
+    if len(cells) != len(fields):
+        return len(cells) < len(fields) and len(whole) > 1 and whole.startswith("|") and whole.endswith("|")
+    said = dict(zip(fields, cells))
+    return (not all(said[f] for f in ("path", "category", "finding", "fix"))
+            or said["severity"].lower() not in SEVERITIES
+            or said.get("origin", "").lower() not in (*ORIGINS, "", "-")
+            or LINE_SLIP.fullmatch(said["line"]) is None)
+
+
+def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
     """One row's values, or None and what is wrong with it: each field out of shape, its value and what the field
-    accepts, so whoever wrote the row can correct it (ADR 0114). Last, whether only the pass can put it right: its
-    severity, origin or line is not the accepted value written another way."""
+    accepts, so whoever wrote the row can correct it (ADR 0114)."""
     if not PRINTABLE.fullmatch(raw):
-        return None, _unprintable(raw, FIELDS if origins else tuple(f for f in FIELDS if f != "origin")), False
+        return None, _unprintable(raw, FIELDS if origins else tuple(f for f in FIELDS if f != "origin"))
     if not (raw.startswith("| ") and raw.endswith(" |")):
-        return None, ["is not a table row: it must start with '| ' and end with ' |'"], False
+        return None, ["is not a table row: it must start with '| ' and end with ' |'"]
     cells = [c.strip() for c in raw[2:-2].split(" | ")]
     want = 8 if origins else 7
     if len(cells) != want or any("|" in c for c in cells):
-        return None, [f"must have exactly {want} cells, and no cell may hold a |"], False
+        return None, [f"must have exactly {want} cells, and no cell may hold a |"]
     origin = cells.pop(5) if origins else "unknown"
     severity, path, line, category, rule, text, fix = cells
     problems = [f"{name} {_shown(value)} is not accepted; it must be {accepted}" for name, value, ok, accepted in (
@@ -259,9 +274,7 @@ def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str], bool]:
         ("origin", origin, origin in ORIGINS, f"one of {', '.join(ORIGINS)}")) if not ok]
     problems += [f"{name} holds {len(value)} characters; it must hold 1 to {MAX_TEXT}"
                  for name, value in (("finding", text), ("fix", fix)) if not 1 <= len(value) <= MAX_TEXT]
-    theirs = (severity.lower() not in SEVERITIES or origin.lower() not in ORIGINS
-              or LINE_SLIP.fullmatch(line) is None)
-    return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems, theirs
+    return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems
 
 
 def _unprintable(raw: str, fields: tuple[str, ...]) -> list[str]:
@@ -286,9 +299,9 @@ def _rows(raws: Sequence[str], *, origins: bool) -> list[Row]:
     ShapeError only when no row needs the pass's own answer."""
     rows, problems, refusal = [], [], ShapeError
     for n, raw in enumerate(raws, start=1):
-        values, wrong, theirs = _row(raw, origins=origins)
+        values, wrong = _row(raw, origins=origins)
         named = [f"row {n}: {what}" for what in wrong]
-        if theirs and refusal is ShapeError:
+        if wrong and refusal is ShapeError and _needs_the_pass(raw, origins=origins):
             refusal, problems = FactsError, named + problems  # named first, so the cut never hides why it is a stop
         else:
             problems += named
