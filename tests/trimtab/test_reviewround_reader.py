@@ -746,6 +746,25 @@ class Status(Command):
 
         self.assertTrue(any(p.startswith("HOOK_ALLOW_PATHS is set") for p in json.loads(out)["problems"]))
 
+    def test_a_loop_two_sessions_ran_is_named_before_any_verdict(self):
+        self.ledger.triage(self.head)
+        self.ledger.call("an-earlier-session", self.head)
+        later = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        self.ledger.call(SESSION, later)
+
+        code, out, _ = self.run_cli("status")
+
+        self.assertEqual((code, [p for p in json.loads(out)["problems"] if "more than one session" in p] != []),
+                         (1, True))
+
+    def test_a_loop_one_session_ran_names_no_session_conflict(self):
+        self.full_round(self.head)
+        self.bind()
+
+        _, out, _ = self.run_cli("status")
+
+        self.assertFalse([p for p in json.loads(out)["problems"] if "session ran" in p])
+
     def test_an_unreadable_ledger_is_named(self):
         self.ledger.triage(self.head)
         os.chmod(self.ledger.root / "round-01.jsonl", 0o644)

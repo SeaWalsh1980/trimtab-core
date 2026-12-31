@@ -113,6 +113,45 @@ class Block(unittest.TestCase):
             with self.subTest(b=b), self.assertRaises(FactsError):
                 rr.parse_findings(CODE, block(row(line="1"), b), read_line)
 
+    def test_a_projects_multi_part_rule_ids_are_accepted(self):
+        for rule in ("CT-LOGGING-AND-PII-3", "CT-INGRESS-4", "CT-B2B-ORDERS-1", "ENG-7.2", "CT-CONFIG-2.1", "-"):
+            with self.subTest(rule):
+                self.assertEqual(rr.parse_findings(CODE, block(row(rule=rule)), read_line)[0].rule, rule)
+
+    def test_a_rule_id_out_of_shape_or_too_long_is_refused(self):
+        longest = "CT-" + "A" * (rr.MAX_RULE - 5) + "-1"
+        self.assertEqual(rr.parse_findings(CODE, block(row(rule=longest)), read_line)[0].rule, longest)
+
+        for rule in ("eng-2", "CT", "CT-INGRESS", "CT--4", "-CT-4", "4", "CT-INGRESS-4.", "CT-4.1.2", "CT_X-4", "CT X-4",
+                     "CT-A" + longest[3:]):
+            with self.subTest(rule), self.assertRaises(FactsError):
+                rr.parse_findings(CODE, block(row(rule=rule)), read_line)
+
+    def test_a_refusal_names_the_row_the_field_the_value_and_what_is_accepted(self):
+        cases = {"rule": ("eng-2", rr.RULE.pattern), "category": ("Error Handling", rr.CATEGORY.pattern),
+                 "line": ("0", rr.LINE.pattern), "path": ("../x", "repository-relative"),
+                 "severity": ("blocker", "critical, high, medium, low"), "origin": ("old", "introduced, worsened")}
+        for name, (value, accepted) in cases.items():
+            with self.subTest(name), self.assertRaises(FactsError) as caught:
+                rr.parse_findings(CODE, block(row(line="1"), row(**{name: value})), read_line)
+
+            for part in ("row 2", name, repr(value), accepted):
+                self.assertIn(part, str(caught.exception))
+
+    def test_every_field_out_of_shape_is_named_in_one_refusal(self):
+        with self.assertRaises(FactsError) as caught:
+            rr.parse_findings(CODE, block(row(rule="eng-2", line="0"), row(category="A B")), read_line)
+
+        for part in ("row 1: line '0'", "row 1: rule 'eng-2'", "row 2: category 'A B'"):
+            self.assertIn(part, str(caught.exception))
+
+    def test_a_refusal_stays_short_however_many_rows_or_characters_are_wrong(self):
+        with self.assertRaises(FactsError) as caught:
+            rr.parse_findings(CODE, block(*[row(rule="x" * 5000)] * 200), read_line)
+
+        self.assertLess(len(str(caught.exception)), 3000)
+        self.assertIn("195 more", str(caught.exception))
+
     def test_a_cell_holding_a_pipe_cannot_forge_a_row(self):
         with self.assertRaises(FactsError):
             rr.parse_findings(CODE, block(row(text="a | b")), read_line)
@@ -1297,6 +1336,13 @@ class Comment(unittest.TestCase):
 
         for raw in ("<script>", "](http", "![", "`c`", " #12"):
             self.assertNotIn(raw, text)
+
+    def test_a_finding_citing_a_projects_security_rule_is_security(self):
+        for rule in ("CT-LOGGING-AND-PII-3", "CT-CREDENTIALS-1", "CT-SECURITY-2"):
+            with self.subTest(rule):
+                self.assertTrue(rr.is_security(finding(category="naming", rule=rule)))
+
+        self.assertFalse(rr.is_security(finding(category="naming", rule="CT-LAYERING-5")))
 
     def test_a_finding_citing_a_security_rule_is_withheld_whatever_pass_raised_it(self):
         hist = (round_(found=[finding(skill=TESTS, category="logging", rule="SEC-2", text="Token logged.")]),
