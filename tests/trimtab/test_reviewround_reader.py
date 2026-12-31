@@ -765,6 +765,15 @@ class Status(Command):
 
         self.assertFalse([p for p in json.loads(out)["problems"] if "session ran" in p])
 
+    def test_a_checkout_the_recorders_cannot_key_is_not_judged_for_its_sessions(self):
+        self.ledger.call("an-earlier-session", self.head)
+        self.ledger.call(SESSION, self.head)
+        git(self.repo, "switch", "-q", "--detach")
+
+        _, out, _ = self.run_cli("status", "--branch", BRANCH)
+
+        self.assertFalse([p for p in json.loads(out)["problems"] if "more than one session" in p])
+
     def test_an_unreadable_ledger_is_named(self):
         self.ledger.triage(self.head)
         os.chmod(self.ledger.root / "round-01.jsonl", 0o644)

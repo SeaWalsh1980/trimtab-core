@@ -222,11 +222,20 @@ class _Replay:
 # ---- the findings block --------------------------------------------------------------------------------------
 
 Row = tuple[str, str, int, str, str, str, str, str]
+FIELDS = ("severity", "path", "line", "category", "rule", "origin", "finding", "fix")  # a row's cells, in order
+
+
+class ShapeError(FactsError):
+    """The block or a row is out of shape, so whoever wrote the file may correct it. Any other refusal of a block
+    is about what the pass said (a line that is not there, one finding given two answers, more rows than one pass
+    may hold), and choosing its answer is not the session's (ADR 0114)."""
 
 
 def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
     """One row's values, or None and what is wrong with it: each field out of shape, its value and what the field
     accepts, so whoever wrote the row can correct it (ADR 0114)."""
+    if not PRINTABLE.fullmatch(raw):
+        return None, _unprintable(raw, FIELDS if origins else tuple(f for f in FIELDS if f != "origin"))
     if not (raw.startswith("| ") and raw.endswith(" |")):
         return None, ["is not a table row: it must start with '| ' and end with ' |'"]
     cells = [c.strip() for c in raw[2:-2].split(" | ")]
@@ -248,6 +257,18 @@ def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
     return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems
 
 
+def _unprintable(raw: str, fields: tuple[str, ...]) -> list[str]:
+    """Each field of a row that holds a character other than printable ASCII, by code point and never as written."""
+    cells = raw[2:-2].split(" | ")
+    named = zip(fields, cells) if len(cells) == len(fields) else [("the row", raw)]
+    out = []
+    for name, cell in named:
+        bad = next((c for c in cell if not PRINTABLE.fullmatch(c)), None)
+        if bad is not None:
+            out.append(f"{name} holds U+{ord(bad):04X}; it may hold printable ASCII only")
+    return out or ["holds a character that is not printable ASCII outside its cells"]
+
+
 def _shown(value: str) -> str:
     """A refused value as a message repeats it: quoted, and cut when long."""
     return repr(value if len(value) <= MAX_SHOWN else value[:MAX_SHOWN] + "...")
@@ -263,44 +284,44 @@ def _rows(raws: Sequence[str], *, origins: bool) -> list[Row]:
             rows.append(values)
     if problems:
         more = len(problems) - MAX_PROBLEMS
-        raise FactsError("the round findings block has rows out of shape: " + "; ".join(problems[:MAX_PROBLEMS])
+        raise ShapeError("the round findings block has rows out of shape: " + "; ".join(problems[:MAX_PROBLEMS])
                          + (f"; and {more} more" if more > 0 else ""))
     return rows
 
 
 def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | None]) -> list[Finding]:
     """The one block's findings, keyed at the reviewed head. Read strictly, as `reviewfindings.parse_block`:
-    exactly one block, printable ASCII only, any row out of shape fails the whole read."""
+    exactly one block, printable ASCII only, any row out of shape fails the whole read. A fault of shape raises
+    ShapeError; a refusal of what the pass said raises plain FactsError."""
     lines = [line.removesuffix("\r") for line in body.split("\n")]
     opens = [i for i, line in enumerate(lines) if line in (OPEN, OPEN_V1)]
     if len(opens) != 1 or sum(line == CLOSE for line in lines) != 1:
-        raise FactsError("the submission must hold exactly one round findings block")
+        raise ShapeError("the submission must hold exactly one round findings block")
     try:
         end = lines.index(CLOSE, opens[0])
     except ValueError:
-        raise FactsError("the round findings block is not closed after it opens") from None
+        raise ShapeError("the round findings block is not closed after it opens") from None
     inner = lines[opens[0] + 1:end]
-    for line in inner:
-        if not PRINTABLE.fullmatch(line):
-            bad = next(c for c in line if not PRINTABLE.fullmatch(c))
-            raise FactsError(f"the round findings block holds U+{ord(bad):04X}; it may hold printable ASCII only")
     origins = lines[opens[0]] == OPEN
     if tuple(inner[:2]) != (HEADER if origins else HEADER_V1):
-        raise FactsError("the round findings block does not open with its header rows")
+        raise ShapeError("the round findings block does not open with its header rows")
     if len(inner) - 2 > MAX_ROWS:
         raise FactsError(f"the round findings block holds more than {MAX_ROWS} rows")
     out: dict[tuple[str, int], Finding] = {}
-    for severity, path, line, category, rule, origin, text, fix in _rows(inner[2:], origins=origins):
+    first: dict[tuple[str, int], int] = {}  # the row each finding was first listed in
+    for n, (severity, path, line, category, rule, origin, text, fix) in enumerate(
+            _rows(inner[2:], origins=origins), start=1):
         anchored = read_line(path, line)
         if anchored is None:
-            raise FactsError(f"a finding names {path}:{line}, which is not at the reviewed head")
+            raise FactsError(f"row {n} names {path}:{line}, which is not at the reviewed head")
         key = thread_key(path, category, anchored)
         seen = out.setdefault((key, line),
                               Finding(skill, severity, path, line, category, rule, key, text, fix, origin))
+        both = f"rows {first.setdefault((key, line), n)} and {n} list the {category} finding at {path}:{line}"
         if seen.severity != severity:
-            raise FactsError(f"the {category} finding at {path}:{line} is listed at two severities")
+            raise FactsError(f"{both} at two severities, {seen.severity} and {severity}")
         if seen.origin != origin:
-            raise FactsError(f"the {category} finding at {path}:{line} is listed with two origins")
+            raise FactsError(f"{both} with two origins, {seen.origin} and {origin}")
     return list(out.values())
 
 
@@ -768,13 +789,19 @@ def is_security(f: Finding) -> bool:
 
 
 def _secret(f: Finding) -> bool:
-    """A security pass raised it, its category reads as security, or it cites a security rule: one with
-    `SEC` or another security word as a part of its ID (`SEC-2`, `CT-SEC-3`), or whose ID reads as security as a
-    category would (`CT-LOGGING-AND-PII-3`, ADR 0114)."""
-    rule = f.rule.lower()
-    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool({"sec", *SECURITY_WORDS} & set(rule.split("-")))
-            or any(words.search(name) for words in (SECURITY_CATEGORIES, SECURITY_STEMS)
-                   for name in (f.category.lower(), rule)))
+    """A security pass raised it, its category reads as security, or it cites a rule whose ID does."""
+    category = f.category.lower()
+    return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(category))
+            or bool(SECURITY_STEMS.search(category)) or _security_rule(f.rule))
+
+
+def _security_rule(rule: str) -> bool:
+    """Whether a rule ID names a security rule, in any case: a part of it is a security word, trailing digits
+    aside (`SEC-2`, `CT-APPSEC-1`, `CT-OAUTH2-1`), or it reads as security as a category would
+    (`CT-LOGGING-AND-PII-3`). Findings and the session's own prose both ask this (ADR 0114)."""
+    lowered = rule.lower()
+    return (any(part.rstrip("0123456789") in RULE_WORDS for part in lowered.split("-"))
+            or bool(SECURITY_CATEGORIES.search(lowered) or SECURITY_STEMS.search(lowered)))
 
 
 # Markdown a finding's text could use to link, embed an image, mention or reference, written as entities.
@@ -790,8 +817,9 @@ def reads_as_security(text: str) -> bool:
     """Whether prose reads as security, as a category would: the unambiguous stems anywhere, the short words
     (`auth`, `token`, `keys`) as whole words of it, or a security rule ID in any case."""
     lowered = text.lower()
-    return bool(SECURITY_STEMS.search(lowered) or re.search(r"\bsec-[0-9]", lowered)
-                or set(re.split(r"[^a-z0-9]+", lowered)) & SECURITY_WORDS)
+    return bool(SECURITY_STEMS.search(lowered) or set(re.split(r"[^a-z0-9]+", lowered)) & SECURITY_WORDS
+                or any(_security_rule(name) for name in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)+", lowered)
+                       if name.rpartition("-")[2].isdigit()))
 
 
 # The category list's short words that prose uses only for security. `session`, `access`, `race` and `eval` are
@@ -799,6 +827,8 @@ def reads_as_security(text: str) -> bool:
 # section on a public repository.
 SECURITY_WORDS = frozenset({"auth", "authn", "authz", "rce", "token", "tokens", "key", "keys", "cors", "csp",
                             "dos", "ddos", "cve", "jwt", "oauth", "acl", "rbac"})
+# What names a security rule as a part of its ID.
+RULE_WORDS = SECURITY_WORDS | {"sec", "appsec", "infosec", "mfa", "login", "oidc"}
 # What GitHub links without any markup: a URL scheme, `www.`, and a run of 7 to 40 hex digits (a commit). A zero
 # width space breaks each.
 _AUTOLINK = re.compile(r"(?<=:)(?=//)|(?i:(?<=\bwww)(?=\.))|(?<=\b[0-9a-fA-F]{6})(?=[0-9a-fA-F]+\b)")
