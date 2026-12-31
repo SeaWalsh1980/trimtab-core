@@ -218,6 +218,7 @@ class Block(unittest.TestCase):
                           ("no finding", row(text="")),
                           ("no fix", row(fix="")),
                           ("a cell left out", row().replace(" introduced |", "")),
+                          ("nothing between its bars", "| |"),
                           ("a dash for a line", row(line="\u2014")),
                           ("a range of lines", row(line="12\u201315")),
                           ("a severity of its own beside a curly quote", row(severity="blocker", text="It\u2019s vague."))):

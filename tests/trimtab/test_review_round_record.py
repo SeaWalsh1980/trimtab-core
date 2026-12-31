@@ -204,7 +204,8 @@ class CallRecorder(Checkout):
         fixed = self.submit(block(ROW))
 
         self.assertEqual((bad.returncode, fixed.returncode, len(self.submitted()["code-review"])), (2, 0, 1))
-        for part in ("code-review", "row 1", "rule 'eng-1'", "No findings were recorded", "submit it again"):
+        for part in ("code-review", "row 1", "rule 'eng-1'", "No findings were recorded", "submit it again",
+                     "named again, stop"):
             self.assertIn(part, bad.stderr)
         self.assertNotIn("if it fails again, stop", bad.stderr)
 
