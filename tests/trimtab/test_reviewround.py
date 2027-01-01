@@ -28,14 +28,14 @@ def finding(severity="high", line=2, category="error-handling", skill=CODE, key=
 
 
 def round_(number=1, head=H1, found=(), required=FLOOR, recorded=None, submitted=None, added=None,
-           triage_failed="", at_base=frozenset()):
+           triage_failed="", at_base=frozenset(), abandoned=False):
     recorded = FLOOR if recorded is None else recorded
     by_skill = {s: () for s in (FLOOR if submitted is None else submitted)}
     for f in found:
         by_skill[f.skill] = by_skill.get(f.skill, ()) + (f,)
     return rr.Round(number=number, head=head, required=frozenset(required), recorded=frozenset(recorded),
                     submitted=by_skill, added=ADDED if added is None else added, triage_failed=triage_failed,
-                    at_base=frozenset(at_base))
+                    at_base=frozenset(at_base), abandoned=abandoned)
 
 
 def mine(*commits):
@@ -476,6 +476,104 @@ class Bind(unittest.TestCase):
         who = rr.bind([made(C1, S2), call(S1, H1)], (C1,), H1, frozenset())
 
         self.assertEqual(who.session, frozenset())
+
+
+S3 = "3" * 64
+
+
+def took(session, follows, head=H2, rounds=1):
+    return rr.SessionEvent(type="resume", session=session, head=head, follows=follows, rounds=rounds)
+
+
+class TakingOver(unittest.TestCase):
+    """A session the hook let take the loop over owns it, with the commits of the owners before it (ADR 0115)."""
+
+    def bound(self, *events, commits=(C1, C2), head=H2, heads=frozenset({H1})):
+        return rr.bind(events, commits, head, heads)
+
+    def test_the_new_owner_is_bound_with_every_owners_commits(self):
+        who = self.bound(made(C1, S1), call(S1, H1), took(S2, S1), made(C2, S2), call(S2, H2))
+
+        self.assertEqual((who.unbound, who.session), ("", frozenset({C1, C2})))
+
+    def test_a_third_session_may_take_over_from_the_second(self):
+        who = self.bound(made(C1, S1), call(S1, H1), took(S2, S1), call(S2, H1), took(S3, S2), made(C2, S3),
+                         call(S3, H2))
+
+        self.assertEqual((who.unbound, who.session), ("", frozenset({C1, C2})))
+
+    def test_a_call_by_the_earlier_owner_after_the_takeover_leaves_it_unbound(self):
+        who = self.bound(call(S1, H1), took(S2, S1), call(S2, H2), call(S1, H1))
+
+        self.assertEqual(who.unbound, rr.MANY_SESSIONS)
+
+    def test_the_new_owner_must_itself_call_on_the_head(self):
+        who = self.bound(call(S1, H1), call(S1, H2), took(S2, S1))
+
+        self.assertIn("no session call", who.unbound)
+
+    def test_a_commit_the_earlier_owner_makes_after_the_takeover_is_not_counted(self):
+        who = self.bound(made(C1, S1), call(S1, H1), took(S2, S1), made(C2, S1), call(S2, H2))
+
+        self.assertEqual(who.session, frozenset({C1}))
+
+    def test_a_commit_by_a_session_that_never_owned_the_loop_is_not_counted(self):
+        who = self.bound(made(C1, S3), call(S1, H1), took(S2, S1), made(C2, S2), call(S2, H2))
+
+        self.assertEqual(who.session, frozenset({C2}))
+
+    def test_a_takeover_that_does_not_follow_the_owner_changes_nothing(self):
+        who = self.bound(call(S1, H1), took(S2, S3), call(S2, H2))
+
+        self.assertEqual(who.unbound, rr.MANY_SESSIONS)
+
+
+class AbandonedRounds(unittest.TestCase):
+    """A round an earlier session left incomplete is closed by a takeover, and still counts (ADR 0115)."""
+
+    def test_the_next_round_is_asked_for_once_the_head_has_moved(self):
+        v = decide([round_(submitted={CODE}, abandoned=True)], head=H2)
+
+        self.assertEqual((v.kind, v.code, v.round), ("review", "next_round", 2))
+
+    def test_on_the_same_head_the_round_goes_on(self):
+        v = decide([round_(submitted={CODE, TESTS}, abandoned=True)])
+
+        self.assertEqual((v.kind, v.missing, v.round), ("review", (SECURITY,), 1))
+
+    def test_the_round_after_it_decides(self):
+        rs = [round_(submitted={CODE}, abandoned=True), round_(number=2, head=H2)]
+
+        v = decide(rs)
+
+        self.assertEqual((v.kind, v.round), ("done", 2))
+        self.assertIn("round 1", v.decisions[0])
+
+    def test_a_complete_round_is_judged_as_any_other(self):
+        v = decide([round_(found=[finding(severity="high")], abandoned=True)])
+
+        self.assertEqual((v.kind, len(v.to_fix)), ("fix", 1))
+
+    def test_a_finding_fixed_before_it_that_comes_back_after_it_is_still_stuck(self):
+        f = finding(severity="high")
+        rs = [round_(found=[f]), round_(number=2, head=H2, submitted={CODE}, abandoned=True),
+              round_(number=3, head=H3, found=[f])]
+
+        self.assertEqual(decide(rs, run=True).code, "stuck")
+
+    def test_ten_rounds_used_by_an_abandoned_tenth_stop(self):
+        heads = [f"{n:040x}" for n in range(1, 11)]
+        rs = [round_(number=n, head=h, abandoned=n == 10, submitted={CODE} if n == 10 else None)
+              for n, h in enumerate(heads, start=1)]
+
+        v = decide(rs, head=H2)
+
+        self.assertEqual((v.kind, v.code), ("stop", "rounds_used"))
+
+    def test_a_round_no_takeover_closed_still_stops(self):
+        v = decide([round_(submitted={CODE})], head=H2)
+
+        self.assertEqual((v.kind, v.code), ("stop", "head_moved_incomplete"))
 
 
 class Replay(unittest.TestCase):

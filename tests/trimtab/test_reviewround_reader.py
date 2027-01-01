@@ -20,7 +20,7 @@ from trimtab import config as project_config
 from test_enforcement_tools import git
 from test_scrub import isolate_git
 from trimtab import cli, reviewround, reviewround_reader
-from trimtab.reviewround_ledger import Ledger
+from trimtab.reviewround_ledger import Ledger, session_hash
 from trimtab.reviewround_reader import Facts, ReadError
 
 REPO, BRANCH = "owner/proj", "feat/x"
@@ -1137,6 +1137,121 @@ class Verdicts(Command):
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("nothing is decided", err)
+
+
+class Resumed(Command):
+    """Session A stops part way through a round and session B takes over (ADR 0115)."""
+
+    A, B = SESSION, "session-b"
+
+    def setUp(self):
+        super().setUp()
+        self.now = "2026-12-20T10:00:00+00:00"
+        self.branch = "plan/0001-x/item-01-part1"
+        git(self.repo, "branch", "-m", self.branch)
+        self.ledger = Ledger(self.cfg, REPO, self.branch, clock=lambda: self.now)
+        self.first = self.head
+        self.ledger.commit(self.head, self.A)
+        self.ledger.call(self.A, self.head)
+
+    def stops_part_way(self, findings=()):
+        self.ledger.triage(self.first)
+        self.ledger.review_pass(self.first, "code-review")
+        self.ledger.findings(self.first, "code-review", "1" * 64, list(findings))
+        stopped = commit(self.repo, "docs/" "plans/progress/0001-x/item-01-part1.md", "blocked: the session ended\n")
+        self.ledger.commit(stopped, self.A)
+        return stopped
+
+    def takes_over(self, session, follows, head, rounds=1, at="2026-12-20T11:00:00+00:00"):
+        self.now = at
+        self.ledger.resume(session, head, session_hash(follows), rounds)
+
+    def a_finding(self, **changed):
+        text = "    return 1"
+        key = reviewround.thread_key("app/x.py", "naming", text)
+        return {"severity": "high", "path": "app/x.py", "line": 2, "category": "naming", "rule": "-", "key": key,
+                "text": "Return says nothing.", "fix": "Name it.", **changed}
+
+    def test_the_new_session_gets_a_verdict_that_is_not_a_stop(self):
+        stopped = self.stops_part_way()
+        self.takes_over(self.B, self.A, stopped)
+        self.ledger.call(self.B, stopped)
+
+        self.assertEqual([self.verdict()[k] for k in ("verdict", "code", "round")], ["review", "next_round", 2])
+
+        self.full_round(stopped)
+        v = self.verdict()
+
+        self.assertEqual((v["code"], v["round"]), ("secret_scan", 2), v["reason"])  # all that is left: no scan job here
+
+    def test_a_finding_recorded_in_the_interrupted_round_is_judged_in_the_next(self):
+        stopped = self.stops_part_way([self.a_finding()])
+        moved = commit(self.repo, "app/x.py", "def f():\n    # why\n    return 1\n")
+        self.ledger.commit(moved, self.A)
+        self.takes_over(self.B, self.A, moved)
+        self.ledger.call(self.B, moved)
+        self.full_round(moved)
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], [(f["path"], f["line"], f["severity"]) for f in v["fix"]]),
+                         ("fix", [("app/x.py", 3, "high")]), v["reason"])
+
+    def test_a_finding_whose_line_is_gone_is_not_carried(self):
+        self.stops_part_way([self.a_finding()])
+        fixed = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        self.ledger.commit(fixed, self.A)
+        self.takes_over(self.B, self.A, fixed)
+        self.ledger.call(self.B, fixed)
+        self.full_round(fixed)
+
+        self.assertEqual(self.verdict()["code"], "secret_scan")
+
+    def test_findings_are_carried_through_two_interrupted_rounds(self):
+        stopped = self.stops_part_way([self.a_finding()])
+        self.takes_over(self.B, self.A, stopped)
+        self.ledger.call(self.B, stopped)
+        self.ledger.triage(stopped)
+        again = commit(self.repo, "docs/" "plans/progress/0001-x/item-01-part1.md", "blocked: again\n")
+        self.ledger.commit(again, self.B)
+        self.takes_over("session-c", self.B, again, rounds=2, at="2026-12-20T12:00:00+00:00")
+        self.ledger.call("session-c", again)
+        self.full_round(again)
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["round"], len(v["fix"])), ("fix", 3, 1), v["reason"])
+
+    def test_a_round_the_new_session_worked_in_is_its_own_to_finish(self):
+        self.ledger.triage(self.first)
+        self.takes_over(self.B, self.A, self.first)
+        self.ledger.call(self.B, self.first)
+        self.now = "2026-12-20T11:30:00+00:00"
+        self.ledger.review_pass(self.first, "code-review")
+        moved = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        self.ledger.commit(moved, self.B)
+        self.ledger.call(self.B, moved)
+
+        self.assertEqual(self.verdict()["code"], "head_moved_incomplete")
+
+    def test_with_no_takeover_the_second_session_is_still_a_stop(self):
+        stopped = self.stops_part_way()
+        self.ledger.call(self.B, stopped)
+
+        self.assertEqual(self.verdict()["verdict"], "stop")
+
+    def test_a_commit_nobody_recorded_is_still_a_stop_after_a_takeover(self):
+        self.stops_part_way()
+        foreign = commit(self.repo, "app/x.py", "def f():\n    return 3\n")
+        self.takes_over(self.B, self.A, foreign)
+        self.ledger.call(self.B, foreign)
+        no_fact = [mock.Mock(returncode=0, stdout=json.dumps({"data": {"repository": {"c0": None}}})),
+                   mock.Mock(returncode=0, stdout="[]")]
+
+        with mock.patch("trimtab.reviewround_reader._gh", side_effect=no_fact):
+            v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["code"]), ("stop", "report_only"))
 
 
 class Fixes(Command):
