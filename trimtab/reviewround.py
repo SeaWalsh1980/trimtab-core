@@ -238,14 +238,15 @@ LINE_SLIP = re.compile(r"[^0-9]*0*[1-9][0-9]{0,6}[^0-9]*")
 def _needs_the_pass(raw: str, *, origins: bool) -> bool:
     """Whether only the pass can put a refused row right (ADR 0114): it left an answer out, or its severity, origin
     or line is not an accepted value written another way. An origin it did not give is `unknown`, and a rule it did
-    not give is `-`, so neither needs it. A row with a cell too many is a stray |: its cells cannot be told apart."""
+    not give is `-`, so neither needs it. A row with a cell too many holds a stray |, which is the text's: the cells
+    before the finding are judged where they stand, and the rest must still hold a finding and a fix."""
     whole = raw.strip()
     fields = FIELDS if origins else tuple(f for f in FIELDS if f != "origin")
     cells = [c.strip() for c in whole.removeprefix("|").removesuffix("|").split("|")]
-    if len(cells) != len(fields):
-        return len(cells) < len(fields) and len(whole) > 1 and whole.startswith("|") and whole.endswith("|")
-    said = dict(zip(fields, cells))
-    return (not all(said[f] for f in ("path", "category", "finding", "fix"))
+    if len(cells) < len(fields):
+        return len(whole) > 1 and whole.startswith("|") and whole.endswith("|")
+    said = dict(zip(fields[:-2], cells))
+    return (sum(bool(c) for c in cells[len(fields) - 2:]) < 2 or not said["path"] or not said["category"]
             or said["severity"].lower() not in SEVERITIES
             or said.get("origin", "").lower() not in (*ORIGINS, "", "-")
             or LINE_SLIP.fullmatch(said["line"]) is None)
