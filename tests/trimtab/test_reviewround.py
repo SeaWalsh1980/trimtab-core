@@ -28,14 +28,14 @@ def finding(severity="high", line=2, category="error-handling", skill=CODE, key=
 
 
 def round_(number=1, head=H1, found=(), required=FLOOR, recorded=None, submitted=None, added=None,
-           triage_failed="", at_base=frozenset(), abandoned=False):
+           triage_failed="", at_base=frozenset(), abandoned=False, prose=frozenset()):
     recorded = FLOOR if recorded is None else recorded
     by_skill = {s: () for s in (FLOOR if submitted is None else submitted)}
     for f in found:
         by_skill[f.skill] = by_skill.get(f.skill, ()) + (f,)
     return rr.Round(number=number, head=head, required=frozenset(required), recorded=frozenset(recorded),
                     submitted=by_skill, added=ADDED if added is None else added, triage_failed=triage_failed,
-                    at_base=frozenset(at_base), abandoned=abandoned)
+                    at_base=frozenset(at_base), abandoned=abandoned, prose=frozenset(prose))
 
 
 def mine(*commits):
@@ -1247,6 +1247,81 @@ class OldFindingsInAPlanRun(unittest.TestCase):
         text = rr.render_comment(H1, rounds, private=True, verdict=decide(rounds, run=True, plan=True))
 
         self.assertLess(text.index("older than the change"), text.index("### Round 1"))
+
+
+class DocumentationInAPlanRun(unittest.TestCase):
+    """A HIGH about documentation the change made out of date, on a line off the change that holds no code, is filed
+    and listed; the run goes on (ADR 0115). Everything else keeps the stop."""
+
+    def doc(self, line=4, severity="high", category="documentation", **kw):
+        return finding(severity=severity, line=line, category=category, **kw)
+
+    def round(self, *found, number=1, head=H1, prose=((FILE, 4),), **kw):
+        return round_(number=number, head=head, found=found, prose=prose, **kw)
+
+    def code(self, *rounds):
+        return decide(list(rounds), run=True, plan=True).code
+
+    def test_it_is_filed_at_its_severity_and_listed_and_the_run_goes_on(self):
+        rounds = (self.round(self.doc()),)
+
+        v = decide(rounds, run=True, plan=True)
+
+        self.assertEqual((v.kind, [(f.severity, f.line) for f in v.to_file]), ("done", [("high", 4)]))
+        self.assertEqual([(f.severity, f.line) for f in rr.documentation_findings(rounds)], [("high", 4)])
+        self.assertEqual((["documentation" in d for d in v.decisions], rr.old_findings(rounds)), ([True], ()))
+
+    def test_a_line_not_shown_to_be_prose_stops(self):
+        self.assertEqual(self.code(self.round(self.doc(), prose=())), "off_scope_blocker")
+
+    def test_a_critical_stops(self):
+        self.assertEqual(self.code(self.round(self.doc(severity="critical"))), "off_scope_blocker")
+
+    def test_another_category_stops(self):
+        self.assertEqual(self.code(self.round(self.doc(category="error-handling"))), "off_scope_blocker")
+
+    def test_another_finding_at_that_place_under_another_category_stops(self):
+        found = (self.doc(), finding(severity="low", line=4, category="naming", skill=TESTS))
+
+        self.assertEqual(self.code(self.round(*found)), "off_scope_blocker")
+
+    def test_a_security_finding_stops(self):
+        for kw in ({"rule": "SEC-2"}, {"skill": SECURITY}):
+            with self.subTest(**kw):
+                self.assertEqual(self.code(self.round(self.doc(**kw))), "off_scope_blocker")
+
+    def test_on_a_line_the_change_adds_it_is_fixed(self):
+        v = decide([self.round(self.doc(line=2), prose=((FILE, 2),))], run=True, plan=True)
+
+        self.assertEqual((v.kind, [f.line for f in v.to_fix]), ("fix", [2]))
+
+    def test_raised_again_it_is_not_filed_again_and_does_not_stop(self):
+        rs = [self.round(self.doc(), finding(line=2)), self.round(self.doc(), number=2, head=H2)]
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual((v.kind, v.to_file), ("done", ()))
+
+    def test_raised_again_as_a_critical_it_stops(self):
+        rs = [self.round(self.doc(), finding(line=2)),
+              self.round(self.doc(severity="critical"), number=2, head=H2)]
+
+        self.assertEqual(self.code(*rs), "off_scope_blocker")
+
+    def test_on_a_line_a_later_fix_adds_it_is_fixed(self):
+        rs = [self.round(self.doc(), finding(line=2)),
+              self.round(self.doc(), number=2, head=H2, added={FILE: frozenset({1, 2, 3, 4})})]
+
+        self.assertEqual([f.line for f in decide(rs, run=True, plan=True).to_fix], [4])
+
+    def test_one_that_is_also_older_than_the_change_is_listed_once_as_old(self):
+        rounds = (self.round(self.doc(origin=OLD), at_base=((FILE, 4),)),)
+
+        self.assertEqual((decide(rounds, run=True, plan=True).kind, len(rr.old_findings(rounds)),
+                          rr.documentation_findings(rounds)), ("done", 1, ()))
+
+    def test_an_issue_run_keeps_the_stop(self):
+        self.assertEqual(decide([self.round(self.doc())], run=True).code, "off_scope_blocker")
 
 
 class InScopeMatching(unittest.TestCase):

@@ -1035,6 +1035,35 @@ class Verdicts(Command):
 
         self.assertEqual((v["code"], v["pre_existing"]), ("off_scope_blocker", []))
 
+    def a_documentation_finding(self, text, line, path="app/old.py"):
+        """A HIGH about documentation on `line` of a file the change does not touch."""
+        git(self.repo, "switch", "-q", "main")
+        commit(self.repo, path, text)
+        git(self.repo, "switch", "-q", BRANCH)
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "rebase", "-q", "main")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        return {**OFF_LINES_CRITICAL, "severity": "high", "path": path, "line": line, "category": "documentation",
+                "rule": "-", "origin": "introduced"}
+
+    def test_documentation_made_out_of_date_off_the_lines_is_listed_and_does_not_stop_a_plan_run(self):
+        v = self.plan_run(self.a_documentation_finding('def f():\n    """It returns one."""\n    return 1\n', 2))
+
+        self.assertNotEqual(v["code"], "off_scope_blocker")
+        self.assertEqual([(f["path"], f["line"], f["severity"]) for f in v["documentation"]],
+                         [("app/old.py", 2, "high")])
+
+    def test_one_on_a_line_of_code_stops_a_plan_run(self):
+        v = self.plan_run(self.a_documentation_finding('def f():\n    """It returns one."""\n    return 1\n', 3))
+
+        self.assertEqual((v["code"], v["documentation"]), ("off_scope_blocker", []))
+
+    def test_one_the_change_wrote_in_a_file_git_shows_no_lines_for_stops_a_plan_run(self):
+        commit(self.repo, ".gitattributes", "docs/hidden.md -diff\n")
+        self.head = commit(self.repo, "docs/hidden.md", "New text.\n")
+        found = {**OFF_LINES_CRITICAL, "severity": "high", "path": "docs/hidden.md", "category": "documentation"}
+
+        self.assertEqual(self.plan_run(found)["code"], "off_scope_blocker")
+
     def test_a_finding_recorded_without_an_origin_still_stops_a_plan_run(self):
         self.assertEqual(self.plan_run(OFF_LINES_CRITICAL)["code"], "off_scope_blocker")
 
