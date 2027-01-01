@@ -180,6 +180,13 @@ class BeforeTheLoop(TakeoverCase):
         self.assertEqual(self.run_command(), (0, ""))
         self.assertEqual([t[1] for t in self.takeovers()], [session_hash(A)])
 
+    def test_every_earlier_run_that_left_commits_is_followed_at_once(self):
+        self.ledger.commit("c" * 40, "session-c")
+        self.checked()
+
+        self.assertEqual(self.run_command(), (0, ""))
+        self.assertEqual([t[1] for t in self.takeovers()], [session_hash("session-c"), session_hash(A)])
+
     def test_looking_before_anyone_owns_the_loop_does_not_make_the_looker_its_owner(self):
         self.assertEqual(self.run_command("trimtab review-round status"), (0, ""))
 
@@ -281,6 +288,15 @@ class Refusals(TakeoverCase):
 
     def test_where_a_read_of_the_branch_fails(self):
         self.refused(facts=self.facts(raises="branch_head"))
+
+    def test_where_a_read_inside_e13_fails_it_says_to_run_it_once_more(self):
+        for read in ("activity", "merge_base"):
+            with self.subTest(read):
+                code, message = self.run_command(facts=self.facts(raises=read))
+
+                self.assertEqual((code, self.takeovers()), (2, []))
+                self.assertIn("Run it once more", message)
+                self.assertNotIn("another route", message)
 
     def test_where_the_stop_was_not_cleared_and_the_next_attempt_checks_again(self):
         self.checked(problems=["plan:blocked is still on PR #8"])

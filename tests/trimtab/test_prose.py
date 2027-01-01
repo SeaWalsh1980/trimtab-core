@@ -88,9 +88,9 @@ class OtherFiles(unittest.TestCase):
 
     def test_a_markdown_line_a_tool_or_reader_would_run_does_not_count(self):
         text = ("---\nname: x\n---\nText.\n```sh\nrun it\n```\nMore.\n\n    indented code\n<!-- a marker\nstill -->\n"
-                "Last.\n~~~\nnever closed\n")
+                "Last.\n  \trun it\n-     run it\n1.      run it\n- An item.\n")
 
-        self.assertEqual(lines_of(text, "docs/a.md"), [4, 8, 13])
+        self.assertEqual(lines_of(text, "docs/a.md"), [4, 8, 13, 17])
 
     def test_a_longer_fence_holds_a_shorter_one(self):
         self.assertEqual(lines_of("````\n```\nrun\n```\n````\nText.\n", "docs/a.md"), [6])
@@ -98,7 +98,8 @@ class OtherFiles(unittest.TestCase):
     def test_markdown_with_a_fence_or_front_matter_it_cannot_follow_has_none(self):
         for text in ("Text.\n     ```\nText.\n", "> ```\n> run\n", "---\nname: x\n",
                      "```not a fence``` text\n\n```\nrun\n```\n",
-                     "1. ```sh\n   run it\n   ```\n\nText.\n", "2) ~~~\n   run it\n", "Text with ``` in it.\n"):
+                     "1. ```sh\n   run it\n   ```\n\nText.\n", "2) ~~~\n   run it\n", "Text with ``` in it.\n",
+                     "Text.\n~~~\nnever closed\n", "<!--\n```\n-->\nText.\n```\nrun it\n```\nText.\n```\n"):
             with self.subTest(text):
                 self.assertEqual(lines_of(text, "docs/a.md"), [])
 
