@@ -409,13 +409,14 @@ class Hook(unittest.TestCase):
         self.calls += 1
         call = f"toolu_{self.calls:04d}"
         where = cwd or self.repo
-        pre = self.hook("pre", call, env, cwd=str(where))
+        said = {"cwd": str(where), "tool_input": {"command": command}}
+        pre = self.hook("pre", call, env, **said)
         self.assertEqual(pre.returncode, 0, pre.stderr)
         ran = subprocess.run(["bash", "-c", command], cwd=where, check=False, capture_output=True, text=True,
                              env=env or self.env)
         if not fails:
             self.assertEqual(ran.returncode, 0, ran.stderr)
-        return self.hook("post", call, env, event=event, cwd=str(where))
+        return self.hook("post", call, env, event=event, **said)
 
     def commit_in_origin(self):
         """Someone else's commit, made before the call: what a fetch or pull brings in."""
@@ -701,6 +702,66 @@ class Hook(unittest.TestCase):
         self.around("echo two > src/a.py")
 
         self.assertEqual(self.commit_events(ledger), [])
+
+    def a_worktree(self, branch=PLAN_BRANCH):
+        """A second checkout of the same repository, with a commit of the default branch's to merge."""
+        self.on_github()
+        other = self.repo.parent / "other"
+        git(self.repo, "worktree", "add", "-q", "-b", branch, str(other))
+        return other, Ledger(self.config, "owner/proj", branch, clock=lambda: FIXED_TIME)
+
+    def test_a_commit_made_in_another_worktree_named_to_git_is_recorded_for_its_branch(self):
+        for spelled in ("git -C {other}", "git -c user.useConfigOnly=false -C {other}", "git -C ../other",
+                        "git -C .. -C other", "GIT_EDITOR=true git -C {other}"):
+            with self.subTest(spelled):
+                self.setUp()
+                other, ledger = self.a_worktree()
+                git(self.repo, "commit", "-q", "--allow-empty", "-m", "theirs")
+                git_there = spelled.format(other=other)
+
+                done = self.around(f"{git_there} -c user.email=t@t -c user.name=t merge -q --no-ff --no-edit feat/x")
+
+                self.assertEqual((done.returncode, self.commit_events(ledger)),
+                                 (0, [(git(other, "rev-parse", "HEAD"), session_hash(SESSION))]), done.stderr)
+
+    def test_a_commit_in_another_worktree_is_not_recorded_where_the_command_does_not_name_it_literally(self):
+        other, ledger = self.a_worktree()
+        commit = "-c user.email=t@t -c user.name=t commit -q --allow-empty -m x"
+
+        for command in (f"D={other}; git -C $D {commit}", f"cd / && git -C {str(other)[1:]} {commit}"):
+            with self.subTest(command):
+                self.around(command)
+
+                self.assertEqual(self.commit_events(ledger), [])
+
+    def test_a_commit_in_another_repository_is_not_recorded(self):
+        self.on_github()
+        other = self.repo.parent / "elsewhere"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "feat/y")
+        git(other, "remote", "add", "origin", "https://github.com/owner/another.git")
+
+        self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -q --allow-empty -m x")
+
+        self.assertEqual([p.name for p in (self.config / "guard-state").glob("review-rounds")], [])
+
+    def test_another_sessions_commit_beside_a_command_that_only_reads_there_is_not_recorded(self):
+        other, ledger = self.a_worktree()
+        theirs = "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m theirs"
+
+        # The subshell stands for another session at work in that checkout: this call names it only to read it.
+        self.around(f"(cd {other} && {theirs}); git -C {other} status -s")
+
+        self.assertEqual(self.commit_events(ledger), [])
+
+    def test_a_worktree_whose_commits_cannot_be_recorded_is_reported_and_blocks_no_call(self):
+        other, _ = self.a_worktree()
+        (self.config / "guard-state").mkdir(mode=0o700, exist_ok=True)
+        (self.config / "guard-state" / "review-rounds").write_text("not a directory\n")
+
+        done = self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -q --allow-empty -m x")
+
+        self.assertEqual((done.returncode, "not recorded" in done.stderr), (2, True))
 
     def test_someone_elses_commit_brought_in_by_a_pull_is_not_recorded(self):
         ledger = self.on_github(branch="main-copy")
