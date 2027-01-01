@@ -365,13 +365,17 @@ def _prose(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]],
            submitted: dict[str, tuple[reviewround.Finding, ...]]) -> frozenset[tuple[str, int]]:
     """Each place a pass raised a HIGH `documentation` finding off the change's lines, where the file at the head
     shows documentation and no code (ADR 0115). A diff that reads the file as text must not add the line either: one
-    git treats as binary shows no added line, as `_at_base` says."""
+    git treats as binary shows no added line, as `_at_base` says. Nor may the file be one of the project's rules."""
     places = sorted({(f.path, f.line) for found in submitted.values() for f in found
                      if f.severity == "high" and f.category == reviewround.DOCUMENTATION
                      and f.line not in added.get(f.path, frozenset())})
     if not places:
         return frozenset()
+    own_rules = facts.rules(head)[1].rstrip("/") + "/"
+    places = [(path, line) for path, line in places if not path.startswith(own_rules)]
     paths = sorted({path for path, _ in places})
+    if not paths:
+        return frozenset()
     read_line, new = facts.line_reader(head), facts.added_as_text(base, head, paths)
     shown = {path: prose.prose_lines(path, "\n".join(_text(read_line, path))) for path in paths}
     return frozenset((path, line) for path, line in places

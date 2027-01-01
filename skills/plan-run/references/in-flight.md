@@ -31,7 +31,7 @@ branch list yourself.
 | Exit | Then |
 |---|---|
 | 0, printing `none in flight` | Nothing is in flight. The next work is the latest authorised record's `## Next` (section 3). |
-| 0, printing `resume pr <n> <branch> <sha>` or `resume branch <branch> <sha>` | The one thing to resume: that PR (or that branch, which has no PR), at that head. Check that it holds nothing but the plan run's own in-scope pushes (below), then resume it through the gate in section 4, applied to the item and part its branch names, keeping its part and its round counts. |
+| 0, printing `resume pr <n> <branch> <sha>` or `resume branch <branch> <sha>` | The one thing to resume: that PR (or that branch, which has no PR), at that head. Check that it holds nothing but the plan run's own in-scope pushes (below), then resume it through the gate in section 4, applied to the item and part its branch names, keeping its part and its round counts, and take its review loop over (below) before any write. |
 | 1 | A stop: report **every** problem the command names, and start no new part. It names more than one thing in flight (a run resumes one and cannot tell which), a fork head, an author that is neither the agent nor the admin, a branch or head of the wrong shape, and a `plan:blocked` stop that is not cleared. Only a valid restart resumes a stopped PR or branch: plan-run/references/restart.md. If you cannot read it, no session is a restart: the stop stands. |
 | 2 | A read failed, a list was cut off at its bound, a reply was not the shape expected, or the fetch is stale: run `git fetch origin` once (adding `--unshallow` for a shallow clone) and run it once more. A second exit 2 is a stop. Never resume on a read you could not make. |
 
@@ -58,6 +58,25 @@ report it:
   part's round ledger, which only hooks write, records it. Without that ledger on this machine and
   config dir, a part whose PR is not yet ready cannot be resumed: stop. After ready, a session
   without it may only watch (plan-pr/SKILL.md).
+
+## Take the review loop over
+
+Once the work may be resumed, and before this session writes, commits or reviews anything on the branch, run
+`trimtab review-round resume` from the branch's checkout, as a command of its own, without `cd` (trimtab-core ADR 0115).
+Do it on every resume, whether or not the earlier session had begun to review: its commits count for the review loop
+only through this.
+
+- The first call starts a check of the plan's stop in the background and is refused, saying so. Run the same command
+  again in about a minute, up to five times. Meanwhile read, and write nothing.
+- It passes: the loop is this session's. An incomplete round is closed and still counts to the ten, and its recorded
+  findings are judged in the next one. Go on with plan-item/references/rounds.md.
+- It is refused for any other reason, or a sixth time: a stop with no write (plan-run/references/stops.md).
+
+In the resumed session, run git from the branch's checkout. Where a command must name another worktree, spell it
+`git -C <path>` with the path written out: a commit made there through `cd`, or a path in a variable, is credited to no
+one and stops the loop.
+
+## When a branch cannot be resumed
 
 A push by anyone else, including the owner's "Update branch" button, blocks resume of that branch.
 The part then continues on a fresh branch only after the operator deletes this one: "A new part"

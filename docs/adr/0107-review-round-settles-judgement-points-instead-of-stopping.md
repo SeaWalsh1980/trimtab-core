@@ -197,3 +197,9 @@ to this PR's merge commit itself (see Consequences).
   this code settles. The instance PR stays a draft until this PR merges, then moves its pin to this PR's merge
   commit in the same PR before it is marked ready.
 - Plan runs keep their own stops (AuthorisedPlanRuns, `planreview`), and with decision 2 the command makes them.
+
+## Amendment 1: a HIGH about documentation alone does not stop a plan run (ADR 0115, 2027-01-01)
+
+Under decision 2 a run stops on a CRITICAL or HIGH off the change's lines (`off_scope_blocker`). ADR 0112 took out a
+finding older than the change, for a plan run. ADR 0115 decision 3 takes out one more there: a HIGH about documentation
+alone, on a line that holds no code. Both are filed and listed.

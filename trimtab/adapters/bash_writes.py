@@ -833,6 +833,7 @@ def _valid_snapshot(data: dict) -> dict:
             or not all(isinstance(v, dict) and isinstance(v.get("tips"), list)
                        and all(isinstance(t, str) and SHA.fullmatch(t) for t in v["tips"])
                        and isinstance(v.get("allowlist", 0), (str, type(None))) and isinstance(v.get("list_bad"), str)
+                       and isinstance(v.get("branch"), str)
                        for v in data.get("others", {}).values())):
         raise BashWritesError("the snapshot is malformed")
     return data
@@ -878,25 +879,32 @@ def _others(payload: dict, root: str) -> dict[str, dict]:
             repo = Repo(other, deadline)
             if repo.common_dir() == mine:
                 allowlist, bad = read_allowlist(other)
-                found[other] = {"tips": repo.tips(), "allowlist": allowlist, "list_bad": bad}
+                found[other] = {"tips": repo.tips(), "branch": repo.branch(), "allowlist": allowlist, "list_bad": bad}
     except (BashWritesError, OSError, ValueError, IndexError, RecursionError) as err:
         print(f"bash-writes: a checkout this call names to git could not be read ({type(err).__name__}), so commits it "
               "makes there do not count for the review loop", file=sys.stderr)
     return found
 
 
-def record_elsewhere(data: dict, session_id: object, config: Path) -> str:
+def record_elsewhere(data: dict, mode: str, session_id: object, config: Path) -> str:
     """`record_commits` for each other worktree the snapshot holds: "" or why some were not recorded. The paths those
-    commits change are judged first, as a call run there would be, and none is credited where one is refused. What the
-    call leaves uncommitted there is not judged, as before (ADR 0115)."""
+    commits change are judged first, as a call run there would be, and none is credited where one is refused. The
+    worktree's own write allowlist is a file nobody judged, so the list where the call ran must allow them too. What
+    the call leaves uncommitted there is not judged, as before (ADR 0115)."""
     said, deadline = [], Deadline(OTHERS_SECONDS)
     for other, before in data.get("others", {}).items():
         repo = Repo(other, deadline)
         try:
             paths = repo.committed(before["tips"], data["taken"])
             branch = repo.branch()
-            autonomous = judged_mode(data["mode"], data["mode"], branch, branch)
-            found = _refused(repo, paths, before, autonomous, branch, repo.merge_base()) if paths else []
+            autonomous = judged_mode(data["mode"], mode, before["branch"], branch)
+            base = repo.merge_base() if paths else None
+            lists = (before, data) if (before["allowlist"], before["list_bad"]) != (data["allowlist"], data["list_bad"]) \
+                else (data,)
+            # the plan's branch first: leaving it during the call does not take its scope away
+            on = next((b for b in (before["branch"], branch) if b.startswith("plan/")), branch or before["branch"])
+            found = list(dict.fromkeys(p for one in lists if paths
+                                       for p in _refused(repo, paths, one, autonomous, on, base)))
             said.append(f"In {other}, whose commits by this call were not recorded for the review loop:\n"
                         + report(found, autonomous) if found
                         else record_commits(repo, {**data, "tips": before["tips"]}, session_id, config))
@@ -934,7 +942,7 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
             return 0, ""  # the call started outside any repository
         repo = Repo(root, deadline)
         unrecorded = "\n".join(m for m in (record_commits(repo, data, payload.get("session_id"), config),
-                                            record_elsewhere(data, payload.get("session_id"), config)) if m)
+                                            record_elsewhere(data, mode, payload.get("session_id"), config)) if m)
         def on_disk(path: str) -> bool:
             return os.path.lexists(os.path.join(root, path))
 

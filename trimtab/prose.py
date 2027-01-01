@@ -17,9 +17,16 @@ import warnings
 
 MAX_CHARS = 1 << 20  # a larger file is not read for this: its lines count as code
 # Comments a tool or the interpreter acts on: the shebang, an encoding, and type checkers', linters', formatters',
-# coverage's and scanners' directives.
-DIRECTIVE = re.compile(r"#\s*(!|-\*-|(vim?|ex):|(en)?coding\s*[:=]|type:|noqa|no\s?qa|pragma|nosec|nosemgrep|gitleaks|"
-                       r"pylint|mypy|ruff|flake8|isort|fmt:|yapf|pyright|pyre|bandit|codespell|doctest)", re.I)
+# coverage's and scanners' directives; and, for those not named, a comment that opens as one would (`word:word`,
+# `word[...]`, `word=`).
+DIRECTIVE = re.compile(r"coding\s*[:=]|#\s*(!|-\*-|(vim?|ex):|type:|noqa|no\s?qa|pragma|nosec|nosonar|(no)?semgrep|"
+                       r"gitleaks|trufflehog|trivy|checkov|snyk|lgtm|skipcq|pylint|mypy|ruff|flake8|isort|black|fmt:|"
+                       r"yapf|pyright|pyre|bandit|codespell|doctest|cython|distutils|[\w.-]+(:\S|=|\[))", re.I)
+SCRIPT = re.compile(r"#\s*///")  # inline script metadata: an installer reads the comments after it
+# Markdown a tool or an agent acts on, by a directory or file name anywhere in its path.
+STEERS = frozenset({"agents", "commands", "skills", "rules", "routines", "hooks", "guards", "plans", "prompts",
+                    "claude.md", "agents.md", "gemini.md", "harness.md", "skill.md"})
+FENCE = re.compile(r"[\s>*+-]*(`{3,}|~{3,})(.*)")
 LAYOUT = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 
 
@@ -28,14 +35,44 @@ def prose_lines(path: str, text: str) -> frozenset[int]:
     if len(text) > MAX_CHARS:
         return frozenset()
     if path.endswith(".md"):
-        return frozenset(n for n, line in enumerate(text.split("\n"), start=1) if line.strip())
+        return _markdown(path, text)
     return _python(text) if path.endswith(".py") else frozenset()
+
+
+def _markdown(path: str, text: str) -> frozenset[int]:
+    """The lines of a document people read, without its front matter, code blocks and HTML comments. None of one that
+    steers a tool or an agent, or whose front matter or fences cannot be followed."""
+    parts = path.lower().split("/")
+    if STEERS.intersection(parts) or any(part.startswith(".") for part in parts):
+        return frozenset()
+    lines = text.split("\n")
+    start = 0
+    if lines[0].strip() == "---":
+        start = next((n for n, line in enumerate(lines[1:], start=2) if line.strip() in ("---", "...")), len(lines))
+    hidden = {n for m in re.finditer(r"<!--.*?(?:-->|\Z)", text, re.S)
+              for n in range(text.count("\n", 0, m.start()) + 1, text.count("\n", 0, m.end()) + 2)}
+    prose, fence = set(), ""
+    for n, line in enumerate(lines[start:], start=start + 1):
+        if m := FENCE.match(line):
+            if not re.match(r" {0,3}[`~]", line):
+                return frozenset()  # in a list, a quote or a code block: whether it opens a block is not clear
+            if not fence:
+                fence = m[1]
+            elif m[1].startswith(fence) and not m[2].strip():
+                fence = ""
+        elif not fence and n not in hidden and line.strip() and not line.startswith(("    ", "\t")):
+            prose.add(n)
+    return frozenset(prose)
 
 
 def _python(text: str) -> frozenset[int]:
     if "\r" in text.replace("\r\n", "\n"):
         return frozenset()  # Python ends a line there and git does not, so the numbers would not agree
+    if "\ufffd" in text:
+        return frozenset()  # it may stand for bytes that were not UTF-8, which Python would read otherwise
     try:
+        if tokenize.detect_encoding(io.BytesIO(text.encode()).readline)[0] not in ("utf-8", "utf-8-sig"):
+            return frozenset()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             docstrings = _docstrings(ast.parse(text))
@@ -47,6 +84,8 @@ def _python(text: str) -> frozenset[int]:
     for t in tokens:
         if t.type in LAYOUT:
             continue
+        if t.type == tokenize.COMMENT and SCRIPT.match(t.string):
+            return frozenset()
         says = (t.type == tokenize.COMMENT and not DIRECTIVE.search(t.string)
                 or t.type == tokenize.STRING and any(a <= t.start and t.end <= b for a, b in docstrings))
         (prose if says else code).update(range(t.start[0], t.end[0] + 1))

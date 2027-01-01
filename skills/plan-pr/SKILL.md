@@ -94,7 +94,8 @@ or `update_pull_request` with `draft` false where `gh pr` is blocked):
 - the latest CI verdict on the exact head is `pass` (or, for the register-only commit below, on the
   commit it follows), and no CI verdict on the head reports a CRITICAL or HIGH finding, in scope or
   out, however old it is;
-- the PR body lists, at its top, every finding the last in-session verdict names in `pre_existing`
+- the PR body lists, at its top, every finding the last in-session verdict names in `pre_existing`, and under
+  `## Documentation this change makes out of date` every one it names in `documentation`
   (plan-item/references/rounds.md);
 - every thread any CI review run posted on the PR has your reply opening with an outcome tag;
 - every MEDIUM or LOW finding the in-session rounds left is a register entry in the PR;

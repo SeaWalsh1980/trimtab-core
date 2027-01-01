@@ -94,3 +94,11 @@ Nothing here lets a change pass that did not pass before, or lets a session take
 - An operator who types `/review-triage` does not raise the Skill hook. `status` and `verdict` still report the conflict.
 - An older base refuses a ledger line that holds one of the new IDs, so a branch reviewed under this version cannot go
   back to an earlier one part way.
+
+## Amendment 1: a resumed plan run may take the loop over (ADR 0115, 2027-01-01)
+
+- Decision 3: a stray `|` no longer hides an answer the pass left out. Such a row is a stop, not an offer to correct it.
+- Decision 4: the refusal stands until the session takes the loop over with `trimtab review-round resume`, which its
+  message names. The test is now `reviewround.ownership`, which replaced `loop_sessions`.
+- Decision 5: on a `plan/*` branch `status` also tells a session that does not own the loop that another does.
+- "Nothing here … lets a session take over another's loop" stays true of ADR 0114. ADR 0115 adds the one way to do it.

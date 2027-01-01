@@ -481,14 +481,19 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
         filed = state.filed_key(f, in_scope=in_scope)
         old = blocking and not in_scope and _is_old(r, f)
         listed = old or blocking and not in_scope and _is_documentation(r, f)  # a plan run lists it and goes on
+        listing = state.old if old else state.documentation
+        before = listing.get(place)
         if in_scope and blocking and filed in state.listed_keys:
             filed = None  # it was filed as off the change's lines, and a fix has since put it on one: judged afresh
-        if listed and place not in state.old and place not in state.documentation:
-            (state.old if old else state.documentation)[place] = f
+        if listed and (before is None or (before.severity, f.severity) == ("high", "critical")):
+            listing[place] = f
+            if old:
+                state.documentation.pop(place, None)  # listed once, as old
             state.listed_keys.add(filed or f.key)
             what = "finding older than the change" if old else "finding about documentation the change made out of date"
             named[place] = (OLD_POINT if old else DOC_POINT,
-                            f"round {r.number}: a {f.severity} {what} was filed, not fixed: {f.category} at "
+                            f"round {r.number}: a {f.severity} {what} "
+                            f"{'was filed' if filed is None else 'came back'}, not fixed: {f.category} at "
                             f"{f.path}:{f.line}")
         elif blocking and not in_scope and not listed and filed in state.listed_keys \
                 and filed not in state.left_open:
