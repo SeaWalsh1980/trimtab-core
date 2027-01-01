@@ -44,7 +44,7 @@ from trimtab import guardstate, instance, planacts, planstops, reviewround, root
 from trimtab.adapters import bash_writes, review_round_record
 from trimtab.capture.ghapi import SourceError
 from trimtab.enforcement import tools
-from trimtab.planrows import FactsError, Refusal
+from trimtab.planrows import FactsError, Refusal, Unreadable
 from trimtab.reviewround_ledger import HEX64, LedgerError, session_hash, utc_now
 
 MODULE = "trimtab.adapters.review_takeover"
@@ -56,6 +56,7 @@ CHECKOUT_SECONDS = 2  # of the hook's six
 RESULT_VERSION = 1
 AGAIN = ("Run `trimtab review-round resume` again in about a minute, up to five times; if it is still refused, stop "
          "and report this.")
+ONCE = "Run it once more; if it is refused again, stop and report this."
 STOP = "Do not look for another route: stop and report this to the operator."
 
 
@@ -77,14 +78,15 @@ def take_over(support, where: Path, session_id: object, config: Path, environ: M
     nothing."""
     try:
         _take_over(support, where, session_id, config, environ)
+    except Unreadable as err:
+        raise Refused(f"{err}. {ONCE}") from err
     except Refusal as err:
         raise Refused(f"{err}. {STOP}") from err
     except (bash_writes.BashWritesError, LedgerError, FactsError, guardstate.GuardStateError, tools.ToolError,
             planstops.LabelCheckError, SourceError, instance.InstanceFileError, roots.InstanceError,
             subprocess.SubprocessError, OSError) as err:
         why = type(err).__name__ if isinstance(err, (OSError, subprocess.SubprocessError)) else str(err)
-        raise Refused(f"a fact the takeover needs could not be read ({why}). Run it once more; if it is refused again, "
-                      "stop and report this.") from err
+        raise Refused(f"a fact the takeover needs could not be read ({why}). {ONCE}") from err
 
 
 def _take_over(support, where: Path, session_id: object, config: Path, environ: Mapping[str, str]) -> None:
@@ -115,7 +117,10 @@ def _take_over(support, where: Path, session_id: object, config: Path, environ: 
                       "the stopped run pushed")
     planacts.resume_ok(support, found.branch)
     _stop_cleared(found, me, config, where, environ)
-    ledger.resume(session_id, found.head, follows, len(rounds))
+    while follows:  # the owner, or every earlier run that left commits and no call, latest first
+        ledger.resume(session_id, found.head, follows, len(rounds))
+        events = reviewround.session_events(ledger.session_events())
+        follows = reviewround.predecessor(events, reviewround.ownership(events, heads), me)
 
 
 def _stop_cleared(found, me: str, config: Path, where: Path, environ: Mapping[str, str]) -> None:

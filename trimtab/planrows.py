@@ -41,6 +41,10 @@ class Refusal(Exception):
     """A row refuses the write; the message names the row."""
 
 
+class Unreadable(Refusal):
+    """A row refuses the write because a fact it needs could not be read: trying once more may mend it."""
+
+
 class FactsError(Exception):
     """A fact a row needs could not be read, so the row refuses."""
 

@@ -72,8 +72,9 @@ commits count for the review loop only through this. A session that only watches
 
 | Result | Then |
 |---|---|
-| Refused: the plan's stop "is being checked in the background", or "could not be checked" | Run the same command again in about a minute, up to five times in all. Meanwhile read, and write nothing. A sixth refusal is a stop with no write. |
-| Refused: a fact "could not be read", or the guard ran out of time | Run it once more. A second such refusal is a stop with no write. |
+| Refused: the plan's stop "is being checked in the background", or "could not be checked" | Run the same command again in about a minute, up to five more times. Meanwhile read, and write nothing. Refused the fifth time too: a stop with no write. |
+| Refused, and the message says to run it once more, or the guard ran out of time | Run it once more. A second such refusal is a stop with no write. |
+| An E21 refusal | Take the steps it gives, within its limits (plan-run/references/stops.md). |
 | Refused for any other reason | A stop with no write (plan-run/references/stops.md). |
 | Exit 0 | The loop is this session's, or there was nothing to take over (`owner` is `none`). Go on with step 3. |
 | Exit 1 or 2 | Run it once more. The same exit again is a stop with no write. |

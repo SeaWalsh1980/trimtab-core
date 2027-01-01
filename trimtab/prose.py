@@ -28,6 +28,7 @@ STEERS = frozenset({"agents", "commands", "skills", "rules", "routines", "hooks"
                     "claude.md", "agents.md", "gemini.md", "harness.md", "skill.md"})
 FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
 RUN = re.compile(r"`{3,}|~{3,}")
+INDENTED = re.compile(r" {4}| {0,3}(?:[-*+>]|\d+[.)]) {5}")  # a code block, by itself or in a list item or quote
 LAYOUT = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 
 
@@ -56,15 +57,15 @@ def _markdown(path: str, text: str) -> frozenset[int]:
     for n, line in enumerate(lines[start:], start=start + 1):
         if RUN.search(line):
             m = FENCE.match(line)
-            if m is None:  # in a list item, a quote or a sentence: whether it opens a block is not clear
+            if m is None or n in hidden:  # in a list item, a quote, a sentence or a comment: it may open no block
                 return frozenset()
             if not fence:
                 fence = m[1]
             elif m[1].startswith(fence) and not m[2].strip():
                 fence = ""
-        elif not fence and n not in hidden and line.strip() and not line.startswith(("    ", "\t")):
+        elif not fence and n not in hidden and line.strip() and not INDENTED.match(line.expandtabs(4)):
             prose.add(n)
-    return frozenset(prose)
+    return frozenset() if fence else frozenset(prose)  # never closed: what the earlier ones held is in doubt too
 
 
 def _python(text: str) -> frozenset[int]:

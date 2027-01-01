@@ -6,8 +6,8 @@ session posts the comment RVL-1 allows (SEC-2.3). Run it from inside the checkou
 (ENG-3).
 
 Output: JSON carrying `"v": 1` (`status`, `verdict`, `check-fixes`, `submit`, `resume`), or the comment's
-Markdown (`comment`, under its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed or removed only in v2, which
-ADR 0104 says how to adopt.
+Markdown (`comment`, under its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed
+or removed only in v2, which ADR 0104 says how to adopt.
 
 Exit codes: 0 the read succeeded, whatever the verdict (read its `verdict`: `stop` is not an error here; for
 `status`, 0 means the loop is enforced); 1 `status` found the loop not enforced, `check-fixes` found a

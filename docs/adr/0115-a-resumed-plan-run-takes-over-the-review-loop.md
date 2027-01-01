@@ -42,7 +42,7 @@ guards run that check in a hook, on every write to a resumed branch.
      merged: 38 s on a real repository, where a hook has 6. E13 takes 2.5 s there. So the first `resume` starts the check
      and is refused, as E21 starts its recorder (ADR 0063 §3). Its result serves the same session, branch and head for ten
      minutes.
-   - A check that could not read a fact says so, and may be tried again. One that found the stop standing is final.
+   - A refusal because a fact could not be read says so, and may be tried again. One that found the stop standing is final.
    - **Two things are read again, live, before the takeover is recorded** (1.5 s): the stopped PR's label and events, and
      the repository's newest hundred issue events. If `plan:blocked` was put on or taken off anything since the check
      began, or a hundred events do not reach back that far, the check starts again.
@@ -51,8 +51,8 @@ guards run that check in a hook, on every write to a resumed branch.
      cannot take the loop back, so two live sessions cannot pass it between them.
    - **Commits.** One counts when a hook recorded it as made by an owner, before another took over from it. The author
      check (ADR 0105 decision 5) covers them all. Every other commit still stops the run.
-   - A run that stopped before its first review call never owned the loop. The next one follows it by the commits recorded
-     before the next one began. The proposal asked for an owner; this goes further, because without it such a run's
+   - A run that stopped before its first review call never owned the loop. The next one follows it, and any other such run before it, by the
+     commits recorded before the next one began. The proposal asked for an owner; this goes further, because without it such a run's
      commits belong to no one and its branch cannot be finished.
    - `verdict`, `status`, `/review-triage` and the recorder ask one function who the owner is (`reviewround.ownership`).
 2. **A takeover closes a round its earlier owner left incomplete,** once the head has moved; on the same head the round
@@ -71,7 +71,7 @@ guards run that check in a hook, on every write to a resumed branch.
      doctest example;
    - a line of a `.md` file outside its front matter, code blocks and HTML comments. Markdown that steers an agent or a
      tool (instruction files, rules, skills, agents, commands, plans, any dot directory, the project's own rules) never
-     counts;
+     counts, nor does any line of a file whose code blocks cannot be followed;
    - no other file type, and no file that does not parse.
 
    The severity stays HIGH (NRM-2). The verdict lists it under a new `documentation` key, and the run lists it in the PR

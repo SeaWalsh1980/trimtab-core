@@ -110,8 +110,8 @@ def _refuse(verdict: planchecks.Verdict, ctx: planchecks.Context) -> None:
     if verdict.stop_reason:
         ctx.ledger.stop(verdict.stop_reason)
     if verdict.unreadable is not None:
-        raise Refusal(f"a fact the plan rows need is unreadable ({verdict.unreadable}); refusing "
-                      "(ADR 0063 §5)")
+        raise planrows.Unreadable(f"a fact the plan rows need is unreadable ({verdict.unreadable}); refusing "
+                                  "(ADR 0063 §5)")
     if verdict.refusal is not None:
         raise Refusal(verdict.refusal)
 
@@ -246,7 +246,7 @@ def resume_ok(support, branch: str, **kw) -> None:
         ctx = _ctx(support, branch, **kw)
         head = ctx.facts.branch_head(branch)
     except FactsError as err:
-        raise Refusal(f"a write on a plan/* branch cannot be judged ({err}); refusing (ADR 0063 §5)") from err
+        raise planrows.Unreadable(f"a write on a plan/* branch cannot be judged ({err}); refusing (ADR 0063 §5)") from err
     if head is None:
         return
     _with_ledger(ctx, "a write on the branch")
@@ -261,8 +261,8 @@ def _scope_ok(ctx: planchecks.Context, head: str) -> bool:
                                 head_ref=f"{planscope.HEADS}{ctx.branch}",
                                 base_ref=f"{planscope.HEADS}{default}", default_branch=default)
     except (planscope.PlanScopeError, FactsError) as err:
-        raise Refusal(f"the branch's diff from the merge-base cannot be judged ({err}); refusing "
-                      "(ADR 0063 §5)") from err
+        raise planrows.Unreadable(f"the branch's diff from the merge-base cannot be judged ({err}); refusing "
+                                  "(ADR 0063 §5)") from err
     return found.ref is planscope.Ref.PLAN and not found.problems
 
 
