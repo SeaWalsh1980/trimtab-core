@@ -511,7 +511,7 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
     markers, thresholds = limits
     return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
                                    manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules(base)[1],
-                                   instance_repo=facts.is_instance())
+                                   instance_repo=facts.is_instance(), branch=facts.branch)
 
 
 def _instance(environ) -> instance.InstanceFile:

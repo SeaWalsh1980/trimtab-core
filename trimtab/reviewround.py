@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from trimtab.planreview import TEST_FILE, check_e18, thread_key
-from trimtab.planrows import Change, FactsError, Refusal
+from trimtab.planrows import Change, FactsError, Refusal, own_records
 from trimtab.reviewfindings import PATH, path_ok
 # One source for the shape of a finding: the block and the ledger hold the same values (ENG-4).
 from trimtab.reviewround_shape import (CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_RULE, MAX_TEXT, ORIGINS,
@@ -777,14 +777,19 @@ def _stem(path: str) -> str:
 
 def check_fixes(changes: Sequence[Change], change_files: frozenset[str], base_lines: Mapping[str, frozenset[str]],
                 *, markers: Sequence[str], thresholds: Sequence[str], manifests: frozenset[str],
-                rules_dir: str, instance_repo: bool) -> tuple[str, ...]:
+                rules_dir: str, instance_repo: bool, branch: str = "") -> tuple[str, ...]:
     """Each way the fixes (round 1's head to the current head) break RVL-1's limits, or () when none.
 
     `change_files` are the paths the change touched by round 1's head; a test is "theirs" when it is one of
     them or its name, without test affixes, matches one's. `base_lines` holds, for each test file the fixes
     touch, its lines at the merge-base: changing or removing one weakens a test. The plan run's E18 rules apply
     as well, with no line excepted: no marker, no deleted test file, no fewer test definitions, no lowered
-    threshold (the instance's `fix_limits.thresholds`), no binary test or threshold file."""
+    threshold (the instance's `fix_limits.thresholds`), no binary test or threshold file.
+
+    `branch` is the loop's. On a plan part's branch, what its run must write about itself after each round is no fix
+    and breaks no limit (`planrows.own_records`, ADR 0115)."""
+    own = own_records(changes, branch)
+    changes = [c for c in changes if c.path not in own]
     stems = {_stem(p) for p in change_files if not TEST_FILE.search(p)}
     own_rules = rules_dir.strip("/") + "/"
     out: list[str] = []
