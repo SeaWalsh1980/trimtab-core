@@ -18,7 +18,7 @@ from instance_fixture import make_instance
 from plan_fixture import KEYS
 from test_planchecks import AGENT, FakeFacts
 from test_review_round_record import FIXED_TIME, GUARD_GITHUB, REPO, Checkout, git
-from trimtab import mergeauthority, planledger, planreview, planscope
+from trimtab import mergeauthority, planledger, planreview, planscope, reviewround
 from trimtab.adapters import guard_github, review_takeover
 from trimtab.adapters import review_round_record as rrr
 from trimtab.enforcement import guardgate, tools
@@ -149,6 +149,55 @@ class BeforeTheLoop(TakeoverCase):
 
         self.assertEqual(self.run_command(), (0, ""))
         self.assertEqual([t[1] for t in self.takeovers()], [session_hash(A)])
+
+
+class Looking(TakeoverCase):
+    """On a plan branch, a session that does not own the loop neither joins nor ends it by looking (ADR 0115)."""
+
+    def owner_still_bound(self):
+        events = reviewround.session_events(self.ledger.session_events())
+        found = reviewround.ownership(events, frozenset({self.head}))
+        return (found.owner, found.conflict) == (session_hash(A), False)
+
+    def test_status_passes_and_leaves_the_owner_alone(self):
+        self.assertEqual(self.run_command("trimtab review-round status"), (0, ""))
+        self.assertTrue(self.owner_still_bound())
+
+    def test_the_other_actions_are_refused_naming_the_takeover(self):
+        (self.repo / "findings.md").write_text("x")
+        for action in ("verdict", "verdict --run", "comment", "check-fixes",
+                       "submit --skill code-review --file findings.md"):
+            with self.subTest(action):
+                code, message = self.run_command(f"trimtab review-round {action}")
+
+                self.assertEqual((code, "trimtab review-round resume" in message), (2, True), message)
+                self.assertTrue(self.owner_still_bound())
+
+    def test_the_owners_calls_are_recorded_as_before(self):
+        self.ledger.commit(self.head, A)
+        (self.repo / "b.py").write_text("two\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "work")
+        before = len(self.ledger.session_events())
+
+        self.assertEqual(self.run_command("trimtab review-round verdict", session=A), (0, ""))
+        self.assertEqual(len(self.ledger.session_events()), before + 1)
+
+    def test_after_the_takeover_the_new_owners_calls_are_recorded(self):
+        self.checked()
+        self.run_command()
+
+        self.assertEqual(self.run_command("trimtab review-round verdict"), (0, ""))
+        last = self.ledger.session_events()[-1]
+        self.assertEqual((last["type"], last["session"]), ("call", session_hash(B)))
+
+    def test_the_replaced_owner_is_refused_rather_than_ending_the_new_ones_loop(self):
+        self.checked()
+        self.run_command()
+
+        self.assertEqual(self.run_command("trimtab review-round verdict", session=A)[0], 2)
+        found = reviewround.ownership(reviewround.session_events(self.ledger.session_events()), frozenset({self.head}))
+        self.assertEqual((found.owner, found.conflict), (session_hash(B), False))
 
 
 class Refusals(TakeoverCase):

@@ -1242,6 +1242,16 @@ class Resumed(Command):
         self.assertEqual((before[0], json.loads(before[1])["taken_over"]), (1, False))
         self.assertEqual((code, json.loads(out)["taken_over"], json.loads(out)["at"]), (0, True, self.head), err)
 
+    def test_status_names_the_takeover_to_a_session_that_does_not_own_the_loop(self):
+        said = {}
+        for name in (self.A, self.B):
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": name}):
+                said[name] = " ".join(json.loads(self.run_cli("status")[1])["problems"])
+
+        self.assertNotIn("another session", said[self.A])
+        self.assertIn("another session runs this branch's review loop", said[self.B])
+        self.assertIn("trimtab review-round resume", said[self.B])
+
     def test_with_no_takeover_the_second_session_is_still_a_stop(self):
         stopped = self.stops_part_way()
         self.ledger.call(self.B, stopped)
