@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from trimtab import config as project_config
-from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
+from trimtab import guardstate, instance, prose, review_triage, reviewround, reviewround_repo, roots
 from trimtab import review_triage_config as triage_config
 from trimtab.adapters import bash_writes, review_round_record
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
@@ -353,6 +353,31 @@ def _at_base(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]
                      if line not in new.get(path, frozenset()) and read_line(path, line) in old[path])
 
 
+def _text(read_line, path: str) -> list[str]:
+    """Every line of the file `read_line` reads, in order; none when it is not a text file there."""
+    lines: list[str] = []
+    while (text := read_line(path, len(lines) + 1)) is not None:
+        lines.append(text)
+    return lines
+
+
+def _prose(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]],
+           submitted: dict[str, tuple[reviewround.Finding, ...]]) -> frozenset[tuple[str, int]]:
+    """Each place a pass raised a HIGH `documentation` finding off the change's lines, where the file at the head
+    shows documentation and no code (ADR 0115). A diff that reads the file as text must not add the line either: one
+    git treats as binary shows no added line, as `_at_base` says."""
+    places = sorted({(f.path, f.line) for found in submitted.values() for f in found
+                     if f.severity == "high" and f.category == reviewround.DOCUMENTATION
+                     and f.line not in added.get(f.path, frozenset())})
+    if not places:
+        return frozenset()
+    paths = sorted({path for path, _ in places})
+    read_line, new = facts.line_reader(head), facts.added_as_text(base, head, paths)
+    shown = {path: prose.prose_lines(path, "\n".join(_text(read_line, path))) for path in paths}
+    return frozenset((path, line) for path, line in places
+                     if line in shown[path] and line not in new.get(path, frozenset()))
+
+
 def _abandoned(n: int, events: list[dict], takeovers: tuple[reviewround.SessionEvent, ...]) -> bool:
     """Whether a session took over when the loop held round `n`, and no pass ran or was submitted in it since. A
     session's own round is so never closed by the takeover that came before its work in it (ADR 0115)."""
@@ -367,9 +392,7 @@ def _carried(facts: Facts, left: reviewround.Round, head: str) -> tuple[reviewro
     texts: dict[str, list[str]] = {}
     for f in (f for found in left.submitted.values() for f in found):
         if f.path not in texts:
-            texts[f.path] = []
-            while (text := read_line(f.path, len(texts[f.path]) + 1)) is not None:
-                texts[f.path].append(text)
+            texts[f.path] = _text(read_line, f.path)
         at = [n for n, text in enumerate(texts[f.path], start=1)
               if reviewround.thread_key(f.path, f.category, text) == f.key]
         if at:
@@ -400,6 +423,7 @@ def _rounds(facts: Facts, base: str, loop_head: str) -> tuple[reviewround.Round,
             number=n, head=head, required=required, triage_failed=failed,
             recorded=frozenset(e["skill"] for e in events if e["type"] == "pass"),
             submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted),
+            prose=_prose(facts, base, head, added, submitted),
             abandoned=_abandoned(n, events, takeovers)))
     return tuple(out)
 
@@ -900,6 +924,7 @@ def main(argv: list[str], environ=os.environ) -> int:
                       "missing": list(v.missing), "fix": [_finding(f, secret) for f in v.to_fix],
                       "file": [_finding(f, secret) for f in v.to_file],
                       "pre_existing": [_finding(f, secret) for f in reviewround.old_findings(rounds)],
+                      "documentation": [_finding(f, secret) for f in reviewround.documentation_findings(rounds)],
                       "decisions": [{"text": d, "security": reviewround.decision_is_security(d, rounds)}
                                     for d in v.decisions]})
     return 0

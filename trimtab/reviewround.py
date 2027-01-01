@@ -35,6 +35,8 @@ COMMENT_VERSION = 1
 MANY_SESSIONS = "more than one session ran this loop"
 OPEN = f"<!-- trimtab-round-findings v{BLOCK_VERSION} -->"
 OLD_POINT = "pre_existing"  # the point `_classify` settles for a blocker the merge-base already has (ADR 0112)
+DOC_POINT = "documentation"  # and for a HIGH about documentation the change made out of date (ADR 0115)
+DOCUMENTATION = "documentation"  # the category such a finding has
 CLOSE = "<!-- /trimtab-round-findings -->"
 HEADER = ("| severity | path | line | category | rule | origin | finding | fix |", "|---|---|---|---|---|---|---|---|")
 # Version 1 had no origin. It is still read, each finding's origin then unknown (ADR 0112).
@@ -134,6 +136,9 @@ class Round:
     # The (path, line) at this head whose text the same file holds at the merge-base, read for the blockers off the
     # change's lines (ADR 0112). A place not here is not shown to be old.
     at_base: frozenset[tuple[str, int]] = frozenset()
+    # The (path, line) at this head that holds documentation and no code (`prose`), read for the HIGH `documentation`
+    # findings off the change's lines (ADR 0115). A place not here is not shown to hold none.
+    prose: frozenset[tuple[str, int]] = frozenset()
     # A later session took the loop over and did no work in this round (ADR 0115). Where a pass is missing and the
     # head has moved, the round is then closed rather than a stop; the reader has put its findings in the next one.
     abandoned: bool = False
@@ -214,7 +219,8 @@ class _Replay:
     left_open: set[str] = field(default_factory=set)  # keys already named as a filed finding come back blocking
     # each blocker filed as older than the change, by (key, line): a key holds no line, so two may share one
     old: dict[tuple[str, int], Finding] = field(default_factory=dict)
-    old_keys: set[str] = field(default_factory=set)  # the keys those were filed under
+    documentation: dict[tuple[str, int], Finding] = field(default_factory=dict)  # the same, for a DOC_POINT
+    listed_keys: set[str] = field(default_factory=set)  # the keys both were filed under
 
     def filed_key(self, f: Finding, *, in_scope: bool) -> str | None:
         """The key `f` was filed under, matched on its key or on what it is apart from its line's text.
@@ -450,6 +456,14 @@ def _is_old(r: Round, f: Finding) -> bool:
         if (g.path, g.line) == (f.path, f.line))
 
 
+def _is_documentation(r: Round, f: Finding) -> bool:
+    """Whether `f` is only about documentation (ADR 0115): its line holds no code at the head, and every finding any
+    pass raised at that place is in that category and none is a security finding. Never a CRITICAL."""
+    return f.severity == "high" and (f.path, f.line) in r.prose and all(
+        g.category == DOCUMENTATION and not _secret(g) for found in r.submitted.values() for g in found
+        if (g.path, g.line) == (f.path, f.line))
+
+
 def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Finding, ...],
                                                  tuple[tuple[str, str], ...]]:
     """(to fix, to file, (code, decision) for the reviewer) for one complete round, given the rounds before it.
@@ -466,30 +480,33 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
         in_scope = f.line in r.added.get(f.path, frozenset())
         filed = state.filed_key(f, in_scope=in_scope)
         old = blocking and not in_scope and _is_old(r, f)
-        if in_scope and blocking and filed in state.old_keys:
+        listed = old or blocking and not in_scope and _is_documentation(r, f)  # a plan run lists it and goes on
+        if in_scope and blocking and filed in state.listed_keys:
             filed = None  # it was filed as off the change's lines, and a fix has since put it on one: judged afresh
-        if old and place not in state.old:
-            state.old[place] = f
-            state.old_keys.add(filed or f.key)
-            named[place] = (OLD_POINT, f"round {r.number}: a {f.severity} finding older than the change was filed, "
-                                       f"not fixed: {f.category} at {f.path}:{f.line}")
-        elif blocking and not in_scope and not old and filed in state.old_keys \
+        if listed and place not in state.old and place not in state.documentation:
+            (state.old if old else state.documentation)[place] = f
+            state.listed_keys.add(filed or f.key)
+            what = "finding older than the change" if old else "finding about documentation the change made out of date"
+            named[place] = (OLD_POINT if old else DOC_POINT,
+                            f"round {r.number}: a {f.severity} {what} was filed, not fixed: {f.category} at "
+                            f"{f.path}:{f.line}")
+        elif blocking and not in_scope and not listed and filed in state.listed_keys \
                 and filed not in state.left_open:
             state.left_open.add(filed)
             named[place] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding filed as older than the "
-                                                 f"change is no longer shown to be, and is left open: {f.category} "
-                                                 f"at {f.path}:{f.line}")
+                                                 "change, or as documentation alone, is no longer shown to be, and is "
+                                                 f"left open: {f.category} at {f.path}:{f.line}")
         if filed is not None:
             # RVL-1: a filed finding is neither fixed nor filed again. Back as a blocker when it was filed lower,
             # the reviewer decides it; named once, never again each round.
             if blocking and filed not in state.filed_blocking and filed not in state.left_open \
-                    and filed not in state.old_keys:
+                    and filed not in state.listed_keys:
                 state.left_open.add(filed)
                 named[place] = ("filed_blocker", f"round {r.number}: a filed finding came back {f.severity} and "
                                                  f"is left open: {f.category} at {f.path}:{f.line}")
             continue  # filed once, never filed again and never stuck (RVL-1)
         if not in_scope:
-            if blocking and not old:
+            if blocking and not listed:
                 named[place] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding off the lines "
                                                      f"the change adds was filed, not fixed: {f.category} at "
                                                      f"{f.path}:{f.line}")
@@ -651,7 +668,8 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
     `run`: the loop is part of an autonomous plan or issue run, which keeps the judgement stops (ADR 0107):
     the first point settled is a stop with its code, and a CRITICAL or HIGH in round ten is `round_ten_finding`.
     It only ever adds stops. `plan`: that run is a plan run, which files a blocker the merge-base already has and
-    goes on (ADR 0112); an issue run stops on it as on any other off the change's lines.
+    goes on (ADR 0112), and a HIGH about documentation alone (ADR 0115); an issue run stops on both as on any other
+    off the change's lines.
 
     Every verdict after the rounds are replayed carries the points settled so far (ADR 0107), a stop included."""
     n = len(rounds)
@@ -677,9 +695,11 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
         return stop(f"more than {MAX_ROUNDS} rounds", "too_many_rounds")
     if not rounds:
         return Verdict("review", 1, head, reason="no round yet: run /review-triage on the head", code="next_round")
-    # A run keeps the judgement stops: the first point settled stops it. A plan run files an old finding instead.
-    stops = [(at, "off_scope_blocker" if code == OLD_POINT else code) for at, code, _ in state.points
-             if not (plan and code == OLD_POINT)]
+    # A run keeps the judgement stops: the first point settled stops it. A plan run lists an old finding, and one
+    # about documentation alone, instead.
+    listed = (OLD_POINT, DOC_POINT)
+    stops = [(at, "off_scope_blocker" if code in listed else code) for at, code, _ in state.points
+             if not (plan and code in listed)]
     if run and stops:
         at, code = stops[0]  # the point itself is in `decisions`, flagged there when it is security
         return stop(f"a run stops on a judgement point in round {at} ({code}): see the decisions", code, at)
@@ -795,6 +815,13 @@ def old_findings(rounds: Sequence[Round]) -> tuple[Finding, ...]:
     at the top of its PR body."""
     state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
     return tuple(state.old.values())
+
+
+def documentation_findings(rounds: Sequence[Round]) -> tuple[Finding, ...]:
+    """Every HIGH filed as about documentation the change made out of date, over all the rounds (ADR 0115): what a
+    plan run lists in its PR body."""
+    state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
+    return tuple(state.documentation.values())
 
 
 def secret_keys(rounds: Sequence[Round]) -> frozenset[str]:
