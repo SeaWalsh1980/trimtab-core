@@ -11,7 +11,7 @@ from unittest import mock
 import test_planauth as tpa
 from gh_fake import FakeGh, path_of, query_of
 from instance_fixture import make_instance
-from trimtab import cli, mergeauthority, planlabels
+from trimtab import cli, mergeauthority, planlabels, planstops
 from trimtab.mergeauthority import Accounts
 from trimtab.planlabels import LabelCheckError
 
@@ -170,7 +170,7 @@ class Actor(unittest.TestCase):
     def test_a_list_cut_off_at_its_bound_raises(self):
         events = [event(i, "labeled", "bug", AGENT) for i in range(1, 5)]
 
-        with mock.patch.object(planlabels, "EVENTS_LIMIT", 3), self.assertRaises(LabelCheckError):
+        with mock.patch.object(planstops, "EVENTS_LIMIT", 3), self.assertRaises(LabelCheckError):
             self.check(events)
 
     def test_events_out_of_order_raise(self):
@@ -213,7 +213,7 @@ class Actor(unittest.TestCase):
     def test_exactly_the_events_limit_is_read(self):
         events = [event(i, "labeled", "bug", AGENT) for i in range(1, 3)] + [event(3, "labeled", CONTINUE, AGENT)]
 
-        with mock.patch.object(planlabels, "EVENTS_LIMIT", 3):
+        with mock.patch.object(planstops, "EVENTS_LIMIT", 3):
             verdict = self.check(events)
 
         self.assertEqual(verdict.problems, ())

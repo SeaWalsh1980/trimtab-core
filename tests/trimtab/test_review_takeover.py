@@ -5,6 +5,7 @@ test_planacts' and the stop's are test_planlabels', so here each is made to pass
 
 import json
 import os
+import subprocess
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -16,8 +17,8 @@ from gh_fake import FakeGh
 from instance_fixture import make_instance
 from plan_fixture import KEYS
 from test_planchecks import AGENT, FakeFacts
-from test_review_round_record import FIXED_TIME, REPO, Checkout, git
-from trimtab import planledger, planreview, planscope
+from test_review_round_record import FIXED_TIME, GUARD_GITHUB, REPO, Checkout, git
+from trimtab import mergeauthority, planledger, planreview, planscope
 from trimtab.adapters import guard_github, review_takeover
 from trimtab.adapters import review_round_record as rrr
 from trimtab.enforcement import guardgate, tools
@@ -246,7 +247,7 @@ class TheBackgroundCheck(tpi.Inflight):
         accounts = {"admin": tpl.ADMIN, "agent": tpl.AGENT, "approver": tpl.APPROVER}
         (root / "instance.json").write_text(json.dumps({**body, "accounts": accounts}))
         self.environ = {**os.environ, "TRIMTAB_INSTANCE": str(root)}
-        name = review_takeover.mergeauthority.ADMIN_VARIABLE
+        name = mergeauthority.ADMIN_VARIABLE
         self.answers[f"repos/{tpl.REPOSITORY}/actions/variables/{name}"] = json.dumps({"value": tpl.ADMIN})
 
     def check(self, branch=tpl.ITEM_REF, head=tpi.HEAD):
@@ -304,7 +305,17 @@ class TheBackgroundProcess(Checkout):
 
         self.assertEqual((running, again), (False, True))
         self.assertEqual((found["session"], found["head"], found["pr"]), (session_hash(B), self.head, None))
-        self.assertIn("the check failed", found["problems"][0])
+        self.assertIn("the check failed (Instance", found["problems"][0])  # it got as far as the instance
+
+    def test_the_real_hook_can_decide_a_takeover(self):
+        """The hook runs Python without site-packages, which the in-process tests cannot show."""
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": B, "cwd": str(self.repo),
+                   "tool_input": {"command": "trimtab review-round resume"}}
+        done = subprocess.run([str(GUARD_GITHUB)], input=json.dumps(payload), capture_output=True, text=True,
+                              env=self.env, timeout=60)
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("only the loop of a plan/<plan>/item-NN-partK branch", done.stderr)
 
 
 if __name__ == "__main__":

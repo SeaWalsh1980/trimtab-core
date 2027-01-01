@@ -762,6 +762,18 @@ def _finding(f: reviewround.Finding, secret: frozenset[str]) -> dict:
             "security": f.key in secret or reviewround.is_security(f)}
 
 
+def _resumed(facts: Facts, head: str) -> int:
+    """`resume`: report the loop's latest takeover. guard-github decided and recorded it before this ran (ADR 0115),
+    so with none recorded the guard was not on, and nothing was taken over."""
+    heads = frozenset(r[0]["head"] for r in facts.ledger.rounds()) | {head}
+    events = _session_events(facts)
+    owner = reviewround.ownership(events, heads).owner
+    last = next((e for e in reversed(events) if e.type == "resume" and e.session == owner), None)
+    _emit("resume", {"head": head, "taken_over": last is not None, "at": last.head if last else "",
+                     "rounds": last.rounds if last else 0})
+    return 0 if last else 1
+
+
 def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
     """Check a pass's findings file and say whether the hook recorded it (ADR 0105 decision 4). The command
     writes nothing: guard-github recorded the submission before this ran. Exit 0 recorded, 1 valid but not
@@ -804,7 +816,7 @@ def _checkout_repo(root: Path, given: str | None) -> str:
 def main(argv: list[str], environ=os.environ) -> int:
     parser = argparse.ArgumentParser(prog="trimtab review-round", allow_abbrev=False,
                                      description="the review loop's rounds, fix limits and verdict (ADR 0104)")
-    parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment", "submit"))
+    parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment", "submit", "resume"))
     parser.add_argument("--skill", help="submit: the pass whose findings these are, by its full name")
     parser.add_argument("--file", help="submit: the file holding the pass's one round findings block")
     parser.add_argument("--repo", help="owner/name; must be the checkout's origin, which is the default "
@@ -836,6 +848,8 @@ def main(argv: list[str], environ=os.environ) -> int:
             _emit("status", report)
             return 0 if report["enforced"] else 1
         head = facts.sha(args.head)
+        if args.action == "resume":
+            return _resumed(facts, head)
         if args.action == "submit":
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)

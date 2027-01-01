@@ -160,7 +160,8 @@ class Ownership:
 
     owner: str = ""  # the session of the loop's first call, then of the latest takeover from its owner; "" for none
     conflict: bool = False  # a session other than the owner at the time ran the loop
-    commits: frozenset[str] = frozenset()  # each commit an owner made, before another took over from it
+    owners: frozenset[str] = frozenset()  # every session that ran the loop, and each one a takeover followed
+    commits: frozenset[str] = frozenset()  # each commit one of them made, before another took over from it
     takeovers: tuple[SessionEvent, ...] = ()
 
 
@@ -579,18 +580,29 @@ def ownership(events: Sequence[SessionEvent], heads: frozenset[str]) -> Ownershi
     for e in events:
         if e.type == "commit" and e.session not in replaced:
             made.append((e.session, e.sha))
-        elif e.type == "resume" and owner and e.follows == owner:
-            replaced.add(owner)
+        elif e.type == "resume" and owner in ("", e.follows, e.session):
+            if owner != e.session:  # else the owner takes in a run that stopped before the loop began
+                takeovers.append(e)
             owner = e.session
-            replaced.discard(owner)
-            owners.add(owner)
-            takeovers.append(e)
+            owners |= {e.follows, e.session}
+            replaced = (replaced | {e.follows}) - {e.session}
         elif e.type == "call" and e.head in heads:
             owner = owner or e.session
             owners.add(owner)
             conflict = conflict or e.session != owner
-    return Ownership(owner=owner, conflict=conflict, takeovers=tuple(takeovers),
+    return Ownership(owner=owner, conflict=conflict, owners=frozenset(owners), takeovers=tuple(takeovers),
                      commits=frozenset(sha for session, sha in made if session in owners))
+
+
+def predecessor(events: Sequence[SessionEvent], own: Ownership, session: str) -> str:
+    """The session `session` would take over from: the loop's owner, or, where there is none or it is `session`
+    itself, the last run that committed here before `session` began. "" when there is nobody to follow. A run that
+    committed later is no predecessor: the two were at work at once."""
+    if own.owner not in ("", session):
+        return own.owner
+    began = next((k for k, e in enumerate(events) if e.session == session), len(events))
+    return next((e.session for e in reversed(events[:began])
+                 if e.type == "commit" and e.session not in own.owners), "")
 
 
 def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,

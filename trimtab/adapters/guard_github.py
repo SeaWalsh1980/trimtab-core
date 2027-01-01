@@ -1947,6 +1947,7 @@ def _findings_refusal(skill: str, why: str, *, stands: bool, shape: bool) -> str
 
 SUBMIT_VALUED = {"--skill", "--file", "--repo", "--branch", "--head", "--base"}
 HELP = {"--help", "-h"}
+RESUME = "resume"  # the one action the guard decides, and records, for the loop's next owner (ADR 0115)
 
 
 def _asks_help(rest: list[Word]) -> bool:
@@ -1956,7 +1957,7 @@ def _asks_help(rest: list[Word]) -> bool:
     return any(o.name in HELP and o.value is None for o in opts)
 
 
-def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
+def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] | None]:
     """`_read_submission`, whose refusals say the submission cannot be read: it is no GitHub write."""
     try:
         return _read_submission(rest, ctx)
@@ -1964,21 +1965,23 @@ def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
         raise Unreadable(str(why)) from why
 
 
-def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
-    """`... review-round submit --skill S --file F`: the pass's name and the file's text, or None when the
-    command is another action. A skill or file the guard cannot read is refused: the submission is what
-    the ledger records."""
+def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] | None]:
+    """The `review-round` action, and for `submit --skill S --file F` the pass's name and the file's text. A skill
+    or file the guard cannot read is refused: the submission is what the ledger records."""
     at = next(k for k, w in enumerate(rest) if w.text == "review-round")
     opts, positional = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=False)
-    if not positional or positional[0].dynamic or positional[0].text != "submit":
-        if positional and positional[0].dynamic:
-            raise Refused("a shell expansion names the review-round action")
-        return None
+    if positional and positional[0].dynamic:
+        raise Refused("a shell expansion names the review-round action")
+    action = positional[0].text if positional else ""
+    if action not in ("submit", RESUME):
+        return action, None
     opts, _ = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=True)
     values = {o.name: o.value for o in opts if o.value is not None}
     if "--head" in values or "--branch" in values:
-        raise Refused("a submission is recorded at the checkout's HEAD on its branch: leave out --head and "
-                      "--branch")
+        raise Refused("a submission or a takeover is recorded at the checkout's HEAD on its branch: leave out --head "
+                      "and --branch")
+    if action == RESUME:
+        return action, None
     skill, file = values.get("--skill"), values.get("--file")
     if skill is None or file is None:
         raise Refused("`trimtab review-round submit` needs --skill and --file")
@@ -1987,7 +1990,7 @@ def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
     text = ctx.read_file(file)
     if text is None:
         raise Refused("the findings file a submission names cannot be read")
-    return skill.text, text
+    return action, (skill.text, text)
 
 
 def _runs_script(appends: bool, ctx: Ctx) -> None:
@@ -2125,7 +2128,12 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
                        "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md); "
                        "do not look for another route. Only the operator lifts it, by exporting "
                        "HOOK_ALLOW_GITHUB=1 before launching claude.")
-    submissions = [c for c in calls if c is not None]
+    submissions = [found for _, found in calls if found is not None]
+    resumes = any(action == RESUME for action, _ in calls)
+    if resumes and (len(parsed) > 1 or not cwd_known):
+        return BLOCK, ("guard-github: blocked: `trimtab review-round resume` is decided and recorded before the "
+                       "command runs, so it must be the command's only part, run from the checkout without cd (ADR "
+                       "0115). Run it on its own.")
     if submissions and len(parsed) > 1:
         return BLOCK, ("guard-github: blocked: `trimtab review-round submit` records the findings file as it is "
                        "before the command runs, so it must be the command's only part (ADR 0105 decision 4). "
@@ -2138,6 +2146,13 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     if calls and not cwd_known:
         note = ("guard-github: this `trimtab review-round` call ran after a directory change, so it is not "
                 "recorded and does not count for the review loop; run it from the checkout without cd.")
+    elif resumes:
+        from trimtab.adapters import review_takeover
+        from trimtab.guardstate import config_dir
+        try:
+            review_takeover.take_over(support, where, sid, config_dir(), environ)
+        except review_takeover.Refused as why:
+            return BLOCK, f"guard-github: blocked: this session does not take the review loop over: {why}"
     elif calls:
         from trimtab.guardstate import config_dir
         try:

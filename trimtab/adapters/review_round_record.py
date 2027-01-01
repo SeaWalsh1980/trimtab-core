@@ -114,8 +114,9 @@ def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
             if plan_branch(found.branch) and another_session(ledger, found.head, payload.get("session_id")):
                 return BLOCK, ("guard-paths: blocked: another session already ran this branch's review loop, so "
                                "`trimtab review-round verdict` would be a stop whatever this session's passes find "
-                               "(ADR 0114). No round was opened. Run no review pass on this branch; stop and report "
-                               "this to the operator.")
+                               "(ADR 0114). No round was opened, so run no review pass yet. A plan run that was "
+                               "resumed on this branch takes the loop over with `trimtab review-round resume` (ADR "
+                               "0115); if that is refused, stop and report this to the operator.")
             ledger.triage(found.head)
             return ALLOW, ""
         rounds = ledger.rounds()
