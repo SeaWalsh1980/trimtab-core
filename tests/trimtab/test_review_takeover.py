@@ -34,9 +34,10 @@ ADMIN = KEYS["accounts"]["admin"]
 CLEARED = [tpl.event(1, "labeled", tpl.BLOCKED, AGENT), tpl.event(2, "unlabeled", tpl.BLOCKED, ADMIN)]
 
 
-def github(events=CLEARED, labels=()):
+def github(events=CLEARED, labels=(), blocked=()):
     path = f"repos/{REPO}/issues/{STOPPED_PR}"
-    return FakeGh({path: tpl.issue(STOPPED_PR, labels), f"{path}/events": json.dumps(events)})
+    return FakeGh({path: tpl.issue(STOPPED_PR, labels), f"{path}/events": json.dumps(events),
+                   f"repos/{REPO}/issues": json.dumps([{"number": n} for n in blocked])})
 
 
 class TakeoverCase(Checkout):
@@ -73,11 +74,12 @@ class TakeoverCase(Checkout):
         self.started.append(path)
         return len(self.started) > 1
 
-    def checked(self, session=B, head=None, problems=(), age=60, pr=STOPPED_PR):
+    def checked(self, session=B, head=None, problems=(), age=60, pr=STOPPED_PR, blocked=()):
         """Leave the result the background check would."""
         when = datetime.now(timezone.utc) - timedelta(seconds=age)
         review_takeover.save(review_takeover._result_path(self.config, REPO, BRANCH), session_hash(session),
-                             head or self.head, pr, tuple(problems), when.isoformat(timespec="seconds"))
+                             head or self.head, review_takeover.Found(pr, frozenset(blocked), tuple(problems)),
+                             when.isoformat(timespec="seconds"))
 
     def facts(self, **kw):
         event = planreview.Activity(BASE, self.head, AGENT, FIXED_TIME)
@@ -134,10 +136,17 @@ class TakingOver(TakeoverCase):
 
         self.assertEqual((self.run_command(), len(self.takeovers())), ((0, ""), 1))
 
-    def test_a_branch_that_never_stopped_needs_no_label_read(self):
+    def test_a_run_that_ended_without_a_stop_is_taken_over(self):
         self.checked(pr=None)
 
-        self.assertEqual((self.run_command(), self.gh.calls), ((0, ""), []))
+        self.assertEqual(self.run_command(), (0, ""))
+
+    def test_a_stop_that_already_stood_when_the_check_passed_does_not_refuse_it(self):
+        """An older stop, or another plan's: the check judged the plan with it in place."""
+        self.gh = github(blocked=(5,))
+        self.checked(blocked=(5,))
+
+        self.assertEqual(self.run_command(), (0, ""))
 
 
 class BeforeTheLoop(TakeoverCase):
@@ -165,7 +174,8 @@ class Looking(TakeoverCase):
 
     def test_the_other_actions_are_refused_naming_the_takeover(self):
         (self.repo / "findings.md").write_text("x")
-        for action in ("verdict", "verdict --run", "comment", "check-fixes",
+        for action in ("verdict", "verdict --run", "comment", "check-fixes", "--decision status verdict",
+                       "--unknown status verdict", "--branch $B status",
                        "submit --skill code-review --file findings.md"):
             with self.subTest(action):
                 code, message = self.run_command(f"trimtab review-round {action}")
@@ -261,6 +271,20 @@ class Refusals(TakeoverCase):
 
         self.refused("plan:blocked is still on PR #8")
 
+    def test_where_any_pr_was_stopped_since_the_check(self):
+        for name, pr in (("the run had been stopped before", STOPPED_PR), ("it had not", None)):
+            with self.subTest(name):
+                self.checked(pr=pr)
+                self.gh = github(blocked=(30,))
+
+                self.refused("in the background")
+
+    def test_where_the_stops_standing_now_cannot_be_listed(self):
+        self.checked(pr=None)
+        self.gh = FakeGh(returncode=1, stderr="HTTP 502")
+
+        self.refused("could not be read")
+
     def test_where_someone_else_cleared_the_stop(self):
         self.gh = github([CLEARED[0], tpl.event(2, "unlabeled", tpl.BLOCKED, AGENT)])
 
@@ -298,6 +322,7 @@ class TheBackgroundCheck(tpi.Inflight):
         self.environ = {**os.environ, "TRIMTAB_INSTANCE": str(root)}
         name = mergeauthority.ADMIN_VARIABLE
         self.answers[f"repos/{tpl.REPOSITORY}/actions/variables/{name}"] = json.dumps({"value": tpl.ADMIN})
+        self.answers[f"repos/{tpl.REPOSITORY}/issues"] = json.dumps([{"number": 5}])
 
     def check(self, branch=tpl.ITEM_REF, head=tpi.HEAD):
         with mock.patch.object(tools, "gh_runner", lambda auth=None: FakeGh(self.answers)), \
@@ -310,33 +335,34 @@ class TheBackgroundCheck(tpi.Inflight):
     def test_a_cleared_stop_on_the_open_pr_passes_naming_it(self):
         self.open_pr(8, events=self.cleared())
 
-        self.assertEqual(self.check(), (8, ()))
+        self.assertEqual(self.check(), review_takeover.Found(8, frozenset({5}), ()))
 
     def test_a_branch_with_no_pr_passes_naming_the_pr_that_held_the_stop(self):
         self.put(tpl.PLAN_PR, self.cleared())
         self.push()
 
-        self.assertEqual(self.check(), (tpl.PLAN_PR, ()))
+        self.assertEqual(self.check().pr, tpl.PLAN_PR)
+        self.assertEqual(self.check().problems, ())
 
     def test_a_branch_with_no_pr_and_no_stop_passes_naming_none(self):
         self.push()
 
-        self.assertEqual(self.check(), (None, ()))
+        self.assertEqual((self.check().pr, self.check().problems), (None, ()))
 
     def test_a_stop_still_on_the_pr_does_not_pass(self):
         self.open_pr(8, events=[tpl.event(1, "labeled", tpl.BLOCKED, tpl.AGENT)], labels=(tpl.BLOCKED,))
 
-        self.assertIn("still on PR #8", self.check()[1][0])
+        self.assertIn("still on PR #8", self.check().problems[0])
 
     def test_another_head_or_branch_in_flight_does_not_pass(self):
         self.open_pr(8)
 
         for kw in ({"head": tpi.OTHER_HEAD}, {"branch": tpi.SECOND_REF}):
             with self.subTest(**kw):
-                self.assertIn("in flight is resume pr 8", self.check(**kw)[1][0])
+                self.assertIn("in flight is resume pr 8", self.check(**kw).problems[0])
 
     def test_nothing_in_flight_does_not_pass(self):
-        self.assertIn("nothing", self.check()[1][0])
+        self.assertIn("nothing", self.check().problems[0])
 
 
 class TheBackgroundProcess(Checkout):
