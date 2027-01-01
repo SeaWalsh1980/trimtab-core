@@ -1234,6 +1234,14 @@ class Resumed(Command):
 
         self.assertEqual(self.verdict()["code"], "head_moved_incomplete")
 
+    def test_resume_reports_the_takeover_the_guard_recorded(self):
+        before = self.run_cli("resume")
+        self.takes_over(self.B, self.A, self.head, rounds=0)
+        code, out, err = self.run_cli("resume")
+
+        self.assertEqual((before[0], json.loads(before[1])["taken_over"]), (1, False))
+        self.assertEqual((code, json.loads(out)["taken_over"], json.loads(out)["at"]), (0, True, self.head), err)
+
     def test_with_no_takeover_the_second_session_is_still_a_stop(self):
         stopped = self.stops_part_way()
         self.ledger.call(self.B, stopped)

@@ -522,6 +522,31 @@ class TakingOver(unittest.TestCase):
 
         self.assertEqual(who.session, frozenset({C2}))
 
+    def test_a_run_that_stopped_before_the_loop_began_is_followed_by_its_commits(self):
+        for name, before in (("first", ()), ("after the new session looked", (call(S2, H2),))):
+            with self.subTest(name):
+                who = self.bound(made(C1, S1), *before, took(S2, S1), made(C2, S2), call(S2, H2), heads=frozenset())
+
+                self.assertEqual((who.unbound, who.session), ("", frozenset({C1, C2})))
+
+    def test_an_owner_taking_in_an_earlier_runs_commits_closes_no_round_of_its_own(self):
+        own = rr.ownership([made(C1, S1), call(S2, H2), took(S2, S1)], frozenset({H2}))
+
+        self.assertEqual((own.owner, own.takeovers), (S2, ()))
+
+    def test_whom_a_session_would_follow(self):
+        cases = (("the owner", [call(S1, H1)], S1),
+                 ("nobody, when it owns the loop", [call(S2, H1)], ""),
+                 ("the last run that committed, when nobody owns it", [made(C1, S3), made(C2, S1)], S1),
+                 ("a run that committed before it first looked", [made(C1, S1), call(S2, H1)], S1),
+                 ("nobody who committed after it began", [call(S2, H1), made(C1, S1)], ""),
+                 ("nobody twice", [made(C1, S1), call(S2, H1), took(S2, S1, head=H1)], ""))
+        for name, events, follows in cases:
+            with self.subTest(name):
+                own = rr.ownership(events, frozenset({H1}))
+
+                self.assertEqual(rr.predecessor(events, own, S2), follows)
+
     def test_a_takeover_that_does_not_follow_the_owner_changes_nothing(self):
         who = self.bound(call(S1, H1), took(S2, S3), call(S2, H2))
 
