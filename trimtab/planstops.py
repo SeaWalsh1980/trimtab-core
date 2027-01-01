@@ -14,6 +14,7 @@ from trimtab.capture.ghapi import GhApi, Run, SourceError
 
 BLOCKED_LABEL = "plan:blocked"
 EVENTS_LIMIT = 1000  # issue events one PR is read for; past it, an error rather than a partial list
+BLOCKED_LIMIT = 500  # PRs carrying the label at once; past it, an error
 LABEL_EVENTS = ("labeled", "unlabeled")
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")  # what GitHub writes, so text order is time order
 
@@ -39,6 +40,20 @@ def stop_problems(repository: str, pr: int, admin: str, run: Run | None = None) 
     api = GhApi(run)
     events = [e for e in label_events(api, repository, pr) if e.label.casefold() == BLOCKED_LABEL]
     return blocked_problems(pr, events, labels_now(api, repository, pr), admin)
+
+
+def blocked_now(repository: str, run: Run | None = None) -> frozenset[int]:
+    """Every PR of the repository, open or closed, that carries `plan:blocked` now: one read."""
+    what = "gh api labelled issues"
+    try:
+        rows = GhApi(run).all_pages(f"repos/{repository}/issues", {"labels": BLOCKED_LABEL, "state": "all"},
+                                    BLOCKED_LIMIT, what)
+    except SourceError as err:
+        raise LabelCheckError(str(err)) from err
+    numbers = [row.get("number") if isinstance(row, dict) else None for row in rows]
+    if not all(type(n) is int and n > 0 for n in numbers):
+        raise LabelCheckError(f"{what} returned unexpected JSON")
+    return frozenset(numbers)
 
 
 def blocked_problems(number: int, events: list[Event], present: frozenset[str], admin: str) -> tuple[str, ...]:

@@ -1899,7 +1899,7 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
             return "the hook payload carries no session id, so the call cannot be bound to this session"
         ledger = review_round_record.ledger_for(found, config)
         if review_round_record.only_looks(ledger, found, session_id):
-            if actions <= {"status"}:
+            if actions <= {LOOKS}:
                 return ""  # it says who owns the loop, and joins nothing
             raise NotTheOwner
         ledger.call(session_id, found.head)
@@ -1957,6 +1957,7 @@ def _findings_refusal(skill: str, why: str, *, stands: bool, shape: bool) -> str
 
 SUBMIT_VALUED = {"--skill", "--file", "--repo", "--branch", "--head", "--base"}
 HELP = {"--help", "-h"}
+LOOKS = "status"  # the one action a session may ask of another's loop (ADR 0115)
 RESUME = "resume"  # the one action the guard decides, and records, for the loop's next owner (ADR 0115)
 
 
@@ -1975,6 +1976,18 @@ def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] | None
         raise Unreadable(str(why)) from why
 
 
+def _only_looks(args: list[Word]) -> bool:
+    """Whether the command itself will read `args` as `status` and nothing else. Any doubt is no: another action's
+    option could hold the word (`--decision status verdict`)."""
+    if any(w.dynamic for w in args):
+        return False
+    try:
+        _, positional = parse_options(args, SUBMIT_VALUED | {"--decision"}, {"--run"}, strict=True)
+    except Refused:
+        return False
+    return [w.text for w in positional] == [LOOKS]
+
+
 def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] | None]:
     """The `review-round` action, and for `submit --skill S --file F` the pass's name and the file's text. A skill
     or file the guard cannot read is refused: the submission is what the ledger records."""
@@ -1983,6 +1996,8 @@ def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] |
     if positional and positional[0].dynamic:
         raise Refused("a shell expansion names the review-round action")
     action = positional[0].text if positional else ""
+    if action == LOOKS:
+        return (action if _only_looks(rest[at + 1:]) else ""), None
     if action not in ("submit", RESUME):
         return action, None
     opts, _ = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=True)
