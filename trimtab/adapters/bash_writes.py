@@ -21,7 +21,8 @@ The edge comes last, run by hooks/bash-writes.sh through hooks/run_module.py (AD
     snapshot <mode> <branch>  PreToolUse (Bash). Records the repository's changed and index-flagged
                               paths, every branch and remote-tracking tip, HEAD, origin's default branch
                               (ADR 0113), the write allowlist's text and the mode, keyed by session and
-                              tool_use_id. Exit 0, or 2 (blocks the call) when no snapshot could be
+                              tool_use_id; and, for each other worktree of the clone the call commits
+                              in through a literal `git -C`, its tips, branch and allowlist (ADR 0115). Exit 0, or 2 (blocks the call) when no snapshot could be
                               recorded, since nothing could be judged.
     judge <mode> <branch>     PostToolUse and PostToolUseFailure (Bash). Exit 0, or 2 with the
                               problems, or with why the call could not be judged, on stderr.
@@ -30,7 +31,8 @@ mode and branch come from hooks/session-mode.sh's sm_classify, so the mode judge
 guard enforces (ADR 0041); the call is judged autonomous when either phase, or the judged repository's
 own branch, says so. Snapshots live at `<config dir>/guard-state/bash-writes/`, private to this user,
 as pr_monitor keeps its lists (ADR 0028). No output carries a session ID, a tool_use_id or a file's
-contents. Each phase has one deadline for all its git calls, inside the hook's 10 s timeout.
+contents. Each phase has one deadline for its git calls in the repository and another, OTHERS_SECONDS, for
+those in other worktrees, both inside the hook's 10 s timeout.
 """
 
 from __future__ import annotations
@@ -901,10 +903,10 @@ def record_elsewhere(data: dict, mode: str, session_id: object, config: Path) ->
             base = repo.merge_base() if paths else None
             lists = (before, data) if (before["allowlist"], before["list_bad"]) != (data["allowlist"], data["list_bad"]) \
                 else (data,)
-            # the plan's branch first: leaving it during the call does not take its scope away
-            on = next((b for b in (before["branch"], branch) if b.startswith("plan/")), branch or before["branch"])
-            found = list(dict.fromkeys(p for one in lists if paths
-                                       for p in _refused(repo, paths, one, autonomous, on, base)))
+            # each plan whose branch it was on, before or after: moving during the call takes no plan's scope away
+            on = [b for b in dict.fromkeys((before["branch"], branch)) if b.startswith("plan/")]
+            found = list(dict.fromkeys(p for one in lists for b in on or [branch or before["branch"]] if paths
+                                       for p in _refused(repo, paths, one, autonomous, b, base)))
             said.append(f"In {other}, whose commits by this call were not recorded for the review loop:\n"
                         + report(found, autonomous) if found
                         else record_commits(repo, {**data, "tips": before["tips"]}, session_id, config))

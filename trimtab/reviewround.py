@@ -142,6 +142,8 @@ class Round:
     # A later session took the loop over and did no work in this round (ADR 0115). Where a pass is missing and the
     # head has moved, the round is then closed rather than a stop; the reader has put its findings in the next one.
     abandoned: bool = False
+    # The (path, category) of each finding of the round before, left incomplete, whose line this head no longer holds.
+    lost: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,7 @@ class _Replay:
     last_fix_kind: set[tuple[str, int, str, str]] = field(default_factory=set)
     outcomes: list[tuple[Round, tuple[Finding, ...], tuple[Finding, ...]]] = field(default_factory=list)
     decisions: list[str] = field(default_factory=list)
+    closed: set[int] = field(default_factory=set)  # the rounds a takeover closed, with a round after each
     # (round, code, text) for each judgement point, in order: a run stops on the first (ADR 0107, RVL-1)
     points: list[tuple[int, str, str]] = field(default_factory=list)
     filed_at: set[tuple[str, int]] = field(default_factory=set)  # (key, line) of each filed finding
@@ -263,14 +266,15 @@ def _needs_the_pass(raw: str, *, origins: bool) -> bool:
     """Whether only the pass can put a refused row right (ADR 0114): it left an answer out, or its severity, origin
     or line is not an accepted value written another way. An origin it did not give is `unknown`, and a rule it did
     not give is `-`, so neither needs it. A row with a cell too many holds a stray |, which is the text's: the cells
-    before the finding are judged where they stand, and the rest must still hold a finding and a fix."""
+    before the finding are judged where they stand, and the rest must still open with a finding and end with a fix."""
     whole = raw.strip()
     fields = FIELDS if origins else tuple(f for f in FIELDS if f != "origin")
     cells = [c.strip() for c in whole.removeprefix("|").removesuffix("|").split("|")]
     if len(cells) < len(fields):
         return len(whole) > 1 and whole.startswith("|") and whole.endswith("|")
     said = dict(zip(fields[:-2], cells))
-    return (sum(bool(c) for c in cells[len(fields) - 2:]) < 2 or not said["path"] or not said["category"]
+    rest = cells[len(fields) - 2:]
+    return (not rest[0] or not rest[-1] or not said["path"] or not said["category"]
             or said["severity"].lower() not in SEVERITIES
             or said.get("origin", "").lower() not in (*ORIGINS, "", "-")
             or LINE_SLIP.fullmatch(said["line"]) is None)
@@ -546,15 +550,18 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
         if r.number != i + 1 or (i and r.head == rounds[i - 1].head):
             return state, Verdict("stop", r.number, r.head, reason="the ledger's rounds are out of order",
                                   code="ledger_order")
+        state.decisions += [f"round {r.number}: a finding recorded in round {r.number - 1}, left incomplete, was not "
+                            f"judged, since its line is gone: {category} in {path}" for path, category in r.lost]
         if left_incomplete(r) and not (last and head == r.head):
             state.decisions.append(f"round {r.number}: the session that ran it stopped before its passes had all run; "
-                                   "another took the loop over, and its findings were judged in the next round")
+                                   "another took the loop over, and the next round judges the findings it recorded")
             if last and r.number >= MAX_ROUNDS:
                 return state, Verdict("stop", r.number, head, code="rounds_used",
                                       reason=f"round {MAX_ROUNDS} was the last, and it was left incomplete")
             if last:
                 return state, Verdict("review", r.number + 1, head, code="next_round",
                                       reason="an earlier session left the last round incomplete: run the next round")
+            state.closed.add(r.number)
             continue
         if r.triage_failed or not r.required:  # never a stop (ADR 0107): the fixed passes are added
             why = f"triage failed ({r.triage_failed})" if r.triage_failed else "triage selected no pass"
@@ -593,7 +600,8 @@ def session_events(ledger: Sequence[Mapping]) -> list[SessionEvent]:
 def ownership(events: Sequence[SessionEvent], heads: frozenset[str]) -> Ownership:
     """Who runs the loop with these `heads`. The verdict (`bind`), `status` and the hooks all ask this (ADR 0114),
     so they cannot disagree. A call on another head is an earlier loop's on a branch of the same name, and a takeover
-    that does not follow the owner belongs to one too: neither counts."""
+    that does not follow the owner belongs to one too: neither counts. Nor does one by a session already
+    replaced, or two live sessions could pass the loop back and forth."""
     owner, conflict = "", False
     owners: set[str] = set()
     replaced: set[str] = set()
@@ -602,12 +610,12 @@ def ownership(events: Sequence[SessionEvent], heads: frozenset[str]) -> Ownershi
     for e in events:
         if e.type == "commit" and e.session not in replaced:
             made.append((e.session, e.sha))
-        elif e.type == "resume" and owner in ("", e.follows, e.session):
+        elif e.type == "resume" and owner in ("", e.follows, e.session) and e.session not in replaced:
             if owner != e.session:  # else the owner takes in a run that stopped before the loop began
                 takeovers.append(e)
             owner = e.session
             owners |= {e.follows, e.session}
-            replaced = (replaced | {e.follows}) - {e.session}
+            replaced.add(e.follows)
         elif e.type == "call" and e.head in heads:
             owner = owner or e.session
             owners.add(owner)
@@ -827,6 +835,13 @@ def documentation_findings(rounds: Sequence[Round]) -> tuple[Finding, ...]:
     plan run lists in its PR body."""
     state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
     return tuple(state.documentation.values())
+
+
+def told_to_fix(rounds: Sequence[Round]) -> tuple[Finding, ...]:
+    """What the last round judged listed to fix. A session that takes the loop over fixes those that still stand before
+    it opens a round: raised again there, one reads as stuck (ADR 0115)."""
+    state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
+    return state.outcomes[-1][1] if state.outcomes else ()
 
 
 def secret_keys(rounds: Sequence[Round]) -> frozenset[str]:
@@ -1083,7 +1098,8 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict
     # each finding is in the comment).
     shown: list[tuple[Round, tuple[Finding, ...], tuple[Finding, ...], tuple[Finding, ...]]] = \
         [(r, fix, file, ()) for r, fix, file in state.outcomes]
-    stopped = rounds[len(state.outcomes)] if len(state.outcomes) < len(rounds) else None
+    settled_rounds = state.closed | {r.number for r, _, _ in state.outcomes}
+    stopped = next((r for r in rounds if r.number not in settled_rounds), None)
     if stopped is not None and stopped.submitted:
         shown.append((stopped, (), (), tuple(_findings(stopped))))
     hidden = {f.category for r in rounds for found in r.submitted.values() for f in found if _secret(f)}

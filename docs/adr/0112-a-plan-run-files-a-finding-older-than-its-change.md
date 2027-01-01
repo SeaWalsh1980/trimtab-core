@@ -62,4 +62,5 @@ ADR 0104 decision 4. Neither record is rewritten.
 
 Decision 3's list of what still stops a plan run is narrowed by ADR 0115 decision 3: a HIGH about documentation alone is
 filed as an old finding is, and listed under the verdict's `documentation` key. A finding that is both is listed once, as
-old.
+old; one filed as old that a later round calls worsened, and that is documentation alone, is listed under both. An old
+finding filed as HIGH that comes back CRITICAL is listed again, as CRITICAL.

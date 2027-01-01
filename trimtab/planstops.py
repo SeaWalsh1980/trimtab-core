@@ -14,7 +14,7 @@ from trimtab.capture.ghapi import GhApi, Run, SourceError
 
 BLOCKED_LABEL = "plan:blocked"
 EVENTS_LIMIT = 1000  # issue events one PR is read for; past it, an error rather than a partial list
-BLOCKED_LIMIT = 500  # PRs carrying the label at once; past it, an error
+NEWEST = 100  # of the repository's issue events, newest first, in the one page `stopped_since` reads
 LABEL_EVENTS = ("labeled", "unlabeled")
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")  # what GitHub writes, so text order is time order
 
@@ -42,18 +42,34 @@ def stop_problems(repository: str, pr: int, admin: str, run: Run | None = None) 
     return blocked_problems(pr, events, labels_now(api, repository, pr), admin)
 
 
-def blocked_now(repository: str, run: Run | None = None) -> frozenset[int]:
-    """Every PR of the repository, open or closed, that carries `plan:blocked` now: one read."""
-    what = "gh api labelled issues"
-    try:
-        rows = GhApi(run).all_pages(f"repos/{repository}/issues", {"labels": BLOCKED_LABEL, "state": "all"},
-                                    BLOCKED_LIMIT, what)
-    except SourceError as err:
-        raise LabelCheckError(str(err)) from err
-    numbers = [row.get("number") if isinstance(row, dict) else None for row in rows]
-    if not all(type(n) is int and n > 0 for n in numbers):
+def _newest(repository: str, run: Run | None) -> list[tuple[int, bool]]:
+    """The repository's newest issue events, newest first, one page: each one's id, and whether it put `plan:blocked` on
+    something or took it off. Ids, not times, order them, so no clock is compared with the server's."""
+    what = "gh api repository issue events"
+    rows = read_json(GhApi(run), f"repos/{repository}/issues/events", what, {"per_page": NEWEST, "page": 1})
+    if not isinstance(rows, list):
         raise LabelCheckError(f"{what} returned unexpected JSON")
-    return frozenset(numbers)
+    found = []
+    for row in rows:
+        ident, at, kind = header(row, what)
+        if found and ident >= found[-1][0]:
+            raise LabelCheckError(f"{what} are not in the order this reads them in (event {ident})")
+        found.append((ident, kind in LABEL_EVENTS
+                      and label_event(row, ident, at, kind, what).label.casefold() == BLOCKED_LABEL))
+    return found
+
+
+def newest_event(repository: str, run: Run | None = None) -> int:
+    """The id of the repository's newest issue event, or 0 when it has none."""
+    found = _newest(repository, run)
+    return found[0][0] if found else 0
+
+
+def stopped_since(repository: str, event: int, run: Run | None = None) -> bool:
+    """Whether `plan:blocked` was put on or taken off anything after event `event`, or that cannot be told because one
+    page does not reach back to it. One read."""
+    found = _newest(repository, run)
+    return any(stop for ident, stop in found if ident > event) or len(found) >= NEWEST and found[-1][0] > event
 
 
 def blocked_problems(number: int, events: list[Event], present: frozenset[str], admin: str) -> tuple[str, ...]:

@@ -244,6 +244,7 @@ above is rewritten but the Status line, which points here.
 
 ADR 0115 amends decision 5 (a plan run's loop may pass from a stopped session to the one that resumes it, through a
 `resume` event only the guard writes, and a call by a session that does not own such a loop is not recorded), decision 6
-(the commits of every owner count, and so do those made through `git -C` in another worktree) and the fix limits (a plan
-part's own records are not a fix). A round a takeover closes counts, and its findings are judged in the next. Nothing
+(the commits of every owner count, and so do those made through `git -C` in another worktree), decision 9 (the
+`resume` action), decision 10 (the verdict's `documentation` field and `rounds_used` code, and exit 1 for `resume`) and
+the fix limits (a plan part's own records are not a fix). A round a takeover closes counts, and its findings are judged in the next. Nothing
 above is rewritten but the Status line, which points here.

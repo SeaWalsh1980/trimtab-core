@@ -1885,7 +1885,8 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
     each pass's findings it submits (ADR 0105 decision 4), or say why they could not be. Nothing is
     recorded outside a branch of a checkout with one GitHub remote: the command then has no loop to read,
     and the reader refuses it. Raises FindingsRefused for a findings file that cannot be recorded as it is, and
-    NotTheOwner for any of `actions` but `status` where another session owns a plan run's loop."""
+    NotTheOwner for any of `actions` but `status` where another session owns a plan run's loop. On a plan's branch a
+    `status` that is not the owner's is let through unrecorded."""
     from trimtab import reviewround
     from trimtab.adapters import bash_writes, review_round_record
     from trimtab.planrows import FactsError
@@ -1898,9 +1899,10 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
         if not isinstance(session_id, str) or not session_id:
             return "the hook payload carries no session id, so the call cannot be bound to this session"
         ledger = review_round_record.ledger_for(found, config)
-        if review_round_record.only_looks(ledger, found, session_id):
-            if actions <= {LOOKS}:
-                return ""  # it says who owns the loop, and joins nothing
+        owner = review_round_record.plan_owner(ledger, found, session_id)
+        if owner != "me" and actions == {LOOKS}:
+            return ""  # it reports the conflict, if there is one, and joins nothing
+        if owner == "another":
             raise NotTheOwner
         ledger.call(session_id, found.head)
         if submissions:

@@ -257,3 +257,9 @@ refused with "this checkout has no review loop to record a submission for", and 
 ADR 0114 amends decision 4. A findings file refused for its shape may be corrected and submitted again while its pass has no
 submission on the head. A refusal of what the pass said is a stop, and a recorded submission still stands. The rest of
 this record stands.
+
+## Amendment 3: a stopped part may be resumed in another session (ADR 0115, 2027-01-01)
+
+A part that stopped before its verdict could be resumed only in the session that made its commits. Another session of a
+plan run may now take the loop over with `trimtab review-round resume`, and the commits of every owner count. The rest of
+this record stands.

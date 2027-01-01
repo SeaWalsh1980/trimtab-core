@@ -16,6 +16,7 @@ merge of the default branch into the branch.
 |---|---|
 | A finding on a line the branch's diff from the merge-base changes | Yes |
 | A finding the merge-base does not have on any line (the item caused it, wherever it shows) | Yes |
+| A finding the in-session verdict lists under `documentation`, whatever the rows above say | No: filed, listed and not fixed |
 | Any other finding, including an old one elsewhere in a file the item touched | No |
 | A failing check that passes on the merge-base | Yes |
 | A failing check that also fails on the merge-base | No |
@@ -24,8 +25,8 @@ merge of the default branch into the branch.
 An in-scope finding is fixed, whatever its severity. An out-of-scope finding becomes its own
 register entry (plan-item/references/records.md), unless an entry already records it. One graded
 CRITICAL or HIGH is also a stop, except an in-session round's finding that `trimtab review-round
-verdict` files as pre-existing (plan-item/references/rounds.md). A CI review's never has that
-exception. This scope is separate from the write scope (section 4's third
+verdict` files as pre-existing or as documentation alone (plan-item/references/rounds.md). A CI
+review's never has either exception. This scope is separate from the write scope (section 4's third
 condition): a fix must also stay inside the plan's write scope.
 
 ## The fix limits

@@ -9,7 +9,7 @@ Three kinds of file, so no one file nears `guardstate.MAX_BYTES` (ENG-6.2):
   on a head), `resume` (a session took the loop over from the one it `follows`, when it held `rounds` rounds, ADR
   0115) and `unreviewed` (the operator's escape on a head, PR B).
 - `round-NN.jsonl`, one per round: `triage` (the round's head) and `pass` (a review skill called on it, by full
-  name).
+  name, and the session that called it, which a line written before ADR 0115 leaves out).
 - `round-NN.findings-<first 16 hex of sha256 of the skill>.jsonl`: one pass's one `findings` event on the round's
   head. It is created whole and exclusively (`guardstate.create`), so a second, different submission is refused
   even when two hooks race, and no round file is ever left part-written.
@@ -54,6 +54,7 @@ ROUND_TYPES = {
     "triage": {"head": str},
     "pass": {"head": str, "skill": str},
 }
+OPTIONAL = {"pass": {"session": str}}  # fields an event may leave out
 FINDINGS_TYPES = {
     "findings": {"head": str, "skill": str, "digest": str, "items": list},
 }
@@ -106,7 +107,7 @@ def _check(ev: object, types: dict) -> dict:
     if not isinstance(ev, dict) or type(ev.get("v")) is not int or ev["v"] != VERSION or ev.get("type") not in types \
             or not isinstance(ev.get("time"), str):
         raise LedgerError("a ledger line has an unknown shape or version")
-    fields = types[ev["type"]]
+    fields = {**types[ev["type"]], **{f: k for f, k in OPTIONAL.get(ev["type"], {}).items() if f in ev}}
     if set(ev) != {"v", "type", "time", *fields} or not all(type(ev[f]) is k for f, k in fields.items()):
         raise LedgerError("a ledger line is missing a field its type needs, or holds one it cannot")
     if "head" in ev and not SHA.fullmatch(ev["head"]) or "sha" in ev and not SHA.fullmatch(ev["sha"]):
@@ -294,9 +295,10 @@ class Ledger:
             raise LedgerError("no round is open on this head: run /review-triage first")
         return len(rounds)
 
-    def review_pass(self, head: str, skill: str) -> None:
+    def review_pass(self, head: str, skill: str, session_id: object = None) -> None:
+        by = {"session": session_hash(session_id)} if session_id else {}
         self._append(f"round-{self._current(head):02d}.jsonl", ROUND_TYPES,
-                     {"type": "pass", "head": head, "skill": skill}, once=("head", "skill"))
+                     {"type": "pass", "head": head, "skill": skill, **by}, once=("head", "skill", "session"))
 
     def findings(self, head: str, skill: str, digest: str, items: list[dict]) -> None:
         """One pass's findings on the open round's head. A second submission for the same pass and head

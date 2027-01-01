@@ -64,8 +64,8 @@ there only where the repository is known to be private.
 **A HIGH about documentation alone is not a stop either,** when the verdict lists it under `documentation`: the change
 made a comment, a docstring or a document out of date on a line it does not touch (trimtab-core ADR 0115). Again the
 command decides, never the session, and never by the category alone. Write its register entry, and list it in the PR
-body under `## Documentation this change makes out of date` with the same four facts, under the same rule for
-`security`. Do not fix it: the line is outside the change.
+body under `## Documentation this change makes out of date` with the same four facts. Do not fix it: the line is outside
+the change.
 
 Each round's outcome goes into the progress record (plan-item/references/records.md). The guard records each round in the part's
 ledger (E11); the record is the run's account, the ledger the count.

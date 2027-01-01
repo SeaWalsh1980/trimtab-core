@@ -26,7 +26,8 @@ SCRIPT = re.compile(r"#\s*///")  # inline script metadata: an installer reads th
 # Markdown a tool or an agent acts on, by a directory or file name anywhere in its path.
 STEERS = frozenset({"agents", "commands", "skills", "rules", "routines", "hooks", "guards", "plans", "prompts",
                     "claude.md", "agents.md", "gemini.md", "harness.md", "skill.md"})
-FENCE = re.compile(r"[\s>*+-]*(`{3,}|~{3,})(.*)")
+FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)")
+RUN = re.compile(r"`{3,}|~{3,}")
 LAYOUT = {tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 
 
@@ -53,9 +54,10 @@ def _markdown(path: str, text: str) -> frozenset[int]:
               for n in range(text.count("\n", 0, m.start()) + 1, text.count("\n", 0, m.end()) + 2)}
     prose, fence = set(), ""
     for n, line in enumerate(lines[start:], start=start + 1):
-        if m := FENCE.match(line):
-            if not re.match(r" {0,3}[`~]", line):
-                return frozenset()  # in a list, a quote or a code block: whether it opens a block is not clear
+        if RUN.search(line):
+            m = FENCE.match(line)
+            if m is None:  # in a list item, a quote or a sentence: whether it opens a block is not clear
+                return frozenset()
             if not fence:
                 fence = m[1]
             elif m[1].startswith(fence) and not m[2].strip():

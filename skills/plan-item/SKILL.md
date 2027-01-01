@@ -45,6 +45,10 @@ the branch instead of starting over (plan-run/references/in-flight.md says when 
 yet: the draft opens only after the in-session rounds (step 6), because CI review starts when it
 does. Push fast-forwards only: never rewrite, close or delete a `plan/*` ref.
 
+Run git from the branch's checkout. Where a command must commit in another worktree, spell it
+`git -C <path>` with the path written out (trimtab-core ADR 0115). A commit made there after a `cd`, or
+through a path in a variable, is credited to no one, and every later verdict on the branch is a stop.
+
 ### 3. Stay in scope, and inside the fix limits
 
 Write only inside the plan's scope: the third condition in plan-run/references/gate.md. If you
@@ -98,7 +102,7 @@ the draft, every thread, ready, and the watch to merge are plan-pr/SKILL.md.
 | The work cannot be finished, or cannot reach a clean point (step 1) | this skill |
 | It needs work outside its scope, a write a hook refuses, or the authorised plan changed | step 3 |
 | A stray Bash write, or a secret-scan failure | step 3 and plan-item/references/scope.md |
-| A CRITICAL or HIGH after the tenth in-session round, or out of scope in any round unless the command files it as pre-existing; an in-scope finding the fix limits forbid fixing, in any round | step 5 and plan-item/references/scope.md |
+| A CRITICAL or HIGH after the tenth in-session round, or out of scope in any round unless the command files it as pre-existing or as documentation alone; an in-scope finding the fix limits forbid fixing, in any round | step 5 and plan-item/references/scope.md |
 | A stop named in the CI review, CI fix, ready or watch steps, or the CI fix-round limit reached | plan-pr/SKILL.md |
 | You can already see the next work would fail the gate in section 4 | plan-run/SKILL.md |
 

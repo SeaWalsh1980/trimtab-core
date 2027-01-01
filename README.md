@@ -98,6 +98,9 @@ guard-github's review gate lets a PR be marked ready only when its verdict is
 unreviewed (docs/adr/0104-review-round-owns-the-pre-pr-loop.md,
 docs/adr/0105-review-round-pr-gate-escape-and-exemption.md,
 docs/adr/0107-review-round-settles-judgement-points-instead-of-stopping.md).
+A plan run's new session takes over the loop of a stopped one with `trimtab
+review-round resume`, which guard-github decides and records
+(docs/adr/0115-a-resumed-plan-run-takes-over-the-review-loop.md).
 
 The decisions behind this layout, and behind the guards, are recorded in
 [docs/adr/](docs/adr/).

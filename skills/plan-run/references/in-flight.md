@@ -61,20 +61,31 @@ report it:
 
 ## Take the review loop over
 
-Once the work may be resumed, and before this session writes, commits or reviews anything on the branch, run
-`trimtab review-round resume` from the branch's checkout, as a command of its own, without `cd` (trimtab-core ADR 0115).
-Do it on every resume, whether or not the earlier session had begun to review: its commits count for the review loop
-only through this.
+Do this after the own-pushes check above and the gate in section 4, and before this session writes, commits or reviews
+anything on the branch (trimtab-core ADR 0115). Do it whether or not the earlier session had begun to review: its
+commits count for the review loop only through this. A session that only watches a ready PR it has no ledger for
+(plan-pr/SKILL.md) skips it.
 
-- The first call starts a check of the plan's stop in the background and is refused, saying so. Run the same command
-  again in about a minute, up to five times. Meanwhile read, and write nothing.
-- It passes: the loop is this session's. An incomplete round is closed and still counts to the ten, and its recorded
-  findings are judged in the next one. Go on with plan-item/references/rounds.md.
-- It is refused for any other reason, or a sixth time: a stop with no write (plan-run/references/stops.md).
+1. Have the branch checked out at the SHA `check-inflight` printed: `git fetch origin`, then a fast-forward. Where the
+   local branch holds a commit the remote does not, stop.
+2. Run `trimtab review-round resume` from that checkout, as a command of its own, without `cd`, and act on the result:
 
-In the resumed session, run git from the branch's checkout. Where a command must name another worktree, spell it
-`git -C <path>` with the path written out: a commit made there through `cd`, or a path in a variable, is credited to no
-one and stops the loop.
+| Result | Then |
+|---|---|
+| Refused: the plan's stop "is being checked in the background", or "could not be checked" | Run the same command again in about a minute, up to five times in all. Meanwhile read, and write nothing. A sixth refusal is a stop with no write. |
+| Refused: a fact "could not be read", or the guard ran out of time | Run it once more. A second such refusal is a stop with no write. |
+| Refused for any other reason | A stop with no write (plan-run/references/stops.md). |
+| Exit 0 | The loop is this session's, or there was nothing to take over (`owner` is `none`). Go on with step 3. |
+| Exit 1 or 2 | Run it once more. The same exit again is a stop with no write. |
+
+3. Fix each finding in the output's `to_fix` that still stands, within the fix limits, before any `/review-triage`. The
+   earlier session was told to fix them, so one that is raised again in the next round stops the run.
+4. Go on from where the part is:
+   - its PR is open: plan-pr/SKILL.md;
+   - its work is not finished: plan-item/SKILL.md step 2;
+   - its work is finished and no PR is open: plan-item/references/rounds.md. A round the earlier session left incomplete
+     goes on if the head has not moved. If it has, the round is closed and still counts to the ten, and the next one
+     judges its findings.
 
 ## When a branch cannot be resumed
 

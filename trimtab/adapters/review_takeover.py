@@ -5,7 +5,8 @@ recorded only when each of these holds, and any read that fails refuses:
 
 - the branch is `plan/<plan>/item-NN-partK`, claude was launched with `TRIMTAB_PLAN_RUN=1`, and E21 holds (the guard
   asks that of every command in a run, before this);
-- another session ran the loop, and no two at once;
+- an earlier session ran the loop, or committed here before this one began; no two ran it at once; and this session
+  has not itself been replaced;
 - the head is the pushed one, and E13 passes on it (`planacts.resume_ok`);
 - the plan's `plan:blocked` stop, if it has one, was cleared by the admin. A run that ended without a stop, because its
   session was lost, is taken over too, as `trimtab check-inflight` lets it be resumed.
@@ -17,8 +18,9 @@ runs in the background, as E21's recorder does (ADR 0063 §3):
 
 The first `resume` starts it and is refused. It asks `planinflight.check`, unchanged, and leaves one result under
 guard-state, which a later `resume` of the same session, branch and head uses for ten minutes. Two things are read
-again, live, before the takeover is recorded: the labels and events of the PR that stopped, and which PRs carry the label
-at all. One that did not when the check began is a stop the check never saw, so the check starts again.
+again, live, before the takeover is recorded: the labels and events of the PR that stopped, and whether the label was put
+on or taken off anything since the check began. Such a change is one the check may not have seen, so it starts again. What
+a check that cannot start prints is in the `.log` file beside its result.
 
 Standard library only for what the hook runs, with `-I -S` (ENG-3). `check` alone reaches `planinflight`, which needs
 the base's own PyYAML, so it imports it itself and the background process runs without `-S`, as `pr_body_check` does.
@@ -51,6 +53,7 @@ PARTS = ("review-takeovers",)
 VALID = timedelta(minutes=10)
 CHECK_SECONDS = 300
 CHECKOUT_SECONDS = 2  # of the hook's six
+RESULT_VERSION = 1
 AGAIN = ("Run `trimtab review-round resume` again in about a minute, up to five times; if it is still refused, stop "
          "and report this.")
 STOP = "Do not look for another route: stop and report this to the operator."
@@ -60,8 +63,9 @@ STOP = "Do not look for another route: stop and report this to the operator."
 class Found:
     """What the background check found."""
     pr: int | None  # the PR whose cleared stop it judged; None when the plan has had no stop
-    blocked: frozenset[int]  # every PR that carried `plan:blocked` when it began
+    seen: int  # the repository's newest issue event when it began
     problems: tuple[str, ...]  # why the plan may not be resumed
+    failed: str = ""  # why the check could not be made, which another attempt may mend
 
 
 class Refused(Exception):
@@ -98,6 +102,9 @@ def _take_over(support, where: Path, session_id: object, config: Path, environ: 
     own = reviewround.ownership(events, heads)
     if own.conflict:
         raise Refused(f"{reviewround.MANY_SESSIONS}, and a takeover does not mend that. {STOP}")
+    if me in own.owners and me != own.owner:
+        raise Refused("another session has taken this loop over from this one, and it is not taken back: two live "
+                      "sessions could then pass it between them. Stop here; to go on with the part, start a new session")
     follows = reviewround.predecessor(events, own, me)
     if not follows:
         return
@@ -118,18 +125,21 @@ def _stop_cleared(found, me: str, config: Path, where: Path, environ: Mapping[st
     if result is not None and result.problems:
         os.unlink(path)  # said once: the next attempt checks again
         raise Refused(f"the plan may not be resumed: {'; '.join(result.problems)}. {STOP}")
+    if result is not None and result.failed:
+        os.unlink(path)
+        raise Refused(f"whether the admin cleared the plan's stop could not be checked ({result.failed}). {AGAIN}")
     run = tools.gh_runner(tools.GhAuth(environ)) if result is not None else None
     if result is not None and result.pr is not None:
         admin = (instance.load(roots.instance_root(environ=environ)).admin or "").strip()
         problems = planstops.stop_problems(found.repo, result.pr, admin, run)
         if problems:
             raise Refused(f"the plan may not be resumed: {'; '.join(problems)}. {STOP}")
-    if result is None or planstops.blocked_now(found.repo, run) - result.blocked:
+    if result is None or planstops.stopped_since(found.repo, result.seen, run):
         if result is not None:
             os.unlink(path)
         running = _start(path, bash_writes.find_root(str(where)), found.branch, found.head, me, environ)
         raise Refused("whether the admin cleared the plan's stop is being checked in the background"
-                      f"{' already' if running else ''}. {AGAIN}")
+                      f"{' already' if running else ''}. {AGAIN} If no check ever finishes, {_log_path(path)} says why")
 
 
 # ---- the background check --------------------------------------------------------------------------------
@@ -139,9 +149,14 @@ def _result_path(config: Path, repo: str, branch: str) -> Path:
     return guardstate.directory(config, *PARTS, create=True) / f"{key}.json"
 
 
+def _log_path(path: Path) -> Path:
+    return path.with_suffix(".log")
+
+
 def save(path: Path, session: str, head: str, found: Found, now: str) -> None:
-    guardstate.write(path, json.dumps({"time": now, "session": session, "head": head, "pr": found.pr,
-                                       "blocked": sorted(found.blocked), "problems": list(found.problems)}) + "\n")
+    guardstate.write(path, json.dumps({"v": RESULT_VERSION, "time": now, "session": session, "head": head,
+                                       "pr": found.pr, "seen": found.seen, "problems": list(found.problems),
+                                       "failed": found.failed}) + "\n")
 
 
 def _result(path: Path, session: str, head: str) -> Found | None:
@@ -150,20 +165,22 @@ def _result(path: Path, session: str, head: str) -> Found | None:
     try:
         found = json.loads(text or "")
         age = datetime.fromisoformat(utc_now()) - datetime.fromisoformat(found["time"])
-        if (found["session"], found["head"]) != (session, head) or not timedelta() <= age <= VALID:
+        if (found["v"], found["session"], found["head"]) != (RESULT_VERSION, session, head) \
+                or not timedelta() <= age <= VALID:
             return None
-        pr, blocked, problems = found["pr"], found["blocked"], found["problems"]
+        pr, seen, problems, failed = found["pr"], found["seen"], found["problems"], found["failed"]
     except (ValueError, KeyError, TypeError):
         return None
-    if not (isinstance(blocked, list) and isinstance(problems, list) and all(isinstance(p, str) for p in problems)
-            and all(type(n) is int and n > 0 for n in (*blocked, *([] if pr is None else [pr])))):
+    if not (isinstance(problems, list) and all(isinstance(p, str) for p in (*problems, failed))
+            and type(seen) is int and seen >= 0 and (pr is None or type(pr) is int and pr > 0)):
         return None
-    return Found(pr, frozenset(blocked), tuple(problems))
+    return Found(pr, seen, tuple(problems), failed)
 
 
 def _start(path: Path, root: str, branch: str, head: str, session: str, environ: Mapping[str, str]) -> bool:
     """Start one check in the background. True when one is already at work."""
-    handle = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    handle, log = os.open(path.with_suffix(".lock"), flags, 0o600), None
     try:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -173,12 +190,15 @@ def _start(path: Path, root: str, branch: str, head: str, session: str, environ:
         argv = [tools.trusted("timeout"), "-k", "5", str(CHECK_SECONDS), tools.trusted("python3"), "-I", "-B",
                 "-X", "pycache_prefix=/dev/null/trimtab", str(code / "hooks" / RUNNER), str(code), MODULE,
                 root, branch, head, session]
+        log = os.open(_log_path(path), flags | os.O_TRUNC, 0o600)
         # The child inherits the lock and holds it for its life, as the enforcement recorder does.
-        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
                          start_new_session=True, cwd=root, env=dict(environ), pass_fds=(handle,))
         return False
     finally:
         os.close(handle)  # this process's copy; a child's keeps the lock
+        if log is not None:
+            os.close(log)
 
 
 def check(root: str, repo: str, branch: str, head: str, environ: Mapping[str, str] = os.environ) -> Found:
@@ -188,18 +208,18 @@ def check(root: str, repo: str, branch: str, head: str, environ: Mapping[str, st
     loaded = instance.load(roots.instance_root(environ=environ))
     who = mergeauthority.accounts(loaded.admin or "", loaded.approver, loaded.agent)
     run = tools.gh_runner(tools.GhAuth(environ))
-    blocked = planstops.blocked_now(repo, run)  # first, so that a stop set while the rest is read shows as new later
+    seen = planstops.newest_event(repo, run)  # first, so that a stop set while the rest is read shows as new later
     problems = mergeauthority.plan_admin_problems(who.admin, repo, run)
     if problems:
-        return Found(None, blocked, problems)
+        return Found(None, seen, problems)
     verdict = planinflight.check(root, repo, planacts.part_of(branch)[0], who, run)
     if verdict.problems:
-        return Found(None, blocked, verdict.problems)
+        return Found(None, seen, verdict.problems)
     found = verdict.resume
     if found is None or (found.branch, found.sha) != (branch, head):
-        return Found(None, blocked, (f"what the plan has in flight is {found.line() if found else 'nothing'}, not "
+        return Found(None, seen, (f"what the plan has in flight is {found.line() if found else 'nothing'}, not "
                                      f"{branch} at {head[:12]}",))
-    return Found(verdict.stopped, blocked, ())
+    return Found(verdict.stopped, seen, ())
 
 
 def _told_to_end(signum, frame):
@@ -213,12 +233,13 @@ def main(argv: list[str], environ: Mapping[str, str] = os.environ) -> int:
     signal.signal(signal.SIGTERM, _told_to_end)
     found = review_round_record.checkout(Path(root), CHECK_SECONDS)
     if found is None or found.branch != branch or planacts.part_of(branch) is None:
+        print(f"review-takeover: {root} is not on {branch}", file=sys.stderr)
         return 2
     path = _result_path(guardstate.config_dir(), found.repo, branch)
     try:
         result = check(root, found.repo, branch, head, environ)
-    except Exception as err:  # noqa: BLE001 - left as the result, whose reader then refuses
-        result = Found(None, frozenset(), (f"the check failed ({type(err).__name__}: {str(err)[:500]})",))
+    except Exception as err:  # noqa: BLE001 - left as the result, whose reader then refuses and may try again
+        result = Found(None, 0, (), f"{type(err).__name__}: {str(err)[:500]}")
     save(path, session, head, result, utc_now())
     return 0
 

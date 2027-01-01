@@ -138,7 +138,7 @@ class Rounds(LedgerCase):
             led.review_pass(H1, "code-review", session)
 
         self.assertEqual([e["session"] for e in led.rounds()[0][1:]],
-                         [session_hash("session-a"), session_hash("session-b")])
+                         [rl.session_hash("session-a"), rl.session_hash("session-b")])
 
     def test_a_pass_recorded_before_passes_named_their_session_is_still_read(self):
         led = self.ledger()

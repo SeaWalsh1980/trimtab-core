@@ -95,10 +95,12 @@ def another_session(ledger: Ledger, head: str, session_id: object) -> bool:
     return found.conflict or found.owner not in ("", session_hash(session_id))
 
 
-def only_looks(ledger: Ledger, found: Checkout, session_id: str) -> bool:
-    """Whether another session owns this `plan/*` branch's loop. A call by this one is then not recorded: recorded, it
-    would end the owner's loop for good, for a session that only looked (ADR 0115)."""
-    return plan_branch(found.branch) and ownership(ledger, found.head).owner not in ("", session_hash(session_id))
+def plan_owner(ledger: Ledger, found: Checkout, session_id: str) -> str:
+    """Who owns this `plan/*` branch's loop: "me", "nobody" or "another". "me" on any other branch, where a call joins
+    the loop as before. Only an owner's look is recorded (ADR 0115): another's would end the owner's loop for good, and
+    one before the loop began would make the looker its owner."""
+    owner = ownership(ledger, found.head).owner if plan_branch(found.branch) else session_hash(session_id)
+    return "nobody" if not owner else "me" if owner == session_hash(session_id) else "another"
 
 
 def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
@@ -131,7 +133,7 @@ def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
             return ALLOW, ""
         rounds = ledger.rounds()
         if rounds and rounds[-1][0]["head"] == found.head:
-            ledger.review_pass(found.head, full)
+            ledger.review_pass(found.head, full, payload.get("session_id"))
     except (bash_writes.BashWritesError, LedgerError, OSError) as err:
         why = type(err).__name__ if isinstance(err, OSError) else str(err)
         return BLOCK, (f"guard-paths: blocked: the review loop cannot record this step ({why}); a pass it "

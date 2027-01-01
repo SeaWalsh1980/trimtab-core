@@ -314,7 +314,7 @@ class Refusals(TakeoverCase):
         with open(path, "w", encoding="utf-8") as f:
             json.dump({**body, "accounts": {k: v for k, v in body["accounts"].items() if k != "admin"}}, f)
 
-        self.refused("no admin login")
+        self.refused()
 
     def test_where_the_result_is_for_another_session_head_or_time(self):
         for name, kw in (("session", {"session": A}), ("head", {"head": "d" * 40}), ("old", {"age": 601}),

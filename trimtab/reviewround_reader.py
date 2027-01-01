@@ -5,13 +5,13 @@ the repository is private (`gh api` GET only). Read-only: it never writes the le
 session posts the comment RVL-1 allows (SEC-2.3). Run it from inside the checkout. Standard library only
 (ENG-3).
 
-Output: JSON carrying `"v": 1` (`status`, `verdict`, `check-fixes`), or the comment's Markdown (`comment`, under
-its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed or removed only in v2, which
+Output: JSON carrying `"v": 1` (`status`, `verdict`, `check-fixes`, `submit`, `resume`), or the comment's
+Markdown (`comment`, under its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed or removed only in v2, which
 ADR 0104 says how to adopt.
 
 Exit codes: 0 the read succeeded, whatever the verdict (read its `verdict`: `stop` is not an error here; for
-`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced, or `check-fixes` found a
-breach; 2 a read failed, or the
+`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced, `check-fixes` found a
+breach, `submit` was not recorded, or this session does not own the loop it ran `resume` for; 2 a read failed, or the
 arguments were refused, and nothing is decided (SEC-2.5).
 """
 
@@ -382,17 +382,31 @@ def _prose(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]],
                      if line in shown[path] and line not in new.get(path, frozenset()))
 
 
-def _abandoned(n: int, events: list[dict], takeovers: tuple[reviewround.SessionEvent, ...]) -> bool:
-    """Whether a session took over when the loop held round `n`, and no pass ran or was submitted in it since. A
-    session's own round is so never closed by the takeover that came before its work in it (ADR 0115)."""
-    worked = max((datetime.fromisoformat(e["time"]) for e in events), default=None)
-    return worked is not None and any(t.rounds >= n and datetime.fromisoformat(t.time) >= worked for t in takeovers)
+def _abandoned(n: int, events: list[dict], takeovers: tuple[reviewround.SessionEvent, ...],
+               required: frozenset, failed: str) -> bool:
+    """Whether the latest session to take the loop over when it held round `n` did no work in it: ran none of its
+    passes, before the takeover or after, and submitted nothing since. A session so never closes a round whose passes it
+    saw (ADR 0115). A `pass` that is no review pass of the round, such as a plan skill, is not work in it."""
+    last = next((t for t in reversed(takeovers) if t.rounds >= n), None)
+    if last is None:
+        return False
+    needed = reviewround.widened(required, failed)
+
+    def its_own(e: dict) -> bool:
+        if "session" in e:
+            return e["session"] == last.session
+        return datetime.fromisoformat(e["time"]) > datetime.fromisoformat(last.time)
+
+    return not any(its_own(e) for e in events
+                   if e["type"] == "findings" or e["type"] == "pass" and reviewround.selects(needed, e["skill"]))
 
 
-def _carried(facts: Facts, left: reviewround.Round, head: str) -> tuple[reviewround.Finding, ...]:
+def _carried(facts: Facts, left: reviewround.Round, head: str
+             ) -> tuple[tuple[reviewround.Finding, ...], tuple[tuple[str, str], ...]]:
     """The findings recorded in a round that was left incomplete, each at the line of `head` that still holds its
-    line's text in the same file, the nearest one. One whose text is gone has nothing left to judge."""
-    read_line, out = facts.line_reader(head), []
+    line's text in the same file, the nearest one; and the (path, category) of each whose text is gone,
+    which has nothing left to judge."""
+    read_line, out, lost = facts.line_reader(head), [], set()
     texts: dict[str, list[str]] = {}
     for f in (f for found in left.submitted.values() for f in found):
         if f.path not in texts:
@@ -401,7 +415,9 @@ def _carried(facts: Facts, left: reviewround.Round, head: str) -> tuple[reviewro
               if reviewround.thread_key(f.path, f.category, text) == f.key]
         if at:
             out.append(replace(f, line=min(at, key=lambda n: abs(n - f.line))))
-    return tuple(out)
+        else:
+            lost.add((f.path, f.category))
+    return tuple(out), tuple(sorted(lost))
 
 
 def _rounds(facts: Facts, base: str, loop_head: str) -> tuple[reviewround.Round, ...]:
@@ -419,16 +435,18 @@ def _rounds(facts: Facts, base: str, loop_head: str) -> tuple[reviewround.Round,
         for e in events:
             if e["type"] == "findings":
                 submitted[e["skill"]] = tuple(reviewround.Finding(skill=e["skill"], **i) for i in e["items"])
-        if out and reviewround.left_incomplete(out[-1]) and (carried := _carried(facts, out[-1], head)):
-            # Under a name no skill can have, so it never counts as a pass that ran.
-            submitted[f"round {n - 1}, left incomplete"] = carried
+        lost: tuple[tuple[str, str], ...] = ()
+        if out and reviewround.left_incomplete(out[-1]):
+            carried, lost = _carried(facts, out[-1], head)
+            if carried:  # under a name no skill can have, so it never counts as a pass that ran
+                submitted[f"round {n - 1}, left incomplete"] = carried
         added = facts.added(base, head)
         out.append(reviewround.Round(
             number=n, head=head, required=required, triage_failed=failed,
             recorded=frozenset(e["skill"] for e in events if e["type"] == "pass"),
             submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted),
             prose=_prose(facts, base, head, added, submitted),
-            abandoned=_abandoned(n, events, takeovers)))
+            abandoned=_abandoned(n, events, takeovers, required, failed), lost=lost))
     return tuple(out)
 
 
@@ -796,16 +814,24 @@ def _finding(f: reviewround.Finding, secret: frozenset[str]) -> dict:
             "security": f.key in secret or reviewround.is_security(f)}
 
 
-def _resumed(facts: Facts, head: str) -> int:
-    """`resume`: report the loop's latest takeover. guard-github decided and recorded it before this ran (ADR 0115),
-    so with none recorded the guard was not on, and nothing was taken over."""
-    heads = frozenset(r[0]["head"] for r in facts.ledger.rounds()) | {head}
+def _resumed(facts: Facts, base: str, head: str, environ) -> int:
+    """`resume`: whose loop it is now, and what its last judged round listed to fix. guard-github decided and recorded a
+    takeover before this ran (ADR 0115). Exit 0 when this session owns the loop, or nobody does and there is nobody to
+    follow; 1 when another session does, when someone is left to follow (the guard was off), or when this session has no
+    name here."""
+    rounds = _rounds(facts, base, head)
     events = _session_events(facts)
-    owner = reviewround.ownership(events, heads).owner
-    last = next((e for e in reversed(events) if e.type == "resume" and e.session == owner), None)
-    _emit("resume", {"head": head, "taken_over": last is not None, "at": last.head if last else "",
-                     "rounds": last.rounds if last else 0})
-    return 0 if last else 1
+    own = reviewround.ownership(events, frozenset(r.head for r in rounds) | {head})
+    session = environ.get("CLAUDE_CODE_SESSION_ID")
+    me = session_hash(session) if session else ""
+    last = next((t for t in reversed(own.takeovers) if t.session == me), None)
+    owner = "unknown" if not me else "none" if not own.owner else \
+        "this session" if own.owner == me else "another session"
+    secret = reviewround.secret_keys(rounds)
+    _emit("resume", {"head": head, "owner": owner, "taken_over": last is not None, "at": last.head if last else "",
+                     "rounds": last.rounds if last else 0,
+                     "to_fix": [_finding(f, secret) for f in reviewround.told_to_fix(rounds)]})
+    return 0 if owner in ("this session", "none") and not reviewround.predecessor(events, own, me) else 1
 
 
 def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
@@ -882,11 +908,11 @@ def main(argv: list[str], environ=os.environ) -> int:
             _emit("status", report)
             return 0 if report["enforced"] else 1
         head = facts.sha(args.head)
-        if args.action == "resume":
-            return _resumed(facts, head)
         if args.action == "submit":
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
+        if args.action == "resume":
+            return _resumed(facts, base, head, environ)
         rounds = _rounds(facts, base, head)
         found = _instance(environ)
         breaches = _breaches(facts, base, rounds, head, _limits(found))
