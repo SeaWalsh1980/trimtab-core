@@ -238,6 +238,19 @@ class Block(unittest.TestCase):
             with self.subTest(bad):
                 self.assertIsInstance(self.refusal(bad), rr.ShapeError)
 
+    def test_a_stray_bar_does_not_hide_an_answer_the_pass_left_out(self):
+        for name, bad in (("severity", row(severity="", text="a | b")), ("severity", row(severity="blocker", text="a|b")),
+                          ("line", row(line="12-15", text="a | b")), ("path", row(path="", fix="a | b")),
+                          ("category", row(category="", text="a || b")), ("origin", row(origin="old", text="a | b")),
+                          ("fix", row(text="a | ", fix=""))):
+            with self.subTest(name, row=bad):
+                self.assertNotIsInstance(self.refusal(bad), rr.ShapeError)
+
+    def test_bars_in_the_text_of_a_full_row_are_a_fault_of_shape(self):
+        for bad in (row(text="a || b"), row(text="a | b | c", fix="d | e"), row(origin="", text="a | b")):
+            with self.subTest(bad):
+                self.assertIsInstance(self.refusal(bad), rr.ShapeError)
+
     def test_a_value_written_another_way_is_a_fault_of_shape(self):
         for name, value in (("severity", "HIGH"), ("origin", "Pre-Existing"), ("line", "02"), ("line", "L2")):
             with self.subTest(f"{name} {value!r}"):
