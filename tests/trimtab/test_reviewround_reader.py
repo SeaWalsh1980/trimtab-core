@@ -1155,6 +1155,24 @@ class Fixes(Command):
         self.assertEqual(json.loads(out)["breaches"], ["edits outside the change's files and their tests: app/base.py"])
         self.assertEqual(v["verdict"], "stop")
 
+    def test_a_plan_run_that_fixes_a_finding_and_records_the_round_goes_on(self):
+        """The stop every plan run met after a round that found something (ADR 0115)."""
+        branch = "plan/0001-x/item-01-part1"
+        git(self.repo, "branch", "-m", branch)
+        self.ledger = Ledger(self.cfg, REPO, branch, clock=lambda: NOW)
+        first = self.head
+        self.full_round(first, findings={"code-review": [
+            {"severity": "medium", "path": "app/x.py", "line": 2, "category": "naming", "rule": "-",
+             "key": "a" * 64, "text": "Return says nothing.", "fix": "Name it."}]})
+        fixed = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        entry = commit(self.repo, "docs/" "plans/unauthorised/0001-x/item-01-part1-01.md", "# Later\n")
+        record = commit(self.repo, "docs/" "plans/progress/0001-x/item-01-part1.md", "- round 1 (abcdef1): fixed\n")
+        self.bind(first, fixed, entry, record, head=record)
+
+        v = self.verdict()
+
+        self.assertEqual((v["verdict"], v["code"], v["round"]), ("review", "next_round", 2), v["reason"])
+
     def test_a_fix_inside_the_changes_files_is_no_breach(self):
         first = self.head
         self.full_round(first)

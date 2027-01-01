@@ -1229,9 +1229,57 @@ class Breaches(unittest.TestCase):
 # ---- the fix limits (RVL-1) --------------------------------------------------------------------------------
 
 def check(*changes, files=frozenset({FILE, "app/y.py"}), base_lines=None, thresholds=(), rules_dir=".claude/rules",
-          instance_repo=False):
+          instance_repo=False, branch="fix/x"):
     return rr.check_fixes(changes, files, base_lines or {}, markers=DEFAULT_FIX_MARKERS, thresholds=thresholds,
-                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir, instance_repo=instance_repo)
+                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir, instance_repo=instance_repo,
+                          branch=branch)
+
+
+PART = "plan/0001-x/item-01-part1"
+OWN_RECORD = "docs/" "plans/progress/0001-x/item-01-part1.md"
+OWN_ENTRY = "docs/" "plans/unauthorised/0001-x/item-01-part1-01.md"
+
+
+class PlanRunRecords(unittest.TestCase):
+    """What a plan run must write after each round is not a fix (ADR 0115)."""
+
+    def test_the_parts_own_record_and_a_new_register_entry_are_no_breach(self):
+        for change in (Change(OWN_RECORD, "M", ("- round 1 (abcdef1): fixed",), 0),
+                       Change(OWN_RECORD, "A", ("## Status",), 0),
+                       Change(OWN_RECORD, "M", ("blocked: x",), 1, False, ("part 2",)),
+                       Change(OWN_ENTRY, "A", ("# A finding",), 0)):
+            with self.subTest(change=change):
+                self.assertEqual(check(change, branch=PART), ())
+
+    def test_a_record_that_quotes_a_suppression_marker_is_no_breach(self):
+        self.assertEqual(check(Change(OWN_RECORD, "M", ("the finding was `# noqa`",), 0), branch=PART), ())
+
+    def test_every_other_plan_file_still_breaches(self):
+        plans = "docs/" "plans/"
+        for path in ("progress/0001-x/item-01-part2.md", "progress/0001-x/item-02-part1.md",
+                     "progress/0002-y/item-01-part1.md", "authorised/0001-x.md", "authorised/0001-x.writes",
+                     "unauthorised/0001-x/item-01-part2-01.md", "unauthorised/0002-y/item-01-part1-01.md",
+                     "unauthorised/0001-x/notes.md", "unauthorised/0001-x/sub/item-01-part1-01.md"):
+            with self.subTest(path=path):
+                self.assertTrue(check(Change(plans + path, "A", ("x",), 0), files=frozenset({plans + path}),
+                                      branch=PART))
+
+    def test_an_entry_the_run_did_not_add_and_a_deleted_or_binary_record_still_breach(self):
+        for change in (Change(OWN_ENTRY, "M", ("x",), 1), Change(OWN_ENTRY, "D", (), 3),
+                       Change(OWN_ENTRY, "A", (), 0, True), Change(OWN_RECORD, "D", (), 3),
+                       Change(OWN_RECORD, "M", (), 0, True)):
+            with self.subTest(change=change):
+                self.assertTrue(check(change, files=frozenset({change.path}), branch=PART))
+
+    def test_off_a_plan_parts_branch_the_same_files_breach(self):
+        for branch in ("fix/x", "", "plan/0001-x", "plan/0001-x/item-01"):
+            with self.subTest(branch=branch):
+                self.assertTrue(check(Change(OWN_RECORD, "M", ("x",), 0), branch=branch))
+
+    def test_a_breach_beside_the_records_is_still_named(self):
+        found = check(Change(OWN_RECORD, "M", ("x",), 0), Change("app/other.py", "M", ("x",), 0), branch=PART)
+
+        self.assertEqual(found, ("edits outside the change's files and their tests: app/other.py",))
 
 
 class FixLimits(unittest.TestCase):
