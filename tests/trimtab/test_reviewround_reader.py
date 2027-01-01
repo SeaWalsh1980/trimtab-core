@@ -1052,6 +1052,11 @@ class Verdicts(Command):
         self.assertEqual([(f["path"], f["line"], f["severity"]) for f in v["documentation"]],
                          [("app/old.py", 2, "high")])
 
+    def test_one_in_the_projects_own_rules_stops_a_plan_run(self):
+        found = self.a_documentation_finding("Text.\n", 1, path="guide/house.md")
+        with mock.patch.object(Facts, "rules", lambda facts, commit: ([], "guide")):
+            self.assertEqual(self.plan_run(found)["code"], "off_scope_blocker")
+
     def test_one_on_a_line_of_code_stops_a_plan_run(self):
         v = self.plan_run(self.a_documentation_finding('def f():\n    """It returns one."""\n    return 1\n', 3))
 

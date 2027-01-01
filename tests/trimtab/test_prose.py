@@ -51,7 +51,9 @@ class Python(unittest.TestCase):
     def test_a_comment_a_tool_acts_on_does_not_count(self):
         for comment in ("#!/usr/bin/env python3", "# -*- coding: latin-1 -*-", "# type: ignore", "# noqa: E501",
                         "# pragma: no cover", "# nosec B101", "# pylint: disable=all", "# mypy: ignore-errors",
-                        "# ruff: noqa", "# fmt: off", "# explained here  # noqa"):
+                        "# ruff: noqa", "# fmt: off", "# explained here  # noqa", "# trivy:ignore:X-1",
+                        "# checkov:skip=X", "# semgrep: off", "# NOSONAR", "# vim: set fileencoding=latin-1",
+                        "# anytool[rule]", "# key=value"):
             with self.subTest(comment):
                 self.assertEqual(lines_of(f"{comment}\nx = 1\n"), [])
 
@@ -64,6 +66,17 @@ class Python(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(lines_of(text), [])
 
+    def test_a_plain_comment_with_a_colon_counts(self):
+        self.assertEqual(lines_of("# Note: this is why.\nx = 1\n"), [1])
+
+    def test_a_file_with_inline_script_metadata_has_none(self):
+        self.assertEqual(lines_of('# /// script\n# dependencies = ["x"]\n# ///\n# A comment.\n'), [])
+
+    def test_a_file_python_would_decode_otherwise_has_none(self):
+        for text in ("# coding: utf-7\n# a comment\n", "# a comment\n# \ufffd\n", "# coding: no-such\n# a\n"):
+            with self.subTest(text):
+                self.assertEqual(lines_of(text), [])
+
     def test_lines_are_counted_as_git_counts_them(self):
         self.assertEqual(lines_of("x = 1\r\n# a comment\r\n"), [2])
         self.assertEqual(lines_of("x = 1\f\n# a comment\n"), [2])
@@ -72,6 +85,27 @@ class Python(unittest.TestCase):
 class OtherFiles(unittest.TestCase):
     def test_every_line_of_a_markdown_file_that_says_something_counts(self):
         self.assertEqual(lines_of("# Title\n\nText.\n", "docs/a.md"), [1, 3])
+
+    def test_a_markdown_line_a_tool_or_reader_would_run_does_not_count(self):
+        text = ("---\nname: x\n---\nText.\n```sh\nrun it\n```\nMore.\n\n    indented code\n<!-- a marker\nstill -->\n"
+                "Last.\n~~~\nnever closed\n")
+
+        self.assertEqual(lines_of(text, "docs/a.md"), [4, 8, 13])
+
+    def test_a_longer_fence_holds_a_shorter_one(self):
+        self.assertEqual(lines_of("````\n```\nrun\n```\n````\nText.\n", "docs/a.md"), [6])
+
+    def test_markdown_with_a_fence_or_front_matter_it_cannot_follow_has_none(self):
+        for text in ("Text.\n     ```\nText.\n", "> ```\n> run\n", "---\nname: x\n"):
+            with self.subTest(text):
+                self.assertEqual(lines_of(text, "docs/a.md"), [])
+
+    def test_markdown_that_steers_an_agent_has_none(self):
+        for path in ("CLAUDE.md", "app/AGENTS.md", "HARNESS.md", "skills/x/SKILL.md", "agents/a.md", "commands/c.md",
+                     "a/rules/r.md", ".claude/rules/r.md", ".github/x.md", "docs/" "plans/p.md", "app/.cursor/r.md",
+                     "routines/r.md", "hooks/h.md", "app/claude.md"):
+            with self.subTest(path):
+                self.assertEqual(lines_of("Text.\n", path), [])
 
     def test_no_line_of_any_other_file_counts(self):
         for path in ("app/x.sh", "app/x.pyi", "config.yaml", "README", "a.md.txt"):

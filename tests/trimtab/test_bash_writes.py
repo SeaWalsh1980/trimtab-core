@@ -760,6 +760,28 @@ class Hook(unittest.TestCase):
                 self.assertEqual((done.returncode, self.commit_events(ledger)), (2, []))
                 self.assertIn(path, done.stderr)
 
+    def test_a_worktree_cannot_widen_what_its_commits_may_change(self):
+        """Its own write allowlist is a file in it, so the list where the call runs applies too."""
+        other, ledger = self.a_worktree("feat/y")
+        (other / ".claude" / "write-allowlist").write_text("**\n")
+        (other / "Makefile").write_text("two\n")
+
+        done = self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -qm x Makefile")
+
+        self.assertEqual((done.returncode, self.commit_events(ledger)), (2, []))
+        self.assertIn("Makefile", done.stderr)
+
+    def test_a_worktree_that_leaves_a_plan_branch_during_the_call_is_judged_as_the_plan_s(self):
+        other, ledger = self.a_worktree()
+        (other / "src" / "a.py").write_text("two\n")
+
+        done = self.around(f"git -C {other} switch -qc feat/z && "
+                           f"git -C {other} -c user.email=t@t -c user.name=t commit -qam x")
+
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("src/a.py", done.stderr)
+        self.assertEqual(self.commit_events(Ledger(self.config, "owner/proj", "feat/z", clock=lambda: FIXED_TIME)), [])
+
     def test_a_commit_in_another_worktree_of_a_path_allowed_there_is_recorded(self):
         other, ledger = self.a_worktree()
         (other / "src" / "feature").mkdir()

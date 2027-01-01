@@ -1320,6 +1320,31 @@ class DocumentationInAPlanRun(unittest.TestCase):
         self.assertEqual((decide(rounds, run=True, plan=True).kind, len(rr.old_findings(rounds)),
                           rr.documentation_findings(rounds)), ("done", 1, ()))
 
+    def test_listed_as_documentation_and_back_as_an_older_critical_it_is_listed_as_that(self):
+        rs = (self.round(self.doc(), finding(line=2)),
+              self.round(self.doc(severity="critical", origin=OLD), number=2, head=H2, at_base=((FILE, 4),)))
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual(([f.severity for f in rr.old_findings(rs)], rr.documentation_findings(rs)),
+                         (["critical"], ()))
+        self.assertEqual([("round 2" in d, "critical" in d) for d in v.decisions if "older than" in d], [(True, True)])
+
+    def test_an_older_finding_that_comes_back_at_a_higher_severity_is_listed_at_it(self):
+        rs = (self.round(self.doc(origin=OLD), finding(line=2), at_base=((FILE, 4),)),
+              self.round(self.doc(severity="critical", origin=OLD), number=2, head=H2, at_base=((FILE, 4),)))
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual([f.severity for f in rr.old_findings(rs)], ["critical"])
+        self.assertEqual(len([d for d in v.decisions if "older than" in d]), 2)
+
+    def test_listed_as_older_and_back_as_made_out_of_date_it_is_listed_as_that_too(self):
+        rs = (self.round(self.doc(origin=OLD), finding(line=2), at_base=((FILE, 4),)),
+              self.round(self.doc(origin="worsened"), number=2, head=H2, at_base=((FILE, 4),)))
+
+        self.assertEqual((len(rr.old_findings(rs)), len(rr.documentation_findings(rs))), (1, 1))
+
     def test_an_issue_run_keeps_the_stop(self):
         self.assertEqual(decide([self.round(self.doc())], run=True).code, "off_scope_blocker")
 
