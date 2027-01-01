@@ -19,7 +19,8 @@ from trimtab import config as project_config
 
 from test_enforcement_tools import git
 from test_scrub import isolate_git
-from trimtab import cli, reviewround, reviewround_reader
+from trimtab import cli, planacts, reviewround, reviewround_reader
+from trimtab.adapters import guard_github, review_round_record, review_takeover
 from trimtab.reviewround_ledger import Ledger, session_hash
 from trimtab.reviewround_reader import Facts, ReadError
 
@@ -515,6 +516,37 @@ class Scan(Command):
 
     def test_a_scan_passed_on_the_head_is_done(self):
         self.assertEqual(self.verdict_with("pass")["verdict"], "done")
+
+    def test_a_resumed_run_goes_from_the_guards_takeover_to_done(self):
+        """Every ledger line after the first session's is written by the hooks themselves (ADR 0115)."""
+        branch, new = "plan/0001-x/item-01-part1", "session-b"
+        git(self.repo, "branch", "-m", branch)
+        self.ledger = Ledger(self.cfg, REPO, branch, clock=lambda: NOW)
+        self.bind(*git(self.repo, "rev-list", "main..HEAD").split())
+        self.ledger.triage(self.head)
+        self.ledger.review_pass(self.head, "code-review", SESSION)
+        self.head = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        self.ledger.commit(self.head, SESSION)
+        support = mock.Mock(plan_run=True)
+        support.facts.branch_head.return_value = self.head
+        skill = {"tool_name": "Skill", "cwd": str(self.repo), "session_id": new}
+        empty = ("<!-- trimtab-round-findings v2 -->\n"
+                 "| severity | path | line | category | rule | origin | finding | fix |\n"
+                 "|---|---|---|---|---|---|---|---|\n<!-- /trimtab-round-findings -->\n")
+
+        with mock.patch.object(planacts, "resume_ok"), mock.patch.object(review_takeover, "_stop_cleared"):
+            review_takeover.take_over(support, self.repo, new, self.cfg)
+        said = [review_round_record.decide({**skill, "hook_event_name": "PreToolUse",
+                                            "tool_input": {"skill": "review-triage"}}, self.cfg)]
+        for name in FLOOR:
+            said.append(review_round_record.decide({**skill, "hook_event_name": "PostToolUse", "tool_response": {},
+                                                    "tool_input": {"skill": name}}, self.cfg))
+            self.assertEqual(guard_github.record_review_call(self.repo, new, self.cfg, [(name, empty)],
+                                                             frozenset({"submit"})), "")
+        v = self.verdict_with("pass")
+
+        self.assertEqual(said, [(0, "")] * 4)
+        self.assertEqual((v["verdict"], v["round"]), ("done", 2), v["reason"])
 
     def test_a_failed_scan_stops(self):
         v = self.verdict_with("fail")
@@ -1239,7 +1271,10 @@ class Resumed(Command):
         self.ledger.call(self.B, fixed)
         self.full_round(fixed)
 
-        self.assertEqual(self.verdict()["code"], "secret_scan")
+        v = self.verdict()
+
+        self.assertEqual(v["code"], "secret_scan")
+        self.assertTrue(any("naming in app/x.py" in d["text"] for d in v["decisions"]), v["decisions"])
 
     def test_findings_are_carried_through_two_interrupted_rounds(self):
         stopped = self.stops_part_way([self.a_finding()])
@@ -1269,12 +1304,111 @@ class Resumed(Command):
         self.assertEqual(self.verdict()["code"], "head_moved_incomplete")
 
     def test_resume_reports_the_takeover_the_guard_recorded(self):
-        before = self.run_cli("resume")
         self.takes_over(self.B, self.A, self.head, rounds=0)
-        code, out, err = self.run_cli("resume")
 
-        self.assertEqual((before[0], json.loads(before[1])["taken_over"]), (1, False))
-        self.assertEqual((code, json.loads(out)["taken_over"], json.loads(out)["at"]), (0, True, self.head), err)
+        code, said = self.resumed(self.B)
+
+        self.assertEqual((code, said["owner"], said["taken_over"], said["at"]), (0, "this session", True, self.head))
+
+    def resumed(self, session):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session}):
+            code, out, err = self.run_cli("resume")
+        self.assertIn(code, (0, 1), err)
+        return code, json.loads(out)
+
+    def test_resume_by_the_session_that_already_owns_the_loop_is_no_failure(self):
+        code, said = self.resumed(self.A)
+
+        self.assertEqual((code, said["owner"], said["taken_over"]), (0, "this session", False))
+
+    def test_resume_with_nobody_to_follow_is_no_failure(self):
+        self.ledger = Ledger(self.cfg, REPO, "plan/0001-x/item-02-part1", clock=lambda: self.now)
+        git(self.repo, "branch", "-m", "plan/0001-x/item-02-part1")
+
+        code, said = self.resumed(self.B)
+
+        self.assertEqual((code, said["owner"]), (0, "none"))
+
+    def test_resume_the_guard_did_not_record_is_a_failure(self):
+        """A guard that was off records nothing, whoever owns the loop."""
+        self.assertEqual((self.resumed(self.B)[0], self.resumed(self.B)[1]["owner"]), (1, "another session"))
+
+        self.takes_over(self.B, self.A, self.head, rounds=0)
+
+        self.assertEqual(self.resumed("session-c")[0], 1)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            code, out, _ = self.run_cli("resume")
+        self.assertEqual((code, json.loads(out)["owner"]), (1, "unknown"))
+
+    def test_resume_lists_what_the_stopped_session_was_told_to_fix(self):
+        self.full_round(self.first, findings={"code-review": [self.a_finding()]})
+        stopped = commit(self.repo, "docs/" "plans/progress/0001-x/item-01-part1.md", "blocked\n")
+        self.ledger.commit(stopped, self.A)
+        self.takes_over(self.B, self.A, stopped)
+
+        self.assertEqual([(f["path"], f["severity"]) for f in self.resumed(self.B)[1]["to_fix"]], [("app/x.py", "high")])
+
+    def leaves_its_round(self, session):
+        """`session` commits without finishing the round, and looks at the verdict."""
+        moved = commit(self.repo, "app/x.py", "def f():\n    return 2\n")
+        self.ledger.commit(moved, session)
+        self.ledger.call(session, moved)
+        return self.verdict()["code"]
+
+    def test_a_session_cannot_close_a_round_it_ran_a_pass_in_by_taking_over_after_it(self):
+        """Else it could read a finding in a pass's output, submit nothing, and drop the round (ADR 0115)."""
+        self.ledger.triage(self.first)
+        self.ledger.review_pass(self.first, "code-review", self.B)
+        self.takes_over(self.B, self.A, self.first)
+
+        self.assertEqual(self.leaves_its_round(self.B), "head_moved_incomplete")
+
+    def test_loading_a_skill_that_is_no_review_pass_is_not_work_in_the_round(self):
+        self.ledger.triage(self.first)
+        self.ledger.review_pass(self.first, "code-review", self.A)
+        self.takes_over(self.B, self.A, self.first)
+        self.now = "2026-12-20T11:30:00+00:00"
+        self.ledger.review_pass(self.first, "plan-item", self.B)
+
+        self.assertEqual(self.leaves_its_round(self.B), "next_round")
+
+    def test_a_round_opened_after_the_takeover_is_not_closed_by_it(self):
+        self.takes_over(self.B, self.A, self.first, rounds=0)
+        self.ledger.triage(self.first)  # within the same second
+
+        self.assertEqual(self.leaves_its_round(self.B), "head_moved_incomplete")
+
+    def test_a_third_session_may_close_the_round_the_second_worked_in(self):
+        self.ledger.triage(self.first)
+        self.takes_over(self.B, self.A, self.first)
+        self.now = "2026-12-20T11:30:00+00:00"
+        self.ledger.review_pass(self.first, "code-review", self.B)
+        self.takes_over("session-c", self.B, self.first, at="2026-12-20T12:00:00+00:00")
+
+        self.assertEqual(self.leaves_its_round("session-c"), "next_round")
+
+    def test_a_finding_whose_line_appears_twice_is_carried_to_the_nearest(self):
+        self.stops_part_way([self.a_finding(line=2)])
+        twice = commit(self.repo, "app/x.py", "def f():\n    # why\n    return 1\n\n\ndef g():\n    return 1\n")
+        again = commit(self.repo, "app/x.py", "def g():\n" + "    pass\n" * 3 + "    return 1\n\n\ndef f():\n"
+                       "    return 1\n")
+        for sha in (twice, again):
+            self.ledger.commit(sha, self.A)
+        self.takes_over(self.B, self.A, again)
+        self.ledger.call(self.B, again)
+        self.full_round(again)
+
+        self.assertEqual([f["line"] for f in self.verdict()["fix"]], [5])
+
+    def test_a_security_finding_stays_one_when_it_is_carried(self):
+        key = reviewround.thread_key("app/x.py", "security", "    return 1")
+        stopped = self.stops_part_way([self.a_finding(category="security", key=key)])
+        self.takes_over(self.B, self.A, stopped)
+        self.ledger.call(self.B, stopped)
+        self.full_round(stopped)
+
+        self.assertEqual([f["security"] for f in self.verdict()["fix"]], [True])
 
     def test_status_names_the_takeover_to_a_session_that_does_not_own_the_loop(self):
         said = {}

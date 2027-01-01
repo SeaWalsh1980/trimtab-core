@@ -131,6 +131,22 @@ class Rounds(LedgerCase):
         with self.assertRaises(rl.LedgerError):
             led.review_pass(H2, "code-review")
 
+    def test_a_pass_names_the_session_that_ran_it_once_for_each(self):
+        led = self.ledger()
+        led.triage(H1)
+        for session in ("session-a", "session-a", "session-b"):
+            led.review_pass(H1, "code-review", session)
+
+        self.assertEqual([e["session"] for e in led.rounds()[0][1:]],
+                         [session_hash("session-a"), session_hash("session-b")])
+
+    def test_a_pass_recorded_before_passes_named_their_session_is_still_read(self):
+        led = self.ledger()
+        led.triage(H1)
+        led.review_pass(H1, "code-review")
+
+        self.assertNotIn("session", led.rounds()[0][1])
+
     def test_findings_are_held_with_their_items(self):
         led = self.ledger()
         led.triage(H1)

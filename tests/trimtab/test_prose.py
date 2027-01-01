@@ -96,9 +96,17 @@ class OtherFiles(unittest.TestCase):
         self.assertEqual(lines_of("````\n```\nrun\n```\n````\nText.\n", "docs/a.md"), [6])
 
     def test_markdown_with_a_fence_or_front_matter_it_cannot_follow_has_none(self):
-        for text in ("Text.\n     ```\nText.\n", "> ```\n> run\n", "---\nname: x\n"):
+        for text in ("Text.\n     ```\nText.\n", "> ```\n> run\n", "---\nname: x\n",
+                     "```not a fence``` text\n\n```\nrun\n```\n",
+                     "1. ```sh\n   run it\n   ```\n\nText.\n", "2) ~~~\n   run it\n", "Text with ``` in it.\n"):
             with self.subTest(text):
                 self.assertEqual(lines_of(text, "docs/a.md"), [])
+
+    def test_a_fence_line_with_a_language_inside_an_open_block_does_not_close_it(self):
+        self.assertEqual(lines_of("```\n```sh\nrun it\n```\nText.\n", "docs/a.md"), [5])
+
+    def test_a_tab_indented_line_and_all_after_an_unclosed_comment_do_not_count(self):
+        self.assertEqual(lines_of("Text.\n\trun it\n<!-- hidden\nstill hidden\n", "docs/a.md"), [1])
 
     def test_markdown_that_steers_an_agent_has_none(self):
         for path in ("CLAUDE.md", "app/AGENTS.md", "HARNESS.md", "skills/x/SKILL.md", "agents/a.md", "commands/c.md",

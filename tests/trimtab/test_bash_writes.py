@@ -782,6 +782,19 @@ class Hook(unittest.TestCase):
         self.assertIn("src/a.py", done.stderr)
         self.assertEqual(self.commit_events(Ledger(self.config, "owner/proj", "feat/z", clock=lambda: FIXED_TIME)), [])
 
+    def test_a_worktree_that_moves_to_another_plan_s_branch_during_the_call_is_judged_by_both_plans(self):
+        other, _ = self.a_worktree()
+        (other / "src" / "feature").mkdir()
+        (other / "src" / "feature" / "new.py").write_text("one\n")
+        git(other, "add", "-A")
+        elsewhere = "plan/0002-other/item-01-part1"
+
+        done = self.around(f"git -C {other} switch -qc {elsewhere} && "
+                           f"git -C {other} -c user.email=t@t -c user.name=t commit -qm x")
+
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.commit_events(Ledger(self.config, "owner/proj", elsewhere, clock=lambda: FIXED_TIME)), [])
+
     def test_a_commit_in_another_worktree_of_a_path_allowed_there_is_recorded(self):
         other, ledger = self.a_worktree()
         (other / "src" / "feature").mkdir()

@@ -28,14 +28,14 @@ def finding(severity="high", line=2, category="error-handling", skill=CODE, key=
 
 
 def round_(number=1, head=H1, found=(), required=FLOOR, recorded=None, submitted=None, added=None,
-           triage_failed="", at_base=frozenset(), abandoned=False, prose=frozenset()):
+           triage_failed="", at_base=frozenset(), abandoned=False, prose=frozenset(), lost=()):
     recorded = FLOOR if recorded is None else recorded
     by_skill = {s: () for s in (FLOOR if submitted is None else submitted)}
     for f in found:
         by_skill[f.skill] = by_skill.get(f.skill, ()) + (f,)
     return rr.Round(number=number, head=head, required=frozenset(required), recorded=frozenset(recorded),
                     submitted=by_skill, added=ADDED if added is None else added, triage_failed=triage_failed,
-                    at_base=frozenset(at_base), abandoned=abandoned, prose=frozenset(prose))
+                    at_base=frozenset(at_base), abandoned=abandoned, prose=frozenset(prose), lost=tuple(lost))
 
 
 def mine(*commits):
@@ -242,7 +242,7 @@ class Block(unittest.TestCase):
         for name, bad in (("severity", row(severity="", text="a | b")), ("severity", row(severity="blocker", text="a|b")),
                           ("line", row(line="12-15", text="a | b")), ("path", row(path="", fix="a | b")),
                           ("category", row(category="", text="a || b")), ("origin", row(origin="old", text="a | b")),
-                          ("fix", row(text="a | ", fix=""))):
+                          ("fix", row(text="a | ", fix="")), ("finding", row(text="", fix="a | b"))):
             with self.subTest(name, row=bad):
                 self.assertNotIsInstance(self.refusal(bad), rr.ShapeError)
 
@@ -547,6 +547,11 @@ class TakingOver(unittest.TestCase):
 
                 self.assertEqual(rr.predecessor(events, own, S2), follows)
 
+    def test_a_replaced_session_cannot_take_the_loop_back(self):
+        own = rr.ownership([call(S1, H1), took(S2, S1), took(S1, S2)], frozenset({H1}))
+
+        self.assertEqual((own.owner, [t.session for t in own.takeovers]), (S2, [S2]))
+
     def test_a_takeover_that_does_not_follow_the_owner_changes_nothing(self):
         who = self.bound(call(S1, H1), took(S2, S3), call(S2, H2))
 
@@ -594,6 +599,38 @@ class AbandonedRounds(unittest.TestCase):
         v = decide(rs, head=H2)
 
         self.assertEqual((v.kind, v.code), ("stop", "rounds_used"))
+
+    def test_the_comment_shows_each_judged_round_once_and_none_as_where_the_loop_stopped(self):
+        low = finding(severity="low", line=4)
+        closed = {"submitted": {CODE}, "abandoned": True}
+        for name, rs in (("first", [round_(**closed), round_(number=2, head=H2, found=[low])]),
+                         ("between", [round_(found=[finding(line=2)]), round_(number=2, head=H2, **closed),
+                                      round_(number=3, head=H3, found=[low])])):
+            with self.subTest(name):
+                v = decide(rs)
+                text = rr.render_comment(rs[-1].head, rs, private=True, verdict=v)
+
+                self.assertEqual(v.kind, "done")
+                self.assertEqual((text.count(f"### Round {len(rs)} "), text.count("the loop stopped")), (1, 0))
+
+    def test_the_comment_shows_a_closed_last_rounds_findings_as_open(self):
+        rs = [round_(submitted={CODE}, found=[finding(severity="high")], abandoned=True)]
+
+        text = rr.render_comment(H2, rs, private=True, verdict=decide(rs, head=H2))
+
+        self.assertIn("open (the loop stopped)", text)
+
+    def test_a_finding_that_could_not_be_carried_is_named(self):
+        rs = [round_(submitted={CODE}, abandoned=True), round_(number=2, head=H2, lost=(("app/x.py", "naming"),))]
+
+        self.assertTrue(any("naming in app/x.py" in d and "round 1" in d for d in decide(rs).decisions))
+
+    def test_what_an_earlier_session_was_told_to_fix_is_still_known(self):
+        f = finding(severity="high")
+        rs = [round_(found=[f]), round_(number=2, head=H2, submitted={CODE}, abandoned=True)]
+
+        self.assertEqual([x.key for x in rr.told_to_fix(rs)], [f.key])
+        self.assertEqual(rr.told_to_fix([]), ())
 
     def test_a_round_no_takeover_closed_still_stops(self):
         v = decide([round_(submitted={CODE})], head=H2)

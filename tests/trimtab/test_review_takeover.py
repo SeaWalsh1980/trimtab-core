@@ -34,10 +34,16 @@ ADMIN = KEYS["accounts"]["admin"]
 CLEARED = [tpl.event(1, "labeled", tpl.BLOCKED, AGENT), tpl.event(2, "unlabeled", tpl.BLOCKED, ADMIN)]
 
 
-def github(events=CLEARED, labels=(), blocked=()):
+NOW = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+SEEN = 10  # the repository's newest issue event when the check began; `tpl.event` adds 100 to an id
+
+
+def github(events=CLEARED, labels=(), since=(), before=True):
+    """`since`: the repository's issue events after the check began, newest first, as `tpl.event` rows."""
     path = f"repos/{REPO}/issues/{STOPPED_PR}"
+    older = [tpl.event(SEEN, "labeled", tpl.BLOCKED, AGENT)] if before else []
     return FakeGh({path: tpl.issue(STOPPED_PR, labels), f"{path}/events": json.dumps(events),
-                   f"repos/{REPO}/issues": json.dumps([{"number": n} for n in blocked])})
+                   f"repos/{REPO}/issues/events": json.dumps([*since, *older])})
 
 
 class TakeoverCase(Checkout):
@@ -63,6 +69,7 @@ class TakeoverCase(Checkout):
                       mock.patch.object(planscope, "check", lambda *a, **kw: planscope.Result(scope, PLAN, self.scope)),
                       mock.patch.object(tools, "gh_runner", lambda auth=None: self.gh),
                       mock.patch.object(tools, "GhAuth", lambda environ=None: None),
+                      mock.patch.object(review_takeover, "utc_now", lambda: NOW.isoformat()),
                       mock.patch.object(review_takeover, "_start", self.start)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -74,11 +81,11 @@ class TakeoverCase(Checkout):
         self.started.append(path)
         return len(self.started) > 1
 
-    def checked(self, session=B, head=None, problems=(), age=60, pr=STOPPED_PR, blocked=()):
+    def checked(self, session=B, head=None, problems=(), age=60, pr=STOPPED_PR, failed=""):
         """Leave the result the background check would."""
-        when = datetime.now(timezone.utc) - timedelta(seconds=age)
+        when = NOW - timedelta(seconds=age)
         review_takeover.save(review_takeover._result_path(self.config, REPO, BRANCH), session_hash(session),
-                             head or self.head, review_takeover.Found(pr, frozenset(blocked), tuple(problems)),
+                             head or self.head, review_takeover.Found(pr, SEEN + 100, tuple(problems), failed),
                              when.isoformat(timespec="seconds"))
 
     def facts(self, **kw):
@@ -123,7 +130,6 @@ class TakingOver(TakeoverCase):
 
     def test_the_first_attempt_starts_the_check_of_the_stop_and_is_refused(self):
         self.refused("in the background", "in about a minute")
-        self.assertEqual(len(self.started), 1)
 
     def test_an_attempt_while_the_check_runs_says_so(self):
         self.refused()
@@ -141,12 +147,27 @@ class TakingOver(TakeoverCase):
 
         self.assertEqual(self.run_command(), (0, ""))
 
-    def test_a_stop_that_already_stood_when_the_check_passed_does_not_refuse_it(self):
-        """An older stop, or another plan's: the check judged the plan with it in place."""
-        self.gh = github(blocked=(5,))
-        self.checked(blocked=(5,))
+    def test_other_events_since_the_check_do_not_refuse_it(self):
+        self.gh = github(since=[tpl.event(SEEN + 2, "labeled", "bug", AGENT), tpl.event(SEEN + 1, "closed", "x", AGENT)])
+
+        self.checked()
 
         self.assertEqual(self.run_command(), (0, ""))
+
+    def test_a_result_is_good_for_ten_minutes(self):
+        self.checked(age=600)
+
+        self.assertEqual(self.run_command(), (0, ""))
+
+    def test_the_replaced_session_cannot_take_the_loop_back(self):
+        self.checked()
+        self.run_command()
+        self.checked(session=A)
+
+        code, message = self.run_command(session=A)
+
+        self.assertEqual((code, len(self.takeovers())), (2, 1))
+        self.assertIn("start a new session", message)
 
 
 class BeforeTheLoop(TakeoverCase):
@@ -158,6 +179,19 @@ class BeforeTheLoop(TakeoverCase):
 
         self.assertEqual(self.run_command(), (0, ""))
         self.assertEqual([t[1] for t in self.takeovers()], [session_hash(A)])
+
+    def test_looking_before_anyone_owns_the_loop_does_not_make_the_looker_its_owner(self):
+        self.assertEqual(self.run_command("trimtab review-round status"), (0, ""))
+
+        self.assertEqual([e["type"] for e in self.ledger.session_events()], ["commit"])
+
+    def test_the_guard_says_which_session_ran_a_pass(self):
+        skill = {"tool_name": "Skill", "cwd": str(self.repo), "session_id": B}
+        rrr.decide({**skill, "hook_event_name": "PreToolUse", "tool_input": {"skill": "review-triage"}}, self.config)
+        rrr.decide({**skill, "hook_event_name": "PostToolUse", "tool_response": {},
+                    "tool_input": {"skill": "code-review"}}, self.config)
+
+        self.assertEqual(self.ledger.rounds()[0][1]["session"], session_hash(B))
 
 
 class Looking(TakeoverCase):
@@ -254,6 +288,34 @@ class Refusals(TakeoverCase):
         self.refused("plan:blocked is still on PR #8")
         self.refused("in the background")
 
+    def test_where_the_check_could_not_read_a_fact_it_says_to_try_again(self):
+        self.checked(failed="SourceError: HTTP 502")
+
+        self.refused("HTTP 502", "in about a minute")
+        self.refused("in the background")
+
+    def test_without_a_session_id(self):
+        self.refused("no session id", session=None)
+
+    def test_where_the_result_cannot_be_used(self):
+        path = review_takeover._result_path(self.config, REPO, BRANCH)
+        whole = json.loads(path.read_text())
+        for change in ({"v": 2}, {"problems": "none"}, {"pr": "8"}, {"seen": None}, {"failed": 1}):
+            with self.subTest(change):
+                path.write_text(json.dumps({**whole, **change}))
+
+                self.refused("in the background")
+
+    def test_where_the_instance_names_no_admin(self):
+        root = self.run_env["TRIMTAB_INSTANCE"]
+        path = os.path.join(root, "instance.json")
+        with open(path, encoding="utf-8") as f:
+            body = json.load(f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**body, "accounts": {k: v for k, v in body["accounts"].items() if k != "admin"}}, f)
+
+        self.refused("no admin login")
+
     def test_where_the_result_is_for_another_session_head_or_time(self):
         for name, kw in (("session", {"session": A}), ("head", {"head": "d" * 40}), ("old", {"age": 601}),
                          ("future", {"age": -60})):
@@ -271,13 +333,28 @@ class Refusals(TakeoverCase):
 
         self.refused("plan:blocked is still on PR #8")
 
-    def test_where_any_pr_was_stopped_since_the_check(self):
-        for name, pr in (("the run had been stopped before", STOPPED_PR), ("it had not", None)):
+    def test_where_any_pr_was_stopped_since_the_check_even_if_the_label_is_gone(self):
+        put, gone = (tpl.event(SEEN + 1, "labeled", tpl.BLOCKED, ADMIN),
+                     tpl.event(SEEN + 2, "unlabeled", tpl.BLOCKED, AGENT))
+        for name, pr, since in (("the run had been stopped before", STOPPED_PR, [put]), ("it had not", None, [put]),
+                                ("set and removed", None, [gone, put])):
             with self.subTest(name):
                 self.checked(pr=pr)
-                self.gh = github(blocked=(30,))
+                self.gh = github(since=since)
 
                 self.refused("in the background")
+
+    def test_where_more_happened_since_the_check_than_one_read_shows(self):
+        self.gh = github(since=[tpl.event(SEEN + 200 - n, "closed", "x", AGENT, tpl.at(59)) for n in range(100)], before=False)
+
+        self.refused("in the background")
+
+    def test_where_the_events_are_out_of_order_or_shape(self):
+        for rows in ([tpl.event(SEEN + 1, "closed", "x", AGENT), tpl.event(SEEN + 2, "closed", "x", AGENT)], [{"id": "x"}]):
+            with self.subTest(rows):
+                self.gh = github(since=rows)
+
+                self.refused("could not be read")
 
     def test_where_the_stops_standing_now_cannot_be_listed(self):
         self.checked(pr=None)
@@ -322,7 +399,7 @@ class TheBackgroundCheck(tpi.Inflight):
         self.environ = {**os.environ, "TRIMTAB_INSTANCE": str(root)}
         name = mergeauthority.ADMIN_VARIABLE
         self.answers[f"repos/{tpl.REPOSITORY}/actions/variables/{name}"] = json.dumps({"value": tpl.ADMIN})
-        self.answers[f"repos/{tpl.REPOSITORY}/issues"] = json.dumps([{"number": 5}])
+        self.variable = f"repos/{tpl.REPOSITORY}/actions/variables/{name}"
 
     def check(self, branch=tpl.ITEM_REF, head=tpi.HEAD):
         with mock.patch.object(tools, "gh_runner", lambda auth=None: FakeGh(self.answers)), \
@@ -335,7 +412,16 @@ class TheBackgroundCheck(tpi.Inflight):
     def test_a_cleared_stop_on_the_open_pr_passes_naming_it(self):
         self.open_pr(8, events=self.cleared())
 
-        self.assertEqual(self.check(), review_takeover.Found(8, frozenset({5}), ()))
+        found = self.check()
+
+        self.assertEqual((found.pr, found.problems, found.failed), (8, (), ""))
+        self.assertGreater(found.seen, 0)
+
+    def test_an_admin_the_repository_does_not_name_does_not_pass(self):
+        self.open_pr(8, events=self.cleared())
+        self.answers[self.variable] = json.dumps({"value": "someone-else"})
+
+        self.assertTrue(self.check().problems)
 
     def test_a_branch_with_no_pr_passes_naming_the_pr_that_held_the_stop(self):
         self.put(tpl.PLAN_PR, self.cleared())
@@ -380,7 +466,20 @@ class TheBackgroundProcess(Checkout):
 
         self.assertEqual((running, again), (False, True))
         self.assertEqual((found["session"], found["head"], found["pr"]), (session_hash(B), self.head, None))
-        self.assertIn("the check failed (Instance", found["problems"][0])  # it got as far as the instance
+        self.assertEqual(found["problems"], [])
+        self.assertIn("Instance", found["failed"])  # it got as far as the instance
+
+    def test_one_that_cannot_start_says_why_in_its_log(self):
+        path = review_takeover._result_path(self.config, REPO, BRANCH)
+        git(self.repo, "switch", "-qc", "feat/other")
+
+        review_takeover._start(path, str(self.repo), BRANCH, self.head, session_hash(B), self.env)
+        log, until = review_takeover._log_path(path), time.monotonic() + 30
+        while not (log.exists() and log.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)
+
+        self.assertIn("not on", log.read_text())
+        self.assertFalse(path.exists())
 
     def test_the_real_hook_can_decide_a_takeover(self):
         """The hook runs Python without site-packages, which the in-process tests cannot show."""
