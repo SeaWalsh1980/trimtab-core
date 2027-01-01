@@ -3,7 +3,8 @@
 ## Status
 
 Accepted when the pull request that carries it merges. It loosens review controls. The operator approved all six parts
-and the correction of decision 7 in chat on 2026-12-31, and the background check of decision 1 on 2027-01-01. It amends
+and the correction of decision 7 in chat on 2026-12-31, and on 2027-01-01 the background check of decision 1 and its
+reach over a run that stopped before its first review call, which the proposal did not have. It amends
 ADR 0104 decisions 5, 6, 9 and 10 and its fix limits, ADR 0105's Amendment 1 on resumed parts, ADR 0107
 decision 2, ADR 0112 decision 3, ADR 0114 decisions 3, 4 and 5 and a residual of ADR 0066, and rewrites none of them.
 
@@ -51,9 +52,9 @@ guards run that check in a hook, on every write to a resumed branch.
      cannot take the loop back, so two live sessions cannot pass it between them.
    - **Commits.** One counts when a hook recorded it as made by an owner, before another took over from it. The author
      check (ADR 0105 decision 5) covers them all. Every other commit still stops the run.
-   - A run that stopped before its first review call never owned the loop. The next one follows it, and any other such run before it, by the
-     commits recorded before the next one began. The proposal asked for an owner; this goes further, because without it such a run's
-     commits belong to no one and its branch cannot be finished.
+   - A run that stopped before its first review call never owned the loop. The next one follows it, and any other such run
+     before it, by the commits recorded before the next one began. The proposal asked for an owner; this goes further,
+     because without it such a run's commits belong to no one and its branch cannot be finished.
    - `verdict`, `status`, `/review-triage` and the recorder ask one function who the owner is (`reviewround.ownership`).
 2. **A takeover closes a round its earlier owner left incomplete,** once the head has moved; on the same head the round
    goes on with the passes still missing. A closed round still counts towards the ten. The findings its passes recorded
