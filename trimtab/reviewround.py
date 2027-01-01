@@ -134,17 +134,34 @@ class Round:
     # The (path, line) at this head whose text the same file holds at the merge-base, read for the blockers off the
     # change's lines (ADR 0112). A place not here is not shown to be old.
     at_base: frozenset[tuple[str, int]] = frozenset()
+    # A later session took the loop over and did no work in this round (ADR 0115). Where a pass is missing and the
+    # head has moved, the round is then closed rather than a stop; the reader has put its findings in the next one.
+    abandoned: bool = False
 
 
 @dataclass(frozen=True)
 class SessionEvent:
     """One `session.jsonl` event as the decisions read it: `commit` (with `sha`), `call` or `unreviewed` (with
-    `head`), by a session named by its hash."""
+    `head`), or `resume` (with the session it `follows` and the `rounds` there were), by a session named by its
+    hash."""
 
     type: str
     session: str
     head: str = ""
     sha: str = ""
+    follows: str = ""
+    rounds: int = 0
+    time: str = ""
+
+
+@dataclass(frozen=True)
+class Ownership:
+    """Who runs a loop, from its session events in order (ADR 0115)."""
+
+    owner: str = ""  # the session of the loop's first call, then of the latest takeover from its owner; "" for none
+    conflict: bool = False  # a session other than the owner at the time ran the loop
+    commits: frozenset[str] = frozenset()  # each commit an owner made, before another took over from it
+    takeovers: tuple[SessionEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -491,6 +508,12 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
     return tuple(fix), tuple(file), tuple(named.values())
 
 
+def left_incomplete(r: Round) -> bool:
+    """Whether a takeover closed a round whose selected passes had not all run and returned."""
+    needed = widened(r.required, r.triage_failed) if r.triage_failed or not r.required else r.required
+    return r.abandoned and bool(_missing(replace(r, required=needed)))
+
+
 def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None]:
     """Walk the complete rounds in order. Returns the state and a stop or open-round verdict, if one applies
     before the last round's own outcome."""
@@ -500,6 +523,16 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
         if r.number != i + 1 or (i and r.head == rounds[i - 1].head):
             return state, Verdict("stop", r.number, r.head, reason="the ledger's rounds are out of order",
                                   code="ledger_order")
+        if left_incomplete(r) and not (last and head == r.head):
+            state.decisions.append(f"round {r.number}: the session that ran it stopped before its passes had all run; "
+                                   "another took the loop over, and its findings were judged in the next round")
+            if last and r.number >= MAX_ROUNDS:
+                return state, Verdict("stop", r.number, head, code="rounds_used",
+                                      reason=f"round {MAX_ROUNDS} was the last, and it was left incomplete")
+            if last:
+                return state, Verdict("review", r.number + 1, head, code="next_round",
+                                      reason="an earlier session left the last round incomplete: run the next round")
+            continue
         if r.triage_failed or not r.required:  # never a stop (ADR 0107): the fixed passes are added
             why = f"triage failed ({r.triage_failed})" if r.triage_failed else "triage selected no pass"
             text = (f"round {r.number}: {why}; the fixed passes were required with every row it resolved: "
@@ -528,31 +561,58 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
     return state, None
 
 
-def loop_sessions(events: Sequence[SessionEvent], heads: frozenset[str]) -> frozenset[str]:
-    """The sessions that ran `trimtab review-round` on any of a loop's `heads`. More than one is a stop, so the
-    verdict (`bind`), `status` and the hook that opens a round all ask this (ADR 0114)."""
-    return frozenset(e.session for e in events if e.type == "call" and e.head in heads)
+def session_events(ledger: Sequence[Mapping]) -> list[SessionEvent]:
+    """The ledger's session events, in order, as the decisions read them."""
+    return [SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""), sha=e.get("sha", ""),
+                         follows=e.get("follows", ""), rounds=e.get("rounds", 0), time=e["time"]) for e in ledger]
+
+
+def ownership(events: Sequence[SessionEvent], heads: frozenset[str]) -> Ownership:
+    """Who runs the loop with these `heads`. The verdict (`bind`), `status` and the hooks all ask this (ADR 0114),
+    so they cannot disagree. A call on another head is an earlier loop's on a branch of the same name, and a takeover
+    that does not follow the owner belongs to one too: neither counts."""
+    owner, conflict = "", False
+    owners: set[str] = set()
+    replaced: set[str] = set()
+    made: list[tuple[str, str]] = []
+    takeovers: list[SessionEvent] = []
+    for e in events:
+        if e.type == "commit" and e.session not in replaced:
+            made.append((e.session, e.sha))
+        elif e.type == "resume" and owner and e.follows == owner:
+            replaced.add(owner)
+            owner = e.session
+            replaced.discard(owner)
+            owners.add(owner)
+            takeovers.append(e)
+        elif e.type == "call" and e.head in heads:
+            owner = owner or e.session
+            owners.add(owner)
+            conflict = conflict or e.session != owner
+    return Ownership(owner=owner, conflict=conflict, takeovers=tuple(takeovers),
+                     commits=frozenset(sha for session, sha in made if session in owners))
 
 
 def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
          loop_heads: frozenset[str], *, user: frozenset[str] = frozenset(),
          authors: Mapping[str, tuple[str, str]] | None = None, agent: tuple[str, str] | None = None) -> Authorship:
     """Who wrote the change, from the ledger's session events (ADR 0104 decisions 5 and 6). The session is the
-    one whose latest `call` is on `head`; calls from more than one session on this loop's heads (its rounds' and
-    `head`) are a stop. A `commit` event counts only for the bound session. `user` holds the commits a server
+    loop's owner, with a `call` on `head`; a call from any other session on this loop's heads (its rounds' and
+    `head`) is a stop. A `commit` event counts only for an owner (`ownership`). `user` holds the commits a server
     fact shows the admin wrote (ADR 0105 decision 10); a commit neither recorded nor in it stops the loop.
 
     `authors` maps each session commit to its (name, email), and `agent` is the instance's `accounts.agent_git`
     (ADR 0105 decision 5): a session commit with another author, or no identity to check against, is a
     mismatch. Names compare exactly, emails without case."""
-    on_head = [e.session for e in events if e.type == "call" and e.head == head]
-    if len(loop_sessions(events, loop_heads | {head})) > 1:
+    found = ownership(events, loop_heads | {head})
+    on_head = any(e.type == "call" and e.head == head and e.session == found.owner for e in events)
+    if found.conflict:
         unbound = MANY_SESSIONS
     elif not on_head:
         unbound = "no session call is recorded on this head (the recorder is ADR 0104 PR B)"
     else:
         unbound = ""
-    mine = frozenset(e.sha for e in events if e.type == "commit" and on_head and e.session == on_head[-1])
+    mine = found.commits if on_head else frozenset()
     return Authorship(commits=commits, session=mine, user=user, unbound=unbound,
                       mismatch=_mismatch([c for c in commits if c in mine], authors or {}, agent))
 

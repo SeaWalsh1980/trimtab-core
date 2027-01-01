@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -352,9 +353,35 @@ def _at_base(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]
                      if line not in new.get(path, frozenset()) and read_line(path, line) in old[path])
 
 
-def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
+def _abandoned(n: int, events: list[dict], takeovers: tuple[reviewround.SessionEvent, ...]) -> bool:
+    """Whether a session took over when the loop held round `n`, and no pass ran or was submitted in it since. A
+    session's own round is so never closed by the takeover that came before its work in it (ADR 0115)."""
+    worked = max((datetime.fromisoformat(e["time"]) for e in events), default=None)
+    return worked is not None and any(t.rounds >= n and datetime.fromisoformat(t.time) >= worked for t in takeovers)
+
+
+def _carried(facts: Facts, left: reviewround.Round, head: str) -> tuple[reviewround.Finding, ...]:
+    """The findings recorded in a round that was left incomplete, each at the line of `head` that still holds its
+    line's text in the same file, the nearest one. One whose text is gone has nothing left to judge."""
+    read_line, out = facts.line_reader(head), []
+    texts: dict[str, list[str]] = {}
+    for f in (f for found in left.submitted.values() for f in found):
+        if f.path not in texts:
+            texts[f.path] = []
+            while (text := read_line(f.path, len(texts[f.path]) + 1)) is not None:
+                texts[f.path].append(text)
+        at = [n for n, text in enumerate(texts[f.path], start=1)
+              if reviewround.thread_key(f.path, f.category, text) == f.key]
+        if at:
+            out.append(replace(f, line=min(at, key=lambda n: abs(n - f.line))))
+    return tuple(out)
+
+
+def _rounds(facts: Facts, base: str, loop_head: str) -> tuple[reviewround.Round, ...]:
     try:
         ledger_rounds = facts.ledger.rounds()
+        heads = frozenset(r[0]["head"] for r in ledger_rounds) | {loop_head}
+        takeovers = reviewround.ownership(_session_events(facts), heads).takeovers
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
     out = []
@@ -365,11 +392,15 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
         for e in events:
             if e["type"] == "findings":
                 submitted[e["skill"]] = tuple(reviewround.Finding(skill=e["skill"], **i) for i in e["items"])
+        if out and reviewround.left_incomplete(out[-1]) and (carried := _carried(facts, out[-1], head)):
+            # Under a name no skill can have, so it never counts as a pass that ran.
+            submitted[f"round {n - 1}, left incomplete"] = carried
         added = facts.added(base, head)
         out.append(reviewround.Round(
             number=n, head=head, required=required, triage_failed=failed,
             recorded=frozenset(e["skill"] for e in events if e["type"] == "pass"),
-            submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted)))
+            submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted),
+            abandoned=_abandoned(n, events, takeovers)))
     return tuple(out)
 
 
@@ -637,15 +668,14 @@ def _recorder_problems(facts: Facts) -> list[str]:
 
 
 def _session_events(facts: Facts) -> list[reviewround.SessionEvent]:
-    return [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
-                                     sha=e.get("sha", "")) for e in facts.ledger.session_events()]
+    return reviewround.session_events(facts.ledger.session_events())
 
 
 def _session_problems(facts: Facts) -> list[str]:
     """Why no verdict on this loop can be anything but a stop, whoever runs it, or []: said before a pass runs
     (ADR 0114). Asked only of a checkout the recorders read and a ledger that is readable."""
     heads = frozenset(r[0]["head"] for r in facts.ledger.rounds()) | {facts.sha("HEAD")}
-    if len(reviewround.loop_sessions(_session_events(facts), heads)) > 1:
+    if reviewround.ownership(_session_events(facts), heads).conflict:
         return [f"{reviewround.MANY_SESSIONS}, so every verdict on this branch is a stop: run no pass for it"]
     return []
 
@@ -809,7 +839,7 @@ def main(argv: list[str], environ=os.environ) -> int:
         if args.action == "submit":
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
-        rounds = _rounds(facts, base)
+        rounds = _rounds(facts, base, head)
         found = _instance(environ)
         breaches = _breaches(facts, base, rounds, head, _limits(found))
         if args.action == "check-fixes":

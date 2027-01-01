@@ -85,11 +85,10 @@ def failed(payload: dict) -> bool:
 
 def another_session(ledger: Ledger, head: str, session_id: object) -> bool:
     """Whether a session other than this one ran the loop a round on `head` would belong to: the rule the verdict
-    stops on (`reviewround.loop_sessions`), asked before this session's own call is recorded."""
+    stops on (`reviewround.ownership`), asked before this session's own call is recorded."""
     heads = frozenset(r[0]["head"] for r in ledger.rounds()) | {head}
-    calls = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""))
-             for e in ledger.session_events()]
-    return bool(reviewround.loop_sessions(calls, heads) - {session_hash(session_id)})
+    found = reviewround.ownership(reviewround.session_events(ledger.session_events()), heads)
+    return found.conflict or found.owner not in ("", session_hash(session_id))
 
 
 def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
