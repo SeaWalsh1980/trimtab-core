@@ -5,13 +5,13 @@ the repository is private (`gh api` GET only). Read-only: it never writes the le
 session posts the comment RVL-1 allows (SEC-2.3). Run it from inside the checkout. Standard library only
 (ENG-3).
 
-Output: JSON carrying `"v": 1` (`status`, `verdict`, `check-fixes`), or the comment's Markdown (`comment`, under
-its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed or removed only in v2, which
-ADR 0104 says how to adopt.
+Output: JSON carrying `"v": 1` (`status`, `verdict`, `check-fixes`, `submit`, `resume`), or the comment's
+Markdown (`comment`, under its `trimtab-review-round v1` marker). A field may be added within v1; one is renamed
+or removed only in v2, which ADR 0104 says how to adopt.
 
 Exit codes: 0 the read succeeded, whatever the verdict (read its `verdict`: `stop` is not an error here; for
-`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced, or `check-fixes` found a
-breach; 2 a read failed, or the
+`status`, 0 means the loop is enforced); 1 `status` found the loop not enforced, `check-fixes` found a
+breach, `submit` was not recorded, or this session does not own the loop it ran `resume` for; 2 a read failed, or the
 arguments were refused, and nothing is decided (SEC-2.5).
 """
 
@@ -27,17 +27,18 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from trimtab import config as project_config
-from trimtab import guardstate, instance, review_triage, reviewround, reviewround_repo, roots
+from trimtab import guardstate, instance, prose, review_triage, reviewround, reviewround_repo, roots
 from trimtab import review_triage_config as triage_config
 from trimtab.adapters import bash_writes, review_round_record
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
 from trimtab.planrows import Change, FactsError, plan_branch
 from trimtab.registry import rules_for
-from trimtab.reviewround_ledger import Ledger, LedgerError
+from trimtab.reviewround_ledger import Ledger, LedgerError, session_hash
 from trimtab.reviewround_shape import PRE_EXISTING
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
@@ -352,9 +353,78 @@ def _at_base(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]
                      if line not in new.get(path, frozenset()) and read_line(path, line) in old[path])
 
 
-def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
+def _text(read_line, path: str) -> list[str]:
+    """Every line of the file `read_line` reads, in order; none when it is not a text file there."""
+    lines: list[str] = []
+    while (text := read_line(path, len(lines) + 1)) is not None:
+        lines.append(text)
+    return lines
+
+
+def _prose(facts: Facts, base: str, head: str, added: dict[str, frozenset[int]],
+           submitted: dict[str, tuple[reviewround.Finding, ...]]) -> frozenset[tuple[str, int]]:
+    """Each place a pass raised a HIGH `documentation` finding off the change's lines, where the file at the head
+    shows documentation and no code (ADR 0115). A diff that reads the file as text must not add the line either: one
+    git treats as binary shows no added line, as `_at_base` says. Nor may the file be one of the project's rules."""
+    places = sorted({(f.path, f.line) for found in submitted.values() for f in found
+                     if f.severity == "high" and f.category == reviewround.DOCUMENTATION
+                     and f.line not in added.get(f.path, frozenset())})
+    if not places:
+        return frozenset()
+    own_rules = facts.rules(head)[1].rstrip("/") + "/"
+    places = [(path, line) for path, line in places if not path.startswith(own_rules)]
+    paths = sorted({path for path, _ in places})
+    if not paths:
+        return frozenset()
+    read_line, new = facts.line_reader(head), facts.added_as_text(base, head, paths)
+    shown = {path: prose.prose_lines(path, "\n".join(_text(read_line, path))) for path in paths}
+    return frozenset((path, line) for path, line in places
+                     if line in shown[path] and line not in new.get(path, frozenset()))
+
+
+def _abandoned(n: int, events: list[dict], takeovers: tuple[reviewround.SessionEvent, ...],
+               required: frozenset, failed: str) -> bool:
+    """Whether the latest session to take the loop over when it held round `n` did no work in it: ran none of its
+    passes, before the takeover or after, and submitted nothing since. A session so never closes a round whose passes it
+    saw (ADR 0115). A `pass` that is no review pass of the round, such as a plan skill, is not work in it."""
+    last = next((t for t in reversed(takeovers) if t.rounds >= n), None)
+    if last is None:
+        return False
+    needed = reviewround.widened(required, failed)
+
+    def its_own(e: dict) -> bool:
+        if "session" in e:
+            return e["session"] == last.session
+        return datetime.fromisoformat(e["time"]) > datetime.fromisoformat(last.time)
+
+    return not any(its_own(e) for e in events
+                   if e["type"] == "findings" or e["type"] == "pass" and reviewround.selects(needed, e["skill"]))
+
+
+def _carried(facts: Facts, left: reviewround.Round, head: str
+             ) -> tuple[tuple[reviewround.Finding, ...], tuple[tuple[str, str], ...]]:
+    """The findings recorded in a round that was left incomplete, each at the line of `head` that still holds its
+    line's text in the same file, the nearest one; and the (path, category) of each whose text is gone,
+    which has nothing left to judge."""
+    read_line, out, lost = facts.line_reader(head), [], set()
+    texts: dict[str, list[str]] = {}
+    for f in (f for found in left.submitted.values() for f in found):
+        if f.path not in texts:
+            texts[f.path] = _text(read_line, f.path)
+        at = [n for n, text in enumerate(texts[f.path], start=1)
+              if reviewround.thread_key(f.path, f.category, text) == f.key]
+        if at:
+            out.append(replace(f, line=min(at, key=lambda n: abs(n - f.line))))
+        else:
+            lost.add((f.path, f.category))
+    return tuple(out), tuple(sorted(lost))
+
+
+def _rounds(facts: Facts, base: str, loop_head: str) -> tuple[reviewround.Round, ...]:
     try:
         ledger_rounds = facts.ledger.rounds()
+        heads = frozenset(r[0]["head"] for r in ledger_rounds) | {loop_head}
+        takeovers = reviewround.ownership(_session_events(facts), heads).takeovers
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
     out = []
@@ -365,22 +435,27 @@ def _rounds(facts: Facts, base: str) -> tuple[reviewround.Round, ...]:
         for e in events:
             if e["type"] == "findings":
                 submitted[e["skill"]] = tuple(reviewround.Finding(skill=e["skill"], **i) for i in e["items"])
+        lost: tuple[tuple[str, str], ...] = ()
+        if out and reviewround.left_incomplete(out[-1]):
+            carried, lost = _carried(facts, out[-1], head)
+            if carried:  # under a name no skill can have, so it never counts as a pass that ran
+                submitted[f"round {n - 1}, left incomplete"] = carried
         added = facts.added(base, head)
         out.append(reviewround.Round(
             number=n, head=head, required=required, triage_failed=failed,
             recorded=frozenset(e["skill"] for e in events if e["type"] == "pass"),
-            submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted)))
+            submitted=submitted, added=added, at_base=_at_base(facts, base, head, added, submitted),
+            prose=_prose(facts, base, head, added, submitted),
+            abandoned=_abandoned(n, events, takeovers, required, failed), lost=lost))
     return tuple(out)
 
 
 def _authorship(facts: Facts, base: str, head: str, rounds: tuple[reviewround.Round, ...],
                 found: instance.InstanceFile) -> reviewround.Authorship:
     try:
-        events = facts.ledger.session_events()
+        typed = _session_events(facts)
     except LedgerError as err:
         raise ReadError(f"the ledger: {err}") from err
-    typed = [reviewround.SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""),
-                                      sha=e.get("sha", "")) for e in events]
     commits, heads = facts.commits(base, head), frozenset(r.head for r in rounds)
     first = reviewround.bind(typed, commits, head, heads)
     if first.unbound:
@@ -513,7 +588,7 @@ def _breaches(facts: Facts, base: str, rounds: tuple[reviewround.Round, ...], he
     markers, thresholds = limits
     return reviewround.check_fixes(fixes, change_files, base_lines, markers=markers, thresholds=thresholds,
                                    manifests=frozenset(review_triage.MANIFESTS), rules_dir=facts.rules(base)[1],
-                                   instance_repo=facts.is_instance())
+                                   instance_repo=facts.is_instance(), branch=facts.branch)
 
 
 def _instance(environ) -> instance.InstanceFile:
@@ -638,6 +713,25 @@ def _recorder_problems(facts: Facts) -> list[str]:
     return []
 
 
+def _session_events(facts: Facts) -> list[reviewround.SessionEvent]:
+    return reviewround.session_events(facts.ledger.session_events())
+
+
+def _session_problems(facts: Facts, environ) -> list[str]:
+    """Why no verdict on this loop can be anything but a stop, or []: said before a pass runs (ADR 0114). Asked only
+    of a checkout the recorders read and a ledger that is readable. The session names itself in `environ`, which only
+    ever adds a problem: the guards take its name from the hook's payload."""
+    heads = frozenset(r[0]["head"] for r in facts.ledger.rounds()) | {facts.sha("HEAD")}
+    found = reviewround.ownership(_session_events(facts), heads)
+    if found.conflict:
+        return [f"{reviewround.MANY_SESSIONS}, so every verdict on this branch is a stop: run no pass for it"]
+    me = environ.get("CLAUDE_CODE_SESSION_ID")
+    if me and found.owner and plan_branch(facts.branch) and found.owner != session_hash(me):
+        return ["another session runs this branch's review loop: a plan run that was resumed here takes it over with "
+                "`trimtab review-round resume` before any review step (ADR 0115)"]
+    return []
+
+
 def status(facts: Facts, config: Path, environ) -> dict:
     """RVL-1's self-report: whether this command, its ledger and the guards enforcing it are live. Reads the
     facts; `reviewround.enforcement_problems` judges them."""
@@ -668,7 +762,10 @@ def status(facts: Facts, config: Path, environ) -> dict:
         settings_name=str(settings), lifted=[n for n in reviewround.LIFTS if environ.get(n)], layers=layers,
         hook_files=_hook_files(data, environ),
         base=(roots.code_root().name, found.base_sha) if found is not None else None)
-    problems += instance_problems + _recorder_problems(facts)
+    recorders = _recorder_problems(facts)
+    problems += instance_problems + recorders
+    if not recorders and not ledger_error:
+        problems += _session_problems(facts, environ)
     return {"enforced": not problems, "problems": problems}
 
 
@@ -717,6 +814,26 @@ def _finding(f: reviewround.Finding, secret: frozenset[str]) -> dict:
             "security": f.key in secret or reviewround.is_security(f)}
 
 
+def _resumed(facts: Facts, base: str, head: str, environ) -> int:
+    """`resume`: whose loop it is now, and what its last judged round listed to fix. guard-github decided and recorded a
+    takeover before this ran (ADR 0115). Exit 0 when this session owns the loop, or nobody does and there is nobody to
+    follow; 1 when another session does, when someone is left to follow (the guard was off), or when this session has no
+    name here."""
+    rounds = _rounds(facts, base, head)
+    events = _session_events(facts)
+    own = reviewround.ownership(events, frozenset(r.head for r in rounds) | {head})
+    session = environ.get("CLAUDE_CODE_SESSION_ID")
+    me = session_hash(session) if session else ""
+    last = next((t for t in reversed(own.takeovers) if t.session == me), None)
+    owner = "unknown" if not me else "none" if not own.owner else \
+        "this session" if own.owner == me else "another session"
+    secret = reviewround.secret_keys(rounds)
+    _emit("resume", {"head": head, "owner": owner, "taken_over": last is not None, "at": last.head if last else "",
+                     "rounds": last.rounds if last else 0,
+                     "to_fix": [_finding(f, secret) for f in reviewround.told_to_fix(rounds)]})
+    return 0 if owner in ("this session", "none") and not reviewround.predecessor(events, own, me) else 1
+
+
 def _submit(facts: Facts, head: str, skill: str | None, file: str | None) -> int:
     """Check a pass's findings file and say whether the hook recorded it (ADR 0105 decision 4). The command
     writes nothing: guard-github recorded the submission before this ran. Exit 0 recorded, 1 valid but not
@@ -759,7 +876,7 @@ def _checkout_repo(root: Path, given: str | None) -> str:
 def main(argv: list[str], environ=os.environ) -> int:
     parser = argparse.ArgumentParser(prog="trimtab review-round", allow_abbrev=False,
                                      description="the review loop's rounds, fix limits and verdict (ADR 0104)")
-    parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment", "submit"))
+    parser.add_argument("action", choices=("status", "verdict", "check-fixes", "comment", "submit", "resume"))
     parser.add_argument("--skill", help="submit: the pass whose findings these are, by its full name")
     parser.add_argument("--file", help="submit: the file holding the pass's one round findings block")
     parser.add_argument("--repo", help="owner/name; must be the checkout's origin, which is the default "
@@ -794,7 +911,9 @@ def main(argv: list[str], environ=os.environ) -> int:
         if args.action == "submit":
             return _submit(facts, head, args.skill, args.file)
         base = facts.merge_base(head)
-        rounds = _rounds(facts, base)
+        if args.action == "resume":
+            return _resumed(facts, base, head, environ)
+        rounds = _rounds(facts, base, head)
         found = _instance(environ)
         breaches = _breaches(facts, base, rounds, head, _limits(found))
         if args.action == "check-fixes":
@@ -835,6 +954,7 @@ def main(argv: list[str], environ=os.environ) -> int:
                       "missing": list(v.missing), "fix": [_finding(f, secret) for f in v.to_fix],
                       "file": [_finding(f, secret) for f in v.to_file],
                       "pre_existing": [_finding(f, secret) for f in reviewround.old_findings(rounds)],
+                      "documentation": [_finding(f, secret) for f in reviewround.documentation_findings(rounds)],
                       "decisions": [{"text": d, "security": reviewround.decision_is_security(d, rounds)}
                                     for d in v.decisions]})
     return 0

@@ -28,14 +28,14 @@ def finding(severity="high", line=2, category="error-handling", skill=CODE, key=
 
 
 def round_(number=1, head=H1, found=(), required=FLOOR, recorded=None, submitted=None, added=None,
-           triage_failed="", at_base=frozenset()):
+           triage_failed="", at_base=frozenset(), abandoned=False, prose=frozenset(), lost=()):
     recorded = FLOOR if recorded is None else recorded
     by_skill = {s: () for s in (FLOOR if submitted is None else submitted)}
     for f in found:
         by_skill[f.skill] = by_skill.get(f.skill, ()) + (f,)
     return rr.Round(number=number, head=head, required=frozenset(required), recorded=frozenset(recorded),
                     submitted=by_skill, added=ADDED if added is None else added, triage_failed=triage_failed,
-                    at_base=frozenset(at_base))
+                    at_base=frozenset(at_base), abandoned=abandoned, prose=frozenset(prose), lost=tuple(lost))
 
 
 def mine(*commits):
@@ -112,6 +112,175 @@ class Block(unittest.TestCase):
         for b in bad:
             with self.subTest(b=b), self.assertRaises(FactsError):
                 rr.parse_findings(CODE, block(row(line="1"), b), read_line)
+
+    def test_a_projects_multi_part_rule_ids_are_accepted(self):
+        for rule in ("CT-LOGGING-AND-PII-3", "CT-INGRESS-4", "CT-B2B-ORDERS-1", "ENG-7.2", "CT-CONFIG-2.1", "-"):
+            with self.subTest(rule):
+                self.assertEqual(rr.parse_findings(CODE, block(row(rule=rule)), read_line)[0].rule, rule)
+
+    def test_a_rule_id_out_of_shape_or_too_long_is_refused(self):
+        longest = "CT-" + "A" * (rr.MAX_RULE - 5) + "-1"
+        self.assertEqual(rr.parse_findings(CODE, block(row(rule=longest)), read_line)[0].rule, longest)
+
+        for rule in ("eng-2", "CT", "CT-INGRESS", "CT--4", "-CT-4", "4", "CT-INGRESS-4.", "CT-4.1.2", "CT_X-4", "CT X-4",
+                     "CT-A" + longest[3:]):
+            with self.subTest(rule), self.assertRaises(FactsError):
+                rr.parse_findings(CODE, block(row(rule=rule)), read_line)
+
+    def test_a_refusal_names_the_row_the_field_the_value_and_what_is_accepted(self):
+        cases = {"rule": ("eng-2", rr.RULE.pattern), "category": ("Error Handling", rr.CATEGORY.pattern),
+                 "line": ("0", rr.LINE.pattern), "path": ("../x", "repository-relative"),
+                 "severity": ("blocker", "critical, high, medium, low"), "origin": ("old", "introduced, worsened")}
+        for name, (value, accepted) in cases.items():
+            with self.subTest(name), self.assertRaises(FactsError) as caught:
+                rr.parse_findings(CODE, block(row(line="1"), row(**{name: value})), read_line)
+
+            for part in ("row 2", name, repr(value), accepted):
+                self.assertIn(part, str(caught.exception))
+
+    def test_every_field_out_of_shape_is_named_in_one_refusal(self):
+        with self.assertRaises(FactsError) as caught:
+            rr.parse_findings(CODE, block(row(rule="eng-2", line="0"), row(category="A B")), read_line)
+
+        for part in ("row 1: line '0'", "row 1: rule 'eng-2'", "row 2: category 'A B'"):
+            self.assertIn(part, str(caught.exception))
+
+    def test_a_refusal_stays_short_however_many_rows_or_characters_are_wrong(self):
+        with self.assertRaises(FactsError) as caught:
+            rr.parse_findings(CODE, block(*[row(rule="x" * 5000)] * 200), read_line)
+
+        self.assertLess(len(str(caught.exception)), 3000)
+        self.assertIn("195 more", str(caught.exception))
+
+    def refusal(self, *rows):
+        with self.assertRaises(FactsError) as caught:
+            rr.parse_findings(CODE, block(*rows), read_line)
+        return caught.exception
+
+    def test_a_character_outside_ascii_is_refused_by_row_and_field(self):
+        for name, value in (("text", "It\u2019s vague."), ("fix", "Rename \u2014 now."), ("path", "app/\u00e9.py")):
+            with self.subTest(name):
+                why = str(self.refusal(row(line="1"), row(**{name: value})))
+
+                for part in ("row 2", {"text": "finding"}.get(name, name), f"U+{ord(max(value)):04X}", "ASCII"):
+                    self.assertIn(part, why)
+
+    def test_a_row_that_is_no_row_or_has_the_wrong_cells_is_refused_by_number(self):
+        for bad, why in (("high, app/x.py, 2", "table row"), ("| high | app/x.py | 2 |", "8 cells")):
+            with self.subTest(bad):
+                for part in ("row 2", why):
+                    self.assertIn(part, str(self.refusal(row(line="1"), bad)))
+
+    def test_a_finding_and_its_fix_hold_at_most_the_limit(self):
+        for name, field in (("text", "finding"), ("fix", "fix")):
+            with self.subTest(name):
+                self.assertEqual(len(rr.parse_findings(CODE, block(row(**{name: "a" * rr.MAX_TEXT})), read_line)), 1)
+                for part in ("row 1", field, str(rr.MAX_TEXT + 1)):
+                    self.assertIn(part, str(self.refusal(row(**{name: "a" * (rr.MAX_TEXT + 1)}))))
+
+    def test_problems_past_the_limit_are_counted_and_none_are_when_all_are_named(self):
+        self.assertNotIn("more", str(self.refusal(*[row(rule="eng-2")] * rr.MAX_PROBLEMS)))
+        self.assertIn("and 1 more", str(self.refusal(*[row(rule="eng-2")] * (rr.MAX_PROBLEMS + 1))))
+
+    def test_a_refused_value_is_cut_only_past_the_limit(self):
+        self.assertIn(repr("x" * rr.MAX_SHOWN), str(self.refusal(row(rule="x" * rr.MAX_SHOWN))))
+        self.assertIn(repr("x" * rr.MAX_SHOWN + "..."), str(self.refusal(row(rule="x" * (rr.MAX_SHOWN + 1)))))
+
+    def test_what_a_pass_says_is_not_a_fault_of_shape(self):
+        cases = {"a line the head lacks": ((row(line="1"), row(line="999")), ("row 2", "app/x.py:999")),
+                 "two severities": ((row(severity="high"), row(severity="low")), ("rows 1 and 2", "high", "low")),
+                 "two origins": ((row(origin="introduced"), row(origin="pre-existing")),
+                                 ("rows 1 and 2", "introduced", "pre-existing")),
+                 "too many rows": ((row(),) * (rr.MAX_ROWS + 1), (str(rr.MAX_ROWS),))}
+        for name, (rows, parts) in cases.items():
+            with self.subTest(name):
+                refused = self.refusal(*rows)
+
+                self.assertNotIsInstance(refused, rr.ShapeError)
+                for part in parts:
+                    self.assertIn(part, str(refused))
+
+    def test_a_value_only_the_pass_can_supply_is_not_a_fault_of_shape(self):
+        for name, value in (("severity", "blocker"), ("severity", ""), ("origin", "old"), ("line", "0"), ("line", "-"),
+                            ("line", "12-15")):
+            with self.subTest(f"{name} {value!r}"):
+                refused = self.refusal(row(**{name: value}), row(rule="eng-2"))
+
+                self.assertNotIsInstance(refused, rr.ShapeError)
+                self.assertIn(f"row 1: {name} {value!r}", str(refused))
+
+    def test_an_answer_the_pass_left_out_is_not_a_fault_of_shape(self):
+        for name, bad in (("no severity", row().replace("| high |", "| |")),
+                          ("no severity, spaced", row(severity="")),
+                          ("no line", row(line="").replace("|  |", "| |")),
+                          ("no path", row(path="")),
+                          ("no category", row(category="")),
+                          ("no finding", row(text="")),
+                          ("no fix", row(fix="")),
+                          ("a cell left out", row().replace(" introduced |", "")),
+                          ("nothing between its bars", "| |"),
+                          ("a dash for a line", row(line="\u2014")),
+                          ("a range of lines", row(line="12\u201315")),
+                          ("a severity of its own beside a curly quote", row(severity="blocker", text="It\u2019s vague."))):
+            with self.subTest(name):
+                refused = self.refusal(bad)
+
+                self.assertNotIsInstance(refused, rr.ShapeError)
+                self.assertIn("row 1", str(refused))
+
+    def test_an_origin_the_pass_did_not_give_may_be_corrected_to_unknown(self):
+        for bad in (row(origin=""), row(origin="-"), row().replace("| introduced |", "| |")):
+            with self.subTest(bad):
+                self.assertIsInstance(self.refusal(bad), rr.ShapeError)
+
+    def test_a_stray_bar_or_a_broken_row_is_a_fault_of_shape(self):
+        for bad in (row(text="a | b"), row(text="a|b"), row().removesuffix(" |"), "", "Two findings follow."):
+            with self.subTest(bad):
+                self.assertIsInstance(self.refusal(bad), rr.ShapeError)
+
+    def test_a_stray_bar_does_not_hide_an_answer_the_pass_left_out(self):
+        for name, bad in (("severity", row(severity="", text="a | b")), ("severity", row(severity="blocker", text="a|b")),
+                          ("line", row(line="12-15", text="a | b")), ("path", row(path="", fix="a | b")),
+                          ("category", row(category="", text="a || b")), ("origin", row(origin="old", text="a | b")),
+                          ("fix", row(text="a | ", fix="")), ("finding", row(text="", fix="a | b"))):
+            with self.subTest(name, row=bad):
+                self.assertNotIsInstance(self.refusal(bad), rr.ShapeError)
+
+    def test_bars_in_the_text_of_a_full_row_are_a_fault_of_shape(self):
+        for bad in (row(text="a || b"), row(text="a | b | c", fix="d | e"), row(origin="", text="a | b")):
+            with self.subTest(bad):
+                self.assertIsInstance(self.refusal(bad), rr.ShapeError)
+
+    def test_a_value_written_another_way_is_a_fault_of_shape(self):
+        for name, value in (("severity", "HIGH"), ("origin", "Pre-Existing"), ("line", "02"), ("line", "L2")):
+            with self.subTest(f"{name} {value!r}"):
+                self.assertIsInstance(self.refusal(row(**{name: value})), rr.ShapeError)
+
+    def test_a_character_outside_ascii_is_refused_where_no_field_can_be_named(self):
+        for bad, parts in ((row(text="caf\u00e9 | bar"), ("row 2", "U+00E9")),
+                           ("\u00a0" + row(), ("row 2", "outside its cells"))):
+            with self.subTest(parts):
+                refused = self.refusal(row(line="1"), bad)
+
+                self.assertIsInstance(refused, rr.ShapeError)
+                for part in parts:
+                    self.assertIn(part, str(refused))
+
+    def test_a_refused_block_is_told_the_markers_and_header_it_needs(self):
+        for body, needed in (("no block", (rr.OPEN, rr.CLOSE)),
+                             (block().replace("| severity |", "| level |"), rr.HEADER)):
+            with self.subTest(body), self.assertRaises(rr.ShapeError) as caught:
+                rr.parse_findings(CODE, body, read_line)
+
+            for part in needed:
+                self.assertIn(part, str(caught.exception))
+
+    def test_a_fault_of_shape_says_so_by_its_type(self):
+        self.assertIsInstance(self.refusal(row(rule="eng-2")), rr.ShapeError)
+        self.assertIsInstance(self.refusal(row(text="It\u2019s vague.")), rr.ShapeError)
+        for body in ("no block", block().replace("| severity |", "| level |")):
+            with self.subTest(body), self.assertRaises(rr.ShapeError):
+                rr.parse_findings(CODE, body, read_line)
 
     def test_a_cell_holding_a_pipe_cannot_forge_a_row(self):
         with self.assertRaises(FactsError):
@@ -307,6 +476,166 @@ class Bind(unittest.TestCase):
         who = rr.bind([made(C1, S2), call(S1, H1)], (C1,), H1, frozenset())
 
         self.assertEqual(who.session, frozenset())
+
+
+S3 = "3" * 64
+
+
+def took(session, follows, head=H2, rounds=1):
+    return rr.SessionEvent(type="resume", session=session, head=head, follows=follows, rounds=rounds)
+
+
+class TakingOver(unittest.TestCase):
+    """A session the hook let take the loop over owns it, with the commits of the owners before it (ADR 0115)."""
+
+    def bound(self, *events, commits=(C1, C2), head=H2, heads=frozenset({H1})):
+        return rr.bind(events, commits, head, heads)
+
+    def test_the_new_owner_is_bound_with_every_owners_commits(self):
+        who = self.bound(made(C1, S1), call(S1, H1), took(S2, S1), made(C2, S2), call(S2, H2))
+
+        self.assertEqual((who.unbound, who.session), ("", frozenset({C1, C2})))
+
+    def test_a_third_session_may_take_over_from_the_second(self):
+        who = self.bound(made(C1, S1), call(S1, H1), took(S2, S1), call(S2, H1), took(S3, S2), made(C2, S3),
+                         call(S3, H2))
+
+        self.assertEqual((who.unbound, who.session), ("", frozenset({C1, C2})))
+
+    def test_a_call_by_the_earlier_owner_after_the_takeover_leaves_it_unbound(self):
+        who = self.bound(call(S1, H1), took(S2, S1), call(S2, H2), call(S1, H1))
+
+        self.assertEqual(who.unbound, rr.MANY_SESSIONS)
+
+    def test_the_new_owner_must_itself_call_on_the_head(self):
+        who = self.bound(call(S1, H1), call(S1, H2), took(S2, S1))
+
+        self.assertIn("no session call", who.unbound)
+
+    def test_a_commit_the_earlier_owner_makes_after_the_takeover_is_not_counted(self):
+        who = self.bound(made(C1, S1), call(S1, H1), took(S2, S1), made(C2, S1), call(S2, H2))
+
+        self.assertEqual(who.session, frozenset({C1}))
+
+    def test_a_commit_by_a_session_that_never_owned_the_loop_is_not_counted(self):
+        who = self.bound(made(C1, S3), call(S1, H1), took(S2, S1), made(C2, S2), call(S2, H2))
+
+        self.assertEqual(who.session, frozenset({C2}))
+
+    def test_a_run_that_stopped_before_the_loop_began_is_followed_by_its_commits(self):
+        for name, before in (("first", ()), ("after the new session looked", (call(S2, H2),))):
+            with self.subTest(name):
+                who = self.bound(made(C1, S1), *before, took(S2, S1), made(C2, S2), call(S2, H2), heads=frozenset())
+
+                self.assertEqual((who.unbound, who.session), ("", frozenset({C1, C2})))
+
+    def test_an_owner_taking_in_an_earlier_runs_commits_closes_no_round_of_its_own(self):
+        own = rr.ownership([made(C1, S1), call(S2, H2), took(S2, S1)], frozenset({H2}))
+
+        self.assertEqual((own.owner, own.takeovers), (S2, ()))
+
+    def test_whom_a_session_would_follow(self):
+        cases = (("the owner", [call(S1, H1)], S1),
+                 ("nobody, when it owns the loop", [call(S2, H1)], ""),
+                 ("the last run that committed, when nobody owns it", [made(C1, S3), made(C2, S1)], S1),
+                 ("a run that committed before it first looked", [made(C1, S1), call(S2, H1)], S1),
+                 ("nobody who committed after it began", [call(S2, H1), made(C1, S1)], ""),
+                 ("nobody twice", [made(C1, S1), call(S2, H1), took(S2, S1, head=H1)], ""))
+        for name, events, follows in cases:
+            with self.subTest(name):
+                own = rr.ownership(events, frozenset({H1}))
+
+                self.assertEqual(rr.predecessor(events, own, S2), follows)
+
+    def test_a_replaced_session_cannot_take_the_loop_back(self):
+        own = rr.ownership([call(S1, H1), took(S2, S1), took(S1, S2)], frozenset({H1}))
+
+        self.assertEqual((own.owner, [t.session for t in own.takeovers]), (S2, [S2]))
+
+    def test_a_takeover_that_does_not_follow_the_owner_changes_nothing(self):
+        who = self.bound(call(S1, H1), took(S2, S3), call(S2, H2))
+
+        self.assertEqual(who.unbound, rr.MANY_SESSIONS)
+
+
+class AbandonedRounds(unittest.TestCase):
+    """A round an earlier session left incomplete is closed by a takeover, and still counts (ADR 0115)."""
+
+    def test_the_next_round_is_asked_for_once_the_head_has_moved(self):
+        v = decide([round_(submitted={CODE}, abandoned=True)], head=H2)
+
+        self.assertEqual((v.kind, v.code, v.round), ("review", "next_round", 2))
+
+    def test_on_the_same_head_the_round_goes_on(self):
+        v = decide([round_(submitted={CODE, TESTS}, abandoned=True)])
+
+        self.assertEqual((v.kind, v.missing, v.round), ("review", (SECURITY,), 1))
+
+    def test_the_round_after_it_decides(self):
+        rs = [round_(submitted={CODE}, abandoned=True), round_(number=2, head=H2)]
+
+        v = decide(rs)
+
+        self.assertEqual((v.kind, v.round), ("done", 2))
+        self.assertIn("round 1", v.decisions[0])
+
+    def test_a_complete_round_is_judged_as_any_other(self):
+        v = decide([round_(found=[finding(severity="high")], abandoned=True)])
+
+        self.assertEqual((v.kind, len(v.to_fix)), ("fix", 1))
+
+    def test_a_finding_fixed_before_it_that_comes_back_after_it_is_still_stuck(self):
+        f = finding(severity="high")
+        rs = [round_(found=[f]), round_(number=2, head=H2, submitted={CODE}, abandoned=True),
+              round_(number=3, head=H3, found=[f])]
+
+        self.assertEqual(decide(rs, run=True).code, "stuck")
+
+    def test_ten_rounds_used_by_an_abandoned_tenth_stop(self):
+        heads = [f"{n:040x}" for n in range(1, 11)]
+        rs = [round_(number=n, head=h, abandoned=n == 10, submitted={CODE} if n == 10 else None)
+              for n, h in enumerate(heads, start=1)]
+
+        v = decide(rs, head=H2)
+
+        self.assertEqual((v.kind, v.code), ("stop", "rounds_used"))
+
+    def test_the_comment_shows_each_judged_round_once_and_none_as_where_the_loop_stopped(self):
+        low = finding(severity="low", line=4)
+        closed = {"submitted": {CODE}, "abandoned": True}
+        for name, rs in (("first", [round_(**closed), round_(number=2, head=H2, found=[low])]),
+                         ("between", [round_(found=[finding(line=2)]), round_(number=2, head=H2, **closed),
+                                      round_(number=3, head=H3, found=[low])])):
+            with self.subTest(name):
+                v = decide(rs)
+                text = rr.render_comment(rs[-1].head, rs, private=True, verdict=v)
+
+                self.assertEqual(v.kind, "done")
+                self.assertEqual((text.count(f"### Round {len(rs)} "), text.count("the loop stopped")), (1, 0))
+
+    def test_the_comment_shows_a_closed_last_rounds_findings_as_open(self):
+        rs = [round_(submitted={CODE}, found=[finding(severity="high")], abandoned=True)]
+
+        text = rr.render_comment(H2, rs, private=True, verdict=decide(rs, head=H2))
+
+        self.assertIn("open (the loop stopped)", text)
+
+    def test_a_finding_that_could_not_be_carried_is_named(self):
+        rs = [round_(submitted={CODE}, abandoned=True), round_(number=2, head=H2, lost=(("app/x.py", "naming"),))]
+
+        self.assertTrue(any("naming in app/x.py" in d and "round 1" in d for d in decide(rs).decisions))
+
+    def test_what_an_earlier_session_was_told_to_fix_is_still_known(self):
+        f = finding(severity="high")
+        rs = [round_(found=[f]), round_(number=2, head=H2, submitted={CODE}, abandoned=True)]
+
+        self.assertEqual([x.key for x in rr.told_to_fix(rs)], [f.key])
+        self.assertEqual(rr.told_to_fix([]), ())
+
+    def test_a_round_no_takeover_closed_still_stops(self):
+        v = decide([round_(submitted={CODE})], head=H2)
+
+        self.assertEqual((v.kind, v.code), ("stop", "head_moved_incomplete"))
 
 
 class Replay(unittest.TestCase):
@@ -742,6 +1071,25 @@ class SessionDecisionWithholding(unittest.TestCase):
     def test_a_rule_id_in_any_case_reads_as_security(self):
         self.assertTrue(rr.reads_as_security("followed sec-2.5 here"))
 
+    def test_prose_naming_a_projects_security_rule_reads_as_security(self):
+        for rule in ("CT-SEC-LOG-3", "CT-APPSEC-1", "CT-OAUTH2-1", "ct-session-2"):
+            with self.subTest(rule):
+                self.assertTrue(rr.reads_as_security(f"left {rule} unmet in the export handler"))
+
+        self.assertFalse(rr.reads_as_security("left CT-LAYERING-5 unmet in the export handler"))
+
+    def test_a_security_rule_id_inside_a_longer_word_reads_as_security(self):
+        for name in ("SEC-2-compliant", "SEC-2a", "SEC-2.4-style", "CT-SEC-LOG-3-related", "CT-APPSEC-1-style"):
+            with self.subTest(name):
+                self.assertTrue(rr.reads_as_security(f"left the {name} handling out"))
+
+        self.assertFalse(rr.reads_as_security("kept the CT-LAYERING-5-style split"))
+
+    def test_a_numbered_session_or_branch_is_plain_prose(self):
+        for text in ("left for session-2 to decide", "merged fix/session-10 first", "race-1 is the old name"):
+            with self.subTest(text):
+                self.assertFalse(rr.reads_as_security(text))
+
     def test_plain_prose_does_not(self):
         self.assertFalse(rr.reads_as_security("kept the author's wording on the session's ADR"))
 
@@ -938,6 +1286,106 @@ class OldFindingsInAPlanRun(unittest.TestCase):
         self.assertLess(text.index("older than the change"), text.index("### Round 1"))
 
 
+class DocumentationInAPlanRun(unittest.TestCase):
+    """A HIGH about documentation the change made out of date, on a line off the change that holds no code, is filed
+    and listed; the run goes on (ADR 0115). Everything else keeps the stop."""
+
+    def doc(self, line=4, severity="high", category="documentation", **kw):
+        return finding(severity=severity, line=line, category=category, **kw)
+
+    def round(self, *found, number=1, head=H1, prose=((FILE, 4),), **kw):
+        return round_(number=number, head=head, found=found, prose=prose, **kw)
+
+    def code(self, *rounds):
+        return decide(list(rounds), run=True, plan=True).code
+
+    def test_it_is_filed_at_its_severity_and_listed_and_the_run_goes_on(self):
+        rounds = (self.round(self.doc()),)
+
+        v = decide(rounds, run=True, plan=True)
+
+        self.assertEqual((v.kind, [(f.severity, f.line) for f in v.to_file]), ("done", [("high", 4)]))
+        self.assertEqual([(f.severity, f.line) for f in rr.documentation_findings(rounds)], [("high", 4)])
+        self.assertEqual((["documentation" in d for d in v.decisions], rr.old_findings(rounds)), ([True], ()))
+
+    def test_a_line_not_shown_to_be_prose_stops(self):
+        self.assertEqual(self.code(self.round(self.doc(), prose=())), "off_scope_blocker")
+
+    def test_a_critical_stops(self):
+        self.assertEqual(self.code(self.round(self.doc(severity="critical"))), "off_scope_blocker")
+
+    def test_another_category_stops(self):
+        self.assertEqual(self.code(self.round(self.doc(category="error-handling"))), "off_scope_blocker")
+
+    def test_another_finding_at_that_place_under_another_category_stops(self):
+        found = (self.doc(), finding(severity="low", line=4, category="naming", skill=TESTS))
+
+        self.assertEqual(self.code(self.round(*found)), "off_scope_blocker")
+
+    def test_a_security_finding_stops(self):
+        for kw in ({"rule": "SEC-2"}, {"skill": SECURITY}):
+            with self.subTest(**kw):
+                self.assertEqual(self.code(self.round(self.doc(**kw))), "off_scope_blocker")
+
+    def test_on_a_line_the_change_adds_it_is_fixed(self):
+        v = decide([self.round(self.doc(line=2), prose=((FILE, 2),))], run=True, plan=True)
+
+        self.assertEqual((v.kind, [f.line for f in v.to_fix]), ("fix", [2]))
+
+    def test_raised_again_it_is_not_filed_again_and_does_not_stop(self):
+        rs = [self.round(self.doc(), finding(line=2)), self.round(self.doc(), number=2, head=H2)]
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual((v.kind, v.to_file), ("done", ()))
+
+    def test_raised_again_as_a_critical_it_stops(self):
+        rs = [self.round(self.doc(), finding(line=2)),
+              self.round(self.doc(severity="critical"), number=2, head=H2)]
+
+        self.assertEqual(self.code(*rs), "off_scope_blocker")
+
+    def test_on_a_line_a_later_fix_adds_it_is_fixed(self):
+        rs = [self.round(self.doc(), finding(line=2)),
+              self.round(self.doc(), number=2, head=H2, added={FILE: frozenset({1, 2, 3, 4})})]
+
+        self.assertEqual([f.line for f in decide(rs, run=True, plan=True).to_fix], [4])
+
+    def test_one_that_is_also_older_than_the_change_is_listed_once_as_old(self):
+        rounds = (self.round(self.doc(origin=OLD), at_base=((FILE, 4),)),)
+
+        self.assertEqual((decide(rounds, run=True, plan=True).kind, len(rr.old_findings(rounds)),
+                          rr.documentation_findings(rounds)), ("done", 1, ()))
+
+    def test_listed_as_documentation_and_back_as_an_older_critical_it_is_listed_as_that(self):
+        rs = (self.round(self.doc(), finding(line=2)),
+              self.round(self.doc(severity="critical", origin=OLD), number=2, head=H2, at_base=((FILE, 4),)))
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual(([f.severity for f in rr.old_findings(rs)], rr.documentation_findings(rs)),
+                         (["critical"], ()))
+        self.assertEqual([("round 2" in d, "critical" in d) for d in v.decisions if "older than" in d], [(True, True)])
+
+    def test_an_older_finding_that_comes_back_at_a_higher_severity_is_listed_at_it(self):
+        rs = (self.round(self.doc(origin=OLD), finding(line=2), at_base=((FILE, 4),)),
+              self.round(self.doc(severity="critical", origin=OLD), number=2, head=H2, at_base=((FILE, 4),)))
+
+        v = decide(rs, run=True, plan=True)
+
+        self.assertEqual([f.severity for f in rr.old_findings(rs)], ["critical"])
+        self.assertEqual(len([d for d in v.decisions if "older than" in d]), 2)
+
+    def test_listed_as_older_and_back_as_made_out_of_date_it_is_listed_as_that_too(self):
+        rs = (self.round(self.doc(origin=OLD), finding(line=2), at_base=((FILE, 4),)),
+              self.round(self.doc(origin="worsened"), number=2, head=H2, at_base=((FILE, 4),)))
+
+        self.assertEqual((len(rr.old_findings(rs)), len(rr.documentation_findings(rs))), (1, 1))
+
+    def test_an_issue_run_keeps_the_stop(self):
+        self.assertEqual(decide([self.round(self.doc())], run=True).code, "off_scope_blocker")
+
+
 class InScopeMatching(unittest.TestCase):
     def test_a_blocker_with_a_filed_findings_text_on_a_new_added_line_is_fixed(self):
         rs = [round_(found=[finding(severity="critical", line=4, key="t" * 64)]),
@@ -1054,9 +1502,57 @@ class Breaches(unittest.TestCase):
 # ---- the fix limits (RVL-1) --------------------------------------------------------------------------------
 
 def check(*changes, files=frozenset({FILE, "app/y.py"}), base_lines=None, thresholds=(), rules_dir=".claude/rules",
-          instance_repo=False):
+          instance_repo=False, branch="fix/x"):
     return rr.check_fixes(changes, files, base_lines or {}, markers=DEFAULT_FIX_MARKERS, thresholds=thresholds,
-                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir, instance_repo=instance_repo)
+                          manifests=frozenset(MANIFESTS), rules_dir=rules_dir, instance_repo=instance_repo,
+                          branch=branch)
+
+
+PART = "plan/0001-x/item-01-part1"
+OWN_RECORD = "docs/" "plans/progress/0001-x/item-01-part1.md"
+OWN_ENTRY = "docs/" "plans/unauthorised/0001-x/item-01-part1-01.md"
+
+
+class PlanRunRecords(unittest.TestCase):
+    """What a plan run must write after each round is not a fix (ADR 0115)."""
+
+    def test_the_parts_own_record_and_a_new_register_entry_are_no_breach(self):
+        for change in (Change(OWN_RECORD, "M", ("- round 1 (abcdef1): fixed",), 0),
+                       Change(OWN_RECORD, "A", ("## Status",), 0),
+                       Change(OWN_RECORD, "M", ("blocked: x",), 1, False, ("part 2",)),
+                       Change(OWN_ENTRY, "A", ("# A finding",), 0)):
+            with self.subTest(change=change):
+                self.assertEqual(check(change, branch=PART), ())
+
+    def test_a_record_that_quotes_a_suppression_marker_is_no_breach(self):
+        self.assertEqual(check(Change(OWN_RECORD, "M", ("the finding was `# noqa`",), 0), branch=PART), ())
+
+    def test_every_other_plan_file_still_breaches(self):
+        plans = "docs/" "plans/"
+        for path in ("progress/0001-x/item-01-part2.md", "progress/0001-x/item-02-part1.md",
+                     "progress/0002-y/item-01-part1.md", "authorised/0001-x.md", "authorised/0001-x.writes",
+                     "unauthorised/0001-x/item-01-part2-01.md", "unauthorised/0002-y/item-01-part1-01.md",
+                     "unauthorised/0001-x/notes.md", "unauthorised/0001-x/sub/item-01-part1-01.md"):
+            with self.subTest(path=path):
+                self.assertTrue(check(Change(plans + path, "A", ("x",), 0), files=frozenset({plans + path}),
+                                      branch=PART))
+
+    def test_an_entry_the_run_did_not_add_and_a_deleted_or_binary_record_still_breach(self):
+        for change in (Change(OWN_ENTRY, "M", ("x",), 1), Change(OWN_ENTRY, "D", (), 3),
+                       Change(OWN_ENTRY, "A", (), 0, True), Change(OWN_RECORD, "D", (), 3),
+                       Change(OWN_RECORD, "M", (), 0, True)):
+            with self.subTest(change=change):
+                self.assertTrue(check(change, files=frozenset({change.path}), branch=PART))
+
+    def test_off_a_plan_parts_branch_the_same_files_breach(self):
+        for branch in ("fix/x", "", "plan/0001-x", "plan/0001-x/item-01"):
+            with self.subTest(branch=branch):
+                self.assertTrue(check(Change(OWN_RECORD, "M", ("x",), 0), branch=branch))
+
+    def test_a_breach_beside_the_records_is_still_named(self):
+        found = check(Change(OWN_RECORD, "M", ("x",), 0), Change("app/other.py", "M", ("x",), 0), branch=PART)
+
+        self.assertEqual(found, ("edits outside the change's files and their tests: app/other.py",))
 
 
 class FixLimits(unittest.TestCase):
@@ -1297,6 +1793,17 @@ class Comment(unittest.TestCase):
 
         for raw in ("<script>", "](http", "![", "`c`", " #12"):
             self.assertNotIn(raw, text)
+
+    def test_a_finding_citing_a_projects_security_rule_is_security(self):
+        for rule in ("CT-LOGGING-AND-PII-3", "CT-CREDENTIALS-1", "CT-SECURITY-2", "CT-SEC-3", "CT-SEC-LOG-3",
+                     "CT-JWT-1", "SEC-2.4", "CT-SESSION-2", "CT-ENCRYPTION-1", "CT-APPSEC-1", "CT-INFOSEC-2", "CT-MFA-1",
+                     "CT-LOGIN-1", "CT-OIDC-1", "CT-OAUTH2-1"):
+            with self.subTest(rule):
+                self.assertTrue(rr.is_security(finding(category="naming", rule=rule)))
+
+        for rule in ("CT-LAYERING-5", "CT-SECTIONS-1", "ENG-7.2", "-"):
+            with self.subTest(rule):
+                self.assertFalse(rr.is_security(finding(category="naming", rule=rule)))
 
     def test_a_finding_citing_a_security_rule_is_withheld_whatever_pass_raised_it(self):
         hist = (round_(found=[finding(skill=TESTS, category="logging", rule="SEC-2", text="Token logged.")]),

@@ -21,19 +21,22 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from trimtab.planreview import TEST_FILE, check_e18, thread_key
-from trimtab.planrows import Change, FactsError, Refusal
-from trimtab.reviewfindings import path_ok
+from trimtab.planrows import Change, FactsError, Refusal, own_records
+from trimtab.reviewfindings import PATH, path_ok
 # One source for the shape of a finding: the block and the ledger hold the same values (ENG-4).
-from trimtab.reviewround_shape import (CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_TEXT, ORIGINS, PRE_EXISTING,
-                                       PRINTABLE, RULE, SEVERITIES)
+from trimtab.reviewround_shape import (CATEGORY, MAX_ITEMS as MAX_ROWS, MAX_ROUNDS, MAX_RULE, MAX_TEXT, ORIGINS,
+                                       PRE_EXISTING, PRINTABLE, RULE, SEVERITIES)
 
 # Each contract's version (ADR 0104 decision 10): the command's JSON, the findings block, the PR comment. The
 # ledger's lines carry their own (`reviewround_ledger.VERSION`).
 OUTPUT_VERSION = 1
 BLOCK_VERSION = 2
 COMMENT_VERSION = 1
+MANY_SESSIONS = "more than one session ran this loop"
 OPEN = f"<!-- trimtab-round-findings v{BLOCK_VERSION} -->"
 OLD_POINT = "pre_existing"  # the point `_classify` settles for a blocker the merge-base already has (ADR 0112)
+DOC_POINT = "documentation"  # and for a HIGH about documentation the change made out of date (ADR 0115)
+DOCUMENTATION = "documentation"  # the category such a finding has
 CLOSE = "<!-- /trimtab-round-findings -->"
 HEADER = ("| severity | path | line | category | rule | origin | finding | fix |", "|---|---|---|---|---|---|---|---|")
 # Version 1 had no origin. It is still read, each finding's origin then unknown (ADR 0112).
@@ -46,6 +49,8 @@ FIX_ALL_ROUNDS = 3  # rounds 1-3 fix every in-scope finding; 4-10 only CRITICAL 
 # (`planledger.PASSES`), repeated here because this module imports no storage; a test holds the two equal.
 FALLBACK_PASSES = frozenset({"trimtab-review", "security-review", "code-review"})
 LINE = re.compile(r"[1-9][0-9]{0,6}")
+MAX_PROBLEMS = 5  # problems one refusal of a findings block names
+MAX_SHOWN = 80  # characters of a refused value it repeats
 # A finding is withheld from a comment on a repository not known to be private when any pass that raised it is
 # a security pass (matched on the skill's own name, any plugin prefix dropped) or its category reads as one.
 SECURITY_SKILLS = ("security-review", "security-auditor", "security-and-hardening", "security-implementation")
@@ -131,17 +136,40 @@ class Round:
     # The (path, line) at this head whose text the same file holds at the merge-base, read for the blockers off the
     # change's lines (ADR 0112). A place not here is not shown to be old.
     at_base: frozenset[tuple[str, int]] = frozenset()
+    # The (path, line) at this head that holds documentation and no code (`prose`), read for the HIGH `documentation`
+    # findings off the change's lines (ADR 0115). A place not here is not shown to hold none.
+    prose: frozenset[tuple[str, int]] = frozenset()
+    # A later session took the loop over and did no work in this round (ADR 0115). Where a pass is missing and the
+    # head has moved, the round is then closed rather than a stop; the reader has put its findings in the next one.
+    abandoned: bool = False
+    # The (path, category) of each finding of the round before, left incomplete, whose line this head no longer holds.
+    lost: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
 class SessionEvent:
     """One `session.jsonl` event as the decisions read it: `commit` (with `sha`), `call` or `unreviewed` (with
-    `head`), by a session named by its hash."""
+    `head`), or `resume` (with the session it `follows` and the `rounds` there were), by a session named by its
+    hash."""
 
     type: str
     session: str
     head: str = ""
     sha: str = ""
+    follows: str = ""
+    rounds: int = 0
+    time: str = ""
+
+
+@dataclass(frozen=True)
+class Ownership:
+    """Who runs a loop, from its session events in order (ADR 0115)."""
+
+    owner: str = ""  # the session of the loop's first call, then of the latest takeover from its owner; "" for none
+    conflict: bool = False  # a session other than the owner at the time ran the loop
+    owners: frozenset[str] = frozenset()  # every session that ran the loop, and each one a takeover followed
+    commits: frozenset[str] = frozenset()  # each commit one of them made, before another took over from it
+    takeovers: tuple[SessionEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -184,6 +212,7 @@ class _Replay:
     last_fix_kind: set[tuple[str, int, str, str]] = field(default_factory=set)
     outcomes: list[tuple[Round, tuple[Finding, ...], tuple[Finding, ...]]] = field(default_factory=list)
     decisions: list[str] = field(default_factory=list)
+    closed: set[int] = field(default_factory=set)  # the rounds a takeover closed, with a round after each
     # (round, code, text) for each judgement point, in order: a run stops on the first (ADR 0107, RVL-1)
     points: list[tuple[int, str, str]] = field(default_factory=list)
     filed_at: set[tuple[str, int]] = field(default_factory=set)  # (key, line) of each filed finding
@@ -193,7 +222,8 @@ class _Replay:
     left_open: set[str] = field(default_factory=set)  # keys already named as a filed finding come back blocking
     # each blocker filed as older than the change, by (key, line): a key holds no line, so two may share one
     old: dict[tuple[str, int], Finding] = field(default_factory=dict)
-    old_keys: set[str] = field(default_factory=set)  # the keys those were filed under
+    documentation: dict[tuple[str, int], Finding] = field(default_factory=dict)  # the same, for a DOC_POINT
+    listed_keys: set[str] = field(default_factory=set)  # the keys both were filed under
 
     def filed_key(self, f: Finding, *, in_scope: bool) -> str | None:
         """The key `f` was filed under, matched on its key or on what it is apart from its line's text.
@@ -218,59 +248,136 @@ class _Replay:
 
 # ---- the findings block --------------------------------------------------------------------------------------
 
-def _row(raw: str, *, origins: bool) -> tuple[str, str, int, str, str, str, str, str]:
+Row = tuple[str, str, int, str, str, str, str, str]
+FIELDS = ("severity", "path", "line", "category", "rule", "origin", "finding", "fix")  # a row's cells, in order
+
+
+class ShapeError(FactsError):
+    """The block or a row is out of shape, so whoever wrote the file may correct it. Any other refusal of a block
+    is about what the pass said (a line that is not there, a severity that is none of the four, one finding given two
+    answers, more rows than one pass may hold), and choosing its answer is not the session's (ADR 0114)."""
+
+
+# A line number written another way (`L12`, `012`): one number, and only one, so correcting it chooses nothing.
+LINE_SLIP = re.compile(r"[^0-9]*0*[1-9][0-9]{0,6}[^0-9]*")
+
+
+def _needs_the_pass(raw: str, *, origins: bool) -> bool:
+    """Whether only the pass can put a refused row right (ADR 0114): it left an answer out, or its severity, origin
+    or line is not an accepted value written another way. An origin it did not give is `unknown`, and a rule it did
+    not give is `-`, so neither needs it. A row with a cell too many holds a stray |, which is the text's: the cells
+    before the finding are judged where they stand, and the rest must still open with a finding and end with a fix."""
+    whole = raw.strip()
+    fields = FIELDS if origins else tuple(f for f in FIELDS if f != "origin")
+    cells = [c.strip() for c in whole.removeprefix("|").removesuffix("|").split("|")]
+    if len(cells) < len(fields):
+        return len(whole) > 1 and whole.startswith("|") and whole.endswith("|")
+    said = dict(zip(fields[:-2], cells))
+    rest = cells[len(fields) - 2:]
+    return (not rest[0] or not rest[-1] or not said["path"] or not said["category"]
+            or said["severity"].lower() not in SEVERITIES
+            or said.get("origin", "").lower() not in (*ORIGINS, "", "-")
+            or LINE_SLIP.fullmatch(said["line"]) is None)
+
+
+def _row(raw: str, *, origins: bool) -> tuple[Row | None, list[str]]:
+    """One row's values, or None and what is wrong with it: each field out of shape, its value and what the field
+    accepts, so whoever wrote the row can correct it (ADR 0114)."""
+    if not PRINTABLE.fullmatch(raw):
+        return None, _unprintable(raw, FIELDS if origins else tuple(f for f in FIELDS if f != "origin"))
     if not (raw.startswith("| ") and raw.endswith(" |")):
-        raise FactsError("a findings row is not a table row")
+        return None, ["is not a table row: it must start with '| ' and end with ' |'"]
     cells = [c.strip() for c in raw[2:-2].split(" | ")]
-    if len(cells) != (8 if origins else 7) or any("|" in c for c in cells):
-        raise FactsError(f"a findings row must have exactly {'eight' if origins else 'seven'} cells")
+    want = 8 if origins else 7
+    if len(cells) != want or any("|" in c for c in cells):
+        return None, [f"must have exactly {want} cells, and no cell may hold a |"]
     origin = cells.pop(5) if origins else "unknown"
     severity, path, line, category, rule, text, fix = cells
-    if origin not in ORIGINS:
-        raise FactsError(f"a findings row's origin {origin!r} is not one of {', '.join(ORIGINS)}")
-    if severity not in SEVERITIES:
-        raise FactsError(f"a findings row's severity {severity!r} is not one of {', '.join(SEVERITIES)}")
-    if not path_ok(path) or not LINE.fullmatch(line) or not CATEGORY.fullmatch(category) \
-            or not RULE.fullmatch(rule):
-        raise FactsError("a findings row has a path, line, category or rule out of shape")
-    if not text or not fix or len(text) > MAX_TEXT or len(fix) > MAX_TEXT:
-        raise FactsError(f"a finding and its fix must each hold 1 to {MAX_TEXT} characters")
-    return severity, path, int(line), category, rule, origin, text, fix
+    problems = [f"{name} {_shown(value)} is not accepted; it must be {accepted}" for name, value, ok, accepted in (
+        ("severity", severity, severity in SEVERITIES, f"one of {', '.join(SEVERITIES)}"),
+        ("path", path, path_ok(path),
+         f"a repository-relative path matching {PATH.pattern}, with no empty, . or .. part"),
+        ("line", line, LINE.fullmatch(line), f"a line number matching {LINE.pattern}"),
+        ("category", category, CATEGORY.fullmatch(category), f"a match for {CATEGORY.pattern}"),
+        ("rule", rule, RULE.fullmatch(rule), f"a rule ID or -, at most {MAX_RULE} characters, matching {RULE.pattern}"),
+        ("origin", origin, origin in ORIGINS, f"one of {', '.join(ORIGINS)}")) if not ok]
+    problems += [f"{name} holds {len(value)} characters; it must hold 1 to {MAX_TEXT}"
+                 for name, value in (("finding", text), ("fix", fix)) if not 1 <= len(value) <= MAX_TEXT]
+    return (None if problems else (severity, path, int(line), category, rule, origin, text, fix)), problems
+
+
+def _unprintable(raw: str, fields: tuple[str, ...]) -> list[str]:
+    """Each field of a row that holds a character other than printable ASCII, by code point and never as written."""
+    cells = raw[2:-2].split(" | ")
+    named = zip(fields, cells) if len(cells) == len(fields) else [("the row", raw)]
+    out = []
+    for name, cell in named:
+        bad = next((c for c in cell if not PRINTABLE.fullmatch(c)), None)
+        if bad is not None:
+            out.append(f"{name} holds U+{ord(bad):04X}; it may hold printable ASCII only")
+    return out or ["holds a character that is not printable ASCII outside its cells"]
+
+
+def _shown(value: str) -> str:
+    """A refused value as a message repeats it: quoted, and cut when long."""
+    return repr(value if len(value) <= MAX_SHOWN else value[:MAX_SHOWN] + "...")
+
+
+def _rows(raws: Sequence[str], *, origins: bool) -> list[Row]:
+    """Every row read, or one refusal that names each problem by row, up to MAX_PROBLEMS of them. It is a
+    ShapeError only when no row needs the pass's own answer."""
+    rows, problems, refusal = [], [], ShapeError
+    for n, raw in enumerate(raws, start=1):
+        values, wrong = _row(raw, origins=origins)
+        named = [f"row {n}: {what}" for what in wrong]
+        if wrong and refusal is ShapeError and _needs_the_pass(raw, origins=origins):
+            refusal, problems = FactsError, named + problems  # named first, so the cut never hides why it is a stop
+        else:
+            problems += named
+        if values is not None:
+            rows.append(values)
+    if problems:
+        more = len(problems) - MAX_PROBLEMS
+        raise refusal("the round findings block has rows that are not accepted: " + "; ".join(problems[:MAX_PROBLEMS])
+                      + (f"; and {more} more" if more > 0 else ""))
+    return rows
 
 
 def parse_findings(skill: str, body: str, read_line: Callable[[str, int], str | None]) -> list[Finding]:
     """The one block's findings, keyed at the reviewed head. Read strictly, as `reviewfindings.parse_block`:
-    exactly one block, printable ASCII only, any row out of shape fails the whole read."""
+    exactly one block, printable ASCII only, any row out of shape fails the whole read. A fault of shape raises
+    ShapeError; a refusal of what the pass said raises plain FactsError."""
     lines = [line.removesuffix("\r") for line in body.split("\n")]
     opens = [i for i, line in enumerate(lines) if line in (OPEN, OPEN_V1)]
     if len(opens) != 1 or sum(line == CLOSE for line in lines) != 1:
-        raise FactsError("the submission must hold exactly one round findings block")
+        raise ShapeError(f"the submission must hold exactly one round findings block, from the line {OPEN} to the line "
+                         f"{CLOSE}")
     try:
         end = lines.index(CLOSE, opens[0])
     except ValueError:
-        raise FactsError("the round findings block is not closed after it opens") from None
+        raise ShapeError("the round findings block is not closed after it opens") from None
     inner = lines[opens[0] + 1:end]
-    for line in inner:
-        if not PRINTABLE.fullmatch(line):
-            bad = next(c for c in line if not PRINTABLE.fullmatch(c))
-            raise FactsError(f"the round findings block holds U+{ord(bad):04X}; it may hold printable ASCII only")
     origins = lines[opens[0]] == OPEN
     if tuple(inner[:2]) != (HEADER if origins else HEADER_V1):
-        raise FactsError("the round findings block does not open with its header rows")
+        raise ShapeError("the round findings block does not open with its header rows, "
+                         + " then ".join(HEADER if origins else HEADER_V1))
     if len(inner) - 2 > MAX_ROWS:
         raise FactsError(f"the round findings block holds more than {MAX_ROWS} rows")
     out: dict[tuple[str, int], Finding] = {}
-    for severity, path, line, category, rule, origin, text, fix in (_row(r, origins=origins) for r in inner[2:]):
+    first: dict[tuple[str, int], int] = {}  # the row each finding was first listed in
+    for n, (severity, path, line, category, rule, origin, text, fix) in enumerate(
+            _rows(inner[2:], origins=origins), start=1):
         anchored = read_line(path, line)
         if anchored is None:
-            raise FactsError(f"a finding names {path}:{line}, which is not at the reviewed head")
+            raise FactsError(f"row {n} names {path}:{line}, which is not at the reviewed head")
         key = thread_key(path, category, anchored)
         seen = out.setdefault((key, line),
                               Finding(skill, severity, path, line, category, rule, key, text, fix, origin))
+        both = f"rows {first.setdefault((key, line), n)} and {n} list the {category} finding at {path}:{line}"
         if seen.severity != severity:
-            raise FactsError(f"the {category} finding at {path}:{line} is listed at two severities")
+            raise FactsError(f"{both} at two severities, {seen.severity} and {severity}")
         if seen.origin != origin:
-            raise FactsError(f"the {category} finding at {path}:{line} is listed with two origins")
+            raise FactsError(f"{both} with two origins, {seen.origin} and {origin}")
     return list(out.values())
 
 
@@ -353,6 +460,14 @@ def _is_old(r: Round, f: Finding) -> bool:
         if (g.path, g.line) == (f.path, f.line))
 
 
+def _is_documentation(r: Round, f: Finding) -> bool:
+    """Whether `f` is only about documentation (ADR 0115): its line holds no code at the head, and every finding any
+    pass raised at that place is in that category and none is a security finding. Never a CRITICAL."""
+    return f.severity == "high" and (f.path, f.line) in r.prose and all(
+        g.category == DOCUMENTATION and not _secret(g) for found in r.submitted.values() for g in found
+        if (g.path, g.line) == (f.path, f.line))
+
+
 def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Finding, ...],
                                                  tuple[tuple[str, str], ...]]:
     """(to fix, to file, (code, decision) for the reviewer) for one complete round, given the rounds before it.
@@ -369,30 +484,38 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
         in_scope = f.line in r.added.get(f.path, frozenset())
         filed = state.filed_key(f, in_scope=in_scope)
         old = blocking and not in_scope and _is_old(r, f)
-        if in_scope and blocking and filed in state.old_keys:
+        listed = old or blocking and not in_scope and _is_documentation(r, f)  # a plan run lists it and goes on
+        listing = state.old if old else state.documentation
+        before = listing.get(place)
+        if in_scope and blocking and filed in state.listed_keys:
             filed = None  # it was filed as off the change's lines, and a fix has since put it on one: judged afresh
-        if old and place not in state.old:
-            state.old[place] = f
-            state.old_keys.add(filed or f.key)
-            named[place] = (OLD_POINT, f"round {r.number}: a {f.severity} finding older than the change was filed, "
-                                       f"not fixed: {f.category} at {f.path}:{f.line}")
-        elif blocking and not in_scope and not old and filed in state.old_keys \
+        if listed and (before is None or (before.severity, f.severity) == ("high", "critical")):
+            listing[place] = f
+            if old:
+                state.documentation.pop(place, None)  # listed once, as old
+            state.listed_keys.add(filed or f.key)
+            what = "finding older than the change" if old else "finding about documentation the change made out of date"
+            named[place] = (OLD_POINT if old else DOC_POINT,
+                            f"round {r.number}: a {f.severity} {what} "
+                            f"{'was filed' if filed is None else 'came back'}, not fixed: {f.category} at "
+                            f"{f.path}:{f.line}")
+        elif blocking and not in_scope and not listed and filed in state.listed_keys \
                 and filed not in state.left_open:
             state.left_open.add(filed)
             named[place] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding filed as older than the "
-                                                 f"change is no longer shown to be, and is left open: {f.category} "
-                                                 f"at {f.path}:{f.line}")
+                                                 "change, or as documentation alone, is no longer shown to be, and is "
+                                                 f"left open: {f.category} at {f.path}:{f.line}")
         if filed is not None:
             # RVL-1: a filed finding is neither fixed nor filed again. Back as a blocker when it was filed lower,
             # the reviewer decides it; named once, never again each round.
             if blocking and filed not in state.filed_blocking and filed not in state.left_open \
-                    and filed not in state.old_keys:
+                    and filed not in state.listed_keys:
                 state.left_open.add(filed)
                 named[place] = ("filed_blocker", f"round {r.number}: a filed finding came back {f.severity} and "
                                                  f"is left open: {f.category} at {f.path}:{f.line}")
             continue  # filed once, never filed again and never stuck (RVL-1)
         if not in_scope:
-            if blocking and not old:
+            if blocking and not listed:
                 named[place] = ("off_scope_blocker", f"round {r.number}: a {f.severity} finding off the lines "
                                                      f"the change adds was filed, not fixed: {f.category} at "
                                                      f"{f.path}:{f.line}")
@@ -412,6 +535,12 @@ def _classify(r: Round, state: _Replay) -> tuple[tuple[Finding, ...], tuple[Find
     return tuple(fix), tuple(file), tuple(named.values())
 
 
+def left_incomplete(r: Round) -> bool:
+    """Whether a takeover closed a round whose selected passes had not all run and returned."""
+    needed = widened(r.required, r.triage_failed) if r.triage_failed or not r.required else r.required
+    return r.abandoned and bool(_missing(replace(r, required=needed)))
+
+
 def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None]:
     """Walk the complete rounds in order. Returns the state and a stop or open-round verdict, if one applies
     before the last round's own outcome."""
@@ -421,6 +550,19 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
         if r.number != i + 1 or (i and r.head == rounds[i - 1].head):
             return state, Verdict("stop", r.number, r.head, reason="the ledger's rounds are out of order",
                                   code="ledger_order")
+        state.decisions += [f"round {r.number}: a finding recorded in round {r.number - 1}, left incomplete, was not "
+                            f"judged, since its line is gone: {category} in {path}" for path, category in r.lost]
+        if left_incomplete(r) and not (last and head == r.head):
+            state.decisions.append(f"round {r.number}: the session that ran it stopped before its passes had all run; "
+                                   "another took the loop over, and the next round judges the findings it recorded")
+            if last and r.number >= MAX_ROUNDS:
+                return state, Verdict("stop", r.number, head, code="rounds_used",
+                                      reason=f"round {MAX_ROUNDS} was the last, and it was left incomplete")
+            if last:
+                return state, Verdict("review", r.number + 1, head, code="next_round",
+                                      reason="an earlier session left the last round incomplete: run the next round")
+            state.closed.add(r.number)
+            continue
         if r.triage_failed or not r.required:  # never a stop (ADR 0107): the fixed passes are added
             why = f"triage failed ({r.triage_failed})" if r.triage_failed else "triage selected no pass"
             text = (f"round {r.number}: {why}; the fixed passes were required with every row it resolved: "
@@ -449,26 +591,70 @@ def _replay(rounds: Sequence[Round], head: str) -> tuple[_Replay, Verdict | None
     return state, None
 
 
+def session_events(ledger: Sequence[Mapping]) -> list[SessionEvent]:
+    """The ledger's session events, in order, as the decisions read them."""
+    return [SessionEvent(type=e["type"], session=e["session"], head=e.get("head", ""), sha=e.get("sha", ""),
+                         follows=e.get("follows", ""), rounds=e.get("rounds", 0), time=e["time"]) for e in ledger]
+
+
+def ownership(events: Sequence[SessionEvent], heads: frozenset[str]) -> Ownership:
+    """Who runs the loop with these `heads`. The verdict (`bind`), `status` and the hooks all ask this (ADR 0114),
+    so they cannot disagree. A call on another head is an earlier loop's on a branch of the same name, and a takeover
+    that does not follow the owner belongs to one too: neither counts. Nor does one by a session already
+    replaced, or two live sessions could pass the loop back and forth."""
+    owner, conflict = "", False
+    owners: set[str] = set()
+    replaced: set[str] = set()
+    made: list[tuple[str, str]] = []
+    takeovers: list[SessionEvent] = []
+    for e in events:
+        if e.type == "commit" and e.session not in replaced:
+            made.append((e.session, e.sha))
+        elif e.type == "resume" and owner in ("", e.follows, e.session) and e.session not in replaced:
+            if owner != e.session:  # else the owner takes in a run that stopped before the loop began
+                takeovers.append(e)
+            owner = e.session
+            owners |= {e.follows, e.session}
+            replaced.add(e.follows)
+        elif e.type == "call" and e.head in heads:
+            owner = owner or e.session
+            owners.add(owner)
+            conflict = conflict or e.session != owner
+    return Ownership(owner=owner, conflict=conflict, owners=frozenset(owners), takeovers=tuple(takeovers),
+                     commits=frozenset(sha for session, sha in made if session in owners))
+
+
+def predecessor(events: Sequence[SessionEvent], own: Ownership, session: str) -> str:
+    """The session `session` would take over from: the loop's owner, or, where there is none or it is `session`
+    itself, the last run that committed here before `session` began. "" when there is nobody to follow. A run that
+    committed later is no predecessor: the two were at work at once."""
+    if own.owner not in ("", session):
+        return own.owner
+    began = next((k for k, e in enumerate(events) if e.session == session), len(events))
+    return next((e.session for e in reversed(events[:began])
+                 if e.type == "commit" and e.session not in own.owners), "")
+
+
 def bind(events: Sequence[SessionEvent], commits: tuple[str, ...], head: str,
          loop_heads: frozenset[str], *, user: frozenset[str] = frozenset(),
          authors: Mapping[str, tuple[str, str]] | None = None, agent: tuple[str, str] | None = None) -> Authorship:
     """Who wrote the change, from the ledger's session events (ADR 0104 decisions 5 and 6). The session is the
-    one whose latest `call` is on `head`; calls from more than one session on this loop's heads (its rounds' and
-    `head`) are a stop. A `commit` event counts only for the bound session. `user` holds the commits a server
+    loop's owner, with a `call` on `head`; a call from any other session on this loop's heads (its rounds' and
+    `head`) is a stop. A `commit` event counts only for an owner (`ownership`). `user` holds the commits a server
     fact shows the admin wrote (ADR 0105 decision 10); a commit neither recorded nor in it stops the loop.
 
     `authors` maps each session commit to its (name, email), and `agent` is the instance's `accounts.agent_git`
     (ADR 0105 decision 5): a session commit with another author, or no identity to check against, is a
     mismatch. Names compare exactly, emails without case."""
-    calls = [e for e in events if e.type == "call" and (e.head in loop_heads or e.head == head)]
-    on_head = [e.session for e in calls if e.head == head]
-    if len({e.session for e in calls}) > 1:
-        unbound = "more than one session ran this loop"
+    found = ownership(events, loop_heads | {head})
+    on_head = any(e.type == "call" and e.head == head and e.session == found.owner for e in events)
+    if found.conflict:
+        unbound = MANY_SESSIONS
     elif not on_head:
         unbound = "no session call is recorded on this head (the recorder is ADR 0104 PR B)"
     else:
         unbound = ""
-    mine = frozenset(e.sha for e in events if e.type == "commit" and on_head and e.session == on_head[-1])
+    mine = found.commits if on_head else frozenset()
     return Authorship(commits=commits, session=mine, user=user, unbound=unbound,
                       mismatch=_mismatch([c for c in commits if c in mine], authors or {}, agent))
 
@@ -495,7 +681,8 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
     `run`: the loop is part of an autonomous plan or issue run, which keeps the judgement stops (ADR 0107):
     the first point settled is a stop with its code, and a CRITICAL or HIGH in round ten is `round_ten_finding`.
     It only ever adds stops. `plan`: that run is a plan run, which files a blocker the merge-base already has and
-    goes on (ADR 0112); an issue run stops on it as on any other off the change's lines.
+    goes on (ADR 0112), and a HIGH about documentation alone (ADR 0115); an issue run stops on both as on any other
+    off the change's lines.
 
     Every verdict after the rounds are replayed carries the points settled so far (ADR 0107), a stop included."""
     n = len(rounds)
@@ -521,9 +708,11 @@ def decide(head: str, rounds: Sequence[Round], who: Authorship, breaches: Sequen
         return stop(f"more than {MAX_ROUNDS} rounds", "too_many_rounds")
     if not rounds:
         return Verdict("review", 1, head, reason="no round yet: run /review-triage on the head", code="next_round")
-    # A run keeps the judgement stops: the first point settled stops it. A plan run files an old finding instead.
-    stops = [(at, "off_scope_blocker" if code == OLD_POINT else code) for at, code, _ in state.points
-             if not (plan and code == OLD_POINT)]
+    # A run keeps the judgement stops: the first point settled stops it. A plan run lists an old finding, and one
+    # about documentation alone, instead.
+    listed = (OLD_POINT, DOC_POINT)
+    stops = [(at, "off_scope_blocker" if code in listed else code) for at, code, _ in state.points
+             if not (plan and code in listed)]
     if run and stops:
         at, code = stops[0]  # the point itself is in `decisions`, flagged there when it is security
         return stop(f"a run stops on a judgement point in round {at} ({code}): see the decisions", code, at)
@@ -641,6 +830,20 @@ def old_findings(rounds: Sequence[Round]) -> tuple[Finding, ...]:
     return tuple(state.old.values())
 
 
+def documentation_findings(rounds: Sequence[Round]) -> tuple[Finding, ...]:
+    """Every HIGH filed as about documentation the change made out of date, over all the rounds (ADR 0115): what a
+    plan run lists in its PR body."""
+    state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
+    return tuple(state.documentation.values())
+
+
+def told_to_fix(rounds: Sequence[Round]) -> tuple[Finding, ...]:
+    """What the last round judged listed to fix. A session that takes the loop over fixes those that still stand before
+    it opens a round: raised again there, one reads as stuck (ADR 0115)."""
+    state, _ = _replay(rounds, rounds[-1].head) if rounds else (_Replay(), None)
+    return state.outcomes[-1][1] if state.outcomes else ()
+
+
 def secret_keys(rounds: Sequence[Round]) -> frozenset[str]:
     """Every finding any pass's copy of reads as security: `_findings` keeps one copy, which may be another
     pass's, so secrecy is decided over all of them, as the comment does."""
@@ -694,14 +897,19 @@ def _stem(path: str) -> str:
 
 def check_fixes(changes: Sequence[Change], change_files: frozenset[str], base_lines: Mapping[str, frozenset[str]],
                 *, markers: Sequence[str], thresholds: Sequence[str], manifests: frozenset[str],
-                rules_dir: str, instance_repo: bool) -> tuple[str, ...]:
+                rules_dir: str, instance_repo: bool, branch: str = "") -> tuple[str, ...]:
     """Each way the fixes (round 1's head to the current head) break RVL-1's limits, or () when none.
 
     `change_files` are the paths the change touched by round 1's head; a test is "theirs" when it is one of
     them or its name, without test affixes, matches one's. `base_lines` holds, for each test file the fixes
     touch, its lines at the merge-base: changing or removing one weakens a test. The plan run's E18 rules apply
     as well, with no line excepted: no marker, no deleted test file, no fewer test definitions, no lowered
-    threshold (the instance's `fix_limits.thresholds`), no binary test or threshold file."""
+    threshold (the instance's `fix_limits.thresholds`), no binary test or threshold file.
+
+    `branch` is the loop's. On a plan part's branch, what its run must write about itself after each round is no fix
+    and breaks no limit (`planrows.own_records`, ADR 0115)."""
+    own = own_records(changes, branch)
+    changes = [c for c in changes if c.path not in own]
     stems = {_stem(p) for p in change_files if not TEST_FILE.search(p)}
     own_rules = rules_dir.strip("/") + "/"
     out: list[str] = []
@@ -733,10 +941,19 @@ def is_security(f: Finding) -> bool:
 
 
 def _secret(f: Finding) -> bool:
-    """A security pass raised it, its category reads as security, or it cites a security rule (SEC-*)."""
+    """A security pass raised it, its category reads as security, or it cites a rule whose ID does."""
     category = f.category.lower()
     return (f.skill.rpartition(":")[2] in SECURITY_SKILLS or bool(SECURITY_CATEGORIES.search(category))
-            or bool(SECURITY_STEMS.search(category)) or f.rule.startswith("SEC-"))
+            or bool(SECURITY_STEMS.search(category)) or _security_rule(f.rule))
+
+
+def _security_rule(rule: str) -> bool:
+    """Whether a rule ID names a security rule, in any case: a part of it is a security word, trailing digits
+    aside (`SEC-2`, `CT-APPSEC-1`, `CT-OAUTH2-1`), or it reads as security as a category would
+    (`CT-LOGGING-AND-PII-3`). Findings and the session's own prose both ask this (ADR 0114)."""
+    lowered = rule.lower()
+    return (any(part.rstrip("0123456789") in RULE_WORDS for part in lowered.split("-"))
+            or bool(SECURITY_CATEGORIES.search(lowered) or SECURITY_STEMS.search(lowered)))
 
 
 # Markdown a finding's text could use to link, embed an image, mention or reference, written as entities.
@@ -750,10 +967,24 @@ _PATH = re.compile(r"[\w.-]*/[\w./-]+|\b[\w-]+\.[A-Za-z][\w]{0,7}\b")
 
 def reads_as_security(text: str) -> bool:
     """Whether prose reads as security, as a category would: the unambiguous stems anywhere, the short words
-    (`auth`, `token`, `keys`) as whole words of it, or a security rule ID in any case."""
+    (`auth`, `token`, `keys`) as whole words of it, or a security rule ID in any case, inside a longer word too."""
     lowered = text.lower()
-    return bool(SECURITY_STEMS.search(lowered) or re.search(r"\bsec-[0-9]", lowered)
-                or set(re.split(r"[^a-z0-9]+", lowered)) & SECURITY_WORDS)
+    return bool(SECURITY_STEMS.search(lowered) or set(re.split(r"[^a-z0-9]+", lowered)) & SECURITY_WORDS
+                or re.search(r"\bsec-[0-9]", lowered)
+                or any(_holds_security_rule(name.split("-")) for name in _HYPHENATED.findall(lowered)))
+
+
+_HYPHENATED = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+
+
+def _holds_security_rule(parts: list[str]) -> bool:
+    """Whether a hyphenated word of prose, in its parts, starts with a security rule's ID: all of it up to its last
+    part that opens with a digit (`ct-sec-log-3` in `ct-sec-log-3-related`). A word and a number alone is judged
+    by the words that only security uses, so `session-2` stays plain."""
+    last = max((i for i, part in enumerate(parts) if i and part[0].isdigit()), default=0)
+    if last < 2:
+        return last == 1 and parts[0].rstrip("0123456789") in RULE_WORDS
+    return _security_rule("-".join(parts[:last + 1]))
 
 
 # The category list's short words that prose uses only for security. `session`, `access`, `race` and `eval` are
@@ -761,6 +992,8 @@ def reads_as_security(text: str) -> bool:
 # section on a public repository.
 SECURITY_WORDS = frozenset({"auth", "authn", "authz", "rce", "token", "tokens", "key", "keys", "cors", "csp",
                             "dos", "ddos", "cve", "jwt", "oauth", "acl", "rbac"})
+# What names a security rule as a part of its ID.
+RULE_WORDS = SECURITY_WORDS | {"sec", "appsec", "infosec", "mfa", "login", "oidc"}
 # What GitHub links without any markup: a URL scheme, `www.`, and a run of 7 to 40 hex digits (a commit). A zero
 # width space breaks each.
 _AUTOLINK = re.compile(r"(?<=:)(?=//)|(?i:(?<=\bwww)(?=\.))|(?<=\b[0-9a-fA-F]{6})(?=[0-9a-fA-F]+\b)")
@@ -865,7 +1098,8 @@ def render_comment(head: str, rounds: Sequence[Round], *, private: bool, verdict
     # each finding is in the comment).
     shown: list[tuple[Round, tuple[Finding, ...], tuple[Finding, ...], tuple[Finding, ...]]] = \
         [(r, fix, file, ()) for r, fix, file in state.outcomes]
-    stopped = rounds[len(state.outcomes)] if len(state.outcomes) < len(rounds) else None
+    settled_rounds = state.closed | {r.number for r, _, _ in state.outcomes}
+    stopped = next((r for r in rounds if r.number not in settled_rounds), None)
     if stopped is not None and stopped.submitted:
         shown.append((stopped, (), (), tuple(_findings(stopped))))
     hidden = {f.category for r in rounds for found in r.submitted.values() for f in found if _secret(f)}

@@ -31,7 +31,7 @@ branch list yourself.
 | Exit | Then |
 |---|---|
 | 0, printing `none in flight` | Nothing is in flight. The next work is the latest authorised record's `## Next` (section 3). |
-| 0, printing `resume pr <n> <branch> <sha>` or `resume branch <branch> <sha>` | The one thing to resume: that PR (or that branch, which has no PR), at that head. Check that it holds nothing but the plan run's own in-scope pushes (below), then resume it through the gate in section 4, applied to the item and part its branch names, keeping its part and its round counts. |
+| 0, printing `resume pr <n> <branch> <sha>` or `resume branch <branch> <sha>` | The one thing to resume: that PR (or that branch, which has no PR), at that head. Check that it holds nothing but the plan run's own in-scope pushes (below), then resume it through the gate in section 4, applied to the item and part its branch names, keeping its part and its round counts, and take its review loop over (below) before any write. |
 | 1 | A stop: report **every** problem the command names, and start no new part. It names more than one thing in flight (a run resumes one and cannot tell which), a fork head, an author that is neither the agent nor the admin, a branch or head of the wrong shape, and a `plan:blocked` stop that is not cleared. Only a valid restart resumes a stopped PR or branch: plan-run/references/restart.md. If you cannot read it, no session is a restart: the stop stands. |
 | 2 | A read failed, a list was cut off at its bound, a reply was not the shape expected, or the fetch is stale: run `git fetch origin` once (adding `--unshallow` for a shallow clone) and run it once more. A second exit 2 is a stop. Never resume on a read you could not make. |
 
@@ -58,6 +58,37 @@ report it:
   part's round ledger, which only hooks write, records it. Without that ledger on this machine and
   config dir, a part whose PR is not yet ready cannot be resumed: stop. After ready, a session
   without it may only watch (plan-pr/SKILL.md).
+
+## Take the review loop over
+
+Do this after the own-pushes check above and the gate in section 4, and before this session writes, commits or reviews
+anything on the branch (trimtab-core ADR 0115). Do it whether or not the earlier session had begun to review: its
+commits count for the review loop only through this. A session that only watches a ready PR it has no ledger for
+(plan-pr/SKILL.md) skips it.
+
+1. Have the branch checked out at the SHA `check-inflight` printed: `git fetch origin`, then a fast-forward. Where the
+   local branch holds a commit the remote does not, stop.
+2. Run `trimtab review-round resume` from that checkout, as a command of its own, without `cd`, and act on the result:
+
+| Result | Then |
+|---|---|
+| Refused: the plan's stop "is being checked in the background", or "could not be checked" | Run the same command again in about a minute, up to five more times. Meanwhile read, and write nothing. Refused the fifth time too: a stop with no write. |
+| Refused, and the message says to run it once more, or the guard ran out of time | Run it once more. A second such refusal is a stop with no write. |
+| An E21 refusal | Take the steps it gives, within its limits (plan-run/references/stops.md). |
+| Refused for any other reason | A stop with no write (plan-run/references/stops.md). |
+| Exit 0 | The loop is this session's, or there was nothing to take over (`owner` is `none`). Go on with step 3. |
+| Exit 1 or 2 | Run it once more. The same exit again is a stop with no write. |
+
+3. Fix each finding in the output's `to_fix` that still stands, within the fix limits, before any `/review-triage`. The
+   earlier session was told to fix them, so one that is raised again in the next round stops the run.
+4. Go on from where the part is:
+   - its PR is open: plan-pr/SKILL.md;
+   - its work is not finished: plan-item/SKILL.md step 2;
+   - its work is finished and no PR is open: plan-item/references/rounds.md. A round the earlier session left incomplete
+     goes on if the head has not moved. If it has, the round is closed and still counts to the ten, and the next one
+     judges its findings.
+
+## When a branch cannot be resumed
 
 A push by anyone else, including the owner's "Update branch" button, blocks resume of that branch.
 The part then continues on a fresh branch only after the operator deletes this one: "A new part"

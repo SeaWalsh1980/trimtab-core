@@ -8,8 +8,24 @@ instance's decision record that trimtab-core ADR 0063 designs against).
 
 ## A round
 
-A round first runs `/review-triage` on the branch's current head, then every pass it selects for that
-head, in parallel, folded into one report. Call each pass through the Skill tool by the name triage
+A round has three steps, in this order. The first two show, before any pass is paid for, whether it can finish
+(trimtab-core ADR 0114):
+
+1. Run `/review-triage` on the branch's current head. On a `plan/*` branch the guard refuses it when another session
+   ran this branch's loop. A run that resumed this branch takes the loop over first, as
+   plan-run/references/in-flight.md ("Take the review loop over") says; any other session stops with no write
+   (plan-run/references/stops.md) and commits nothing.
+2. Run `trimtab review-round verdict --run` from the checkout, as a command of its own, without `cd`:
+   - `review`: go on to step 3.
+   - `stop`: stop now. A commit is credited to no one, for example, or an earlier round was left incomplete. If its
+     reason is that no session call is recorded on this head, the guard did not record the command: run it once more,
+     exactly as above.
+   - `fix` or `done`: this head's round is already complete. Act on it.
+   - no verdict (exit 2): run it once more. A second failure is a stop.
+3. Run every pass the verdict lists as missing, in parallel, folded into one report. In a new round that is every pass
+   triage selected for the head. Never run a pass again once its submission is recorded on the head: it stands.
+
+Call each pass through the Skill tool by the name triage
 gives, plugin prefix included: the guard records no other call. Triage alone decides the passes: add
 none and leave none out. When it fails or selects nothing, that is a stop: name its reason in the
 report. The guard works out the selection itself from the head's diff, so a round with a selected
@@ -29,14 +45,29 @@ the change makes it more likely, wider or more harmful), `pre-existing` (the mer
 change does not make it worse) or `unknown` (the pass cannot tell). Submit the pass's own answer in the
 `origin` column of the findings block, never yours; a pass that gave none is `unknown`.
 
+**A findings file the guard calls malformed may be corrected,** when its message says to submit it again. Correct the
+shape of the row and field it names, change nothing the pass found, and submit the file again. Go on while each refusal
+names a new problem; the same problem named twice is a stop. Never choose a severity, an origin or a line for a pass:
+`HIGH` may become `high`, and an origin the pass did not give is `unknown`, but any other answer it left out is a stop.
+
+For any other refusal of a submission, do what its own message allows, once. It is a stop when the message says so or
+allows nothing, or when the same refusal comes back.
+
 Each finding outside the item's scope becomes its own register entry, unless an entry already
 records it. One graded CRITICAL or HIGH is also a stop, in any round, unless
-`trimtab review-round verdict` files it as pre-existing (trimtab-core ADR 0112). The command decides
-that, never the session. Every finding in the verdict's `pre_existing` list goes at the top of the PR
+`trimtab review-round verdict` files it as pre-existing (trimtab-core ADR 0112) or as documentation
+alone (below). The command decides that, never the session. Every finding in the verdict's `pre_existing` list goes at the top of the PR
 body, above everything but the title line, under `## Older CRITICAL or HIGH findings, not fixed here`:
 severity, place, what is wrong, and a link to its register entry. One the verdict marks `security` goes
-there only where the repository is known to be private. Each round's outcome goes into
-the progress record (plan-item/references/records.md). The guard records each round in the part's
+there only where the repository is known to be private.
+
+**A HIGH about documentation alone is not a stop either,** when the verdict lists it under `documentation`: the change
+made a comment, a docstring or a document out of date on a line it does not touch (trimtab-core ADR 0115). Again the
+command decides, never the session, and never by the category alone. Write its register entry, and list it in the PR
+body under `## Documentation this change makes out of date` with the same four facts. Do not fix it: the line is outside
+the change.
+
+Each round's outcome goes into the progress record (plan-item/references/records.md). The guard records each round in the part's
 ledger (E11); the record is the run's account, the ledger the count.
 
 ## Before the draft: one to ten rounds
@@ -69,4 +100,4 @@ before a re-review is requested or the PR is marked ready:
 | Nothing within scope | Push the round's outcome line (and any register entries it wrote) as the one push after its head, then request the re-review. |
 | In-scope findings it can fix | Fix them, with the outcome line and any register entries, in that one push, then request the re-review. Those fixes get no further round: the next CI review alone covers them. |
 | An in-scope finding it cannot fix (any severity) | A stop. |
-| Out-of-scope findings | Register entries, in the same one push; a CRITICAL or HIGH among them is a stop, unless the verdict files it as pre-existing: then add it to the PR body's list too. |
+| Out-of-scope findings | Register entries, in the same one push; a CRITICAL or HIGH among them is a stop, unless the verdict lists it under `pre_existing` or `documentation`: then add it to that list in the PR body too. |

@@ -21,7 +21,8 @@ The edge comes last, run by hooks/bash-writes.sh through hooks/run_module.py (AD
     snapshot <mode> <branch>  PreToolUse (Bash). Records the repository's changed and index-flagged
                               paths, every branch and remote-tracking tip, HEAD, origin's default branch
                               (ADR 0113), the write allowlist's text and the mode, keyed by session and
-                              tool_use_id. Exit 0, or 2 (blocks the call) when no snapshot could be
+                              tool_use_id; and, for each other worktree of the clone the call commits
+                              in through a literal `git -C`, its tips, branch and allowlist (ADR 0115). Exit 0, or 2 (blocks the call) when no snapshot could be
                               recorded, since nothing could be judged.
     judge <mode> <branch>     PostToolUse and PostToolUseFailure (Bash). Exit 0, or 2 with the
                               problems, or with why the call could not be judged, on stderr.
@@ -30,7 +31,8 @@ mode and branch come from hooks/session-mode.sh's sm_classify, so the mode judge
 guard enforces (ADR 0041); the call is judged autonomous when either phase, or the judged repository's
 own branch, says so. Snapshots live at `<config dir>/guard-state/bash-writes/`, private to this user,
 as pr_monitor keeps its lists (ADR 0028). No output carries a session ID, a tool_use_id or a file's
-contents. Each phase has one deadline for all its git calls, inside the hook's 10 s timeout.
+contents. Each phase has one deadline for its git calls in the repository and another, OTHERS_SECONDS, for
+those in other worktrees, both inside the hook's 10 s timeout.
 """
 
 from __future__ import annotations
@@ -67,6 +69,11 @@ MAX_PRUNE_FILES = 1000
 # One deadline per phase for every git call together (ENG-6.4), well inside the hook's 10 s timeout:
 # a hook killed at its timeout does not report, so the adapter must give up first and say so.
 PHASE_SECONDS = 7.0
+# The other checkouts a command names to git (ADR 0115) have their own, so they cost the judgement nothing.
+OTHERS_SECONDS = 1.5
+MAX_OTHERS = 3
+MAX_COMMAND = 32768  # a longer command is not searched for them; its commits elsewhere go uncredited
+COMMITTING = frozenset(("am", "cherry-pick", "commit", "merge", "pull", "rebase", "revert"))
 TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 # The same steering variables and pins as trimtab.planscope._git, which this module does not import for
@@ -576,6 +583,11 @@ class Repo:
                 return sha
         return None
 
+    def common_dir(self) -> str:
+        """The directory every worktree of this clone shares, resolved."""
+        out = os.fsdecode(self.out("rev-parse", "--git-common-dir")).rstrip("\n")
+        return os.path.realpath(os.path.join(self.root, out))
+
     def is_ancestor(self, sha: str, of: str) -> bool:
         return self.run("merge-base", "--is-ancestor", sha, of, ok=(0, 1))[0] == 0
 
@@ -670,6 +682,39 @@ def find_root(cwd: object) -> str | None:
         if parent == d:
             return None
         d = parent
+
+
+def other_checkouts(command: object, cwd: str, root: str) -> list[str]:
+    """The other checkouts this command makes commits in through a literal `git -C <path>` (ADR 0115), at most
+    MAX_OTHERS. A path the shell builds is not followed, nor a relative one after a directory change, nor a git that
+    is given its directory another way: commits made there are credited to nobody, as before."""
+    if not isinstance(command, str) or len(command) > MAX_COMMAND or not re.search(r"\s-C", command):
+        return []
+    from trimtab.adapters import guard_github  # its reading of a command only: most calls name no other checkout
+
+    parsed = guard_github.segments(command)
+    moved_away = any(w.text in guard_github.DIR_CHANGERS for words in parsed for w in words)
+    found: list[str] = []
+    for words in parsed:
+        words = [w for k, w in enumerate(words)
+                 if any(not guard_github._ASSIGNMENT.match(x.text) for x in words[:k + 1])]
+        if not words or words[0].dynamic or os.path.basename(words[0].text) != "git":
+            continue
+        where, k = cwd, 1
+        while k < len(words) and words[k].text in ("-C", "-c"):
+            value = words[k + 1] if k + 1 < len(words) else None
+            if value is None or words[k].text == "-C" and (value.dynamic or value.text.startswith("~")
+                                                           or moved_away and not os.path.isabs(value.text)):
+                break
+            if words[k].text == "-C":
+                where = os.path.join(where, value.text)
+            k += 2
+        else:
+            if k < len(words) and words[k].text in COMMITTING and os.path.isdir(where):
+                other = find_root(os.path.realpath(where))
+                if other and other not in found and not os.path.samefile(other, root):
+                    found.append(other)
+    return found[:MAX_OTHERS]
 
 
 def read_allowlist(root: str) -> tuple[str | None, str]:
@@ -785,7 +830,13 @@ def _valid_snapshot(data: dict) -> dict:
             or not isinstance(data.get("allowlist"), (str, type(None)))
             or not isinstance(data.get("list_bad"), str)
             or data.get("mode") not in MODES or not isinstance(data.get("branch"), str)
-            or not isinstance(data.get("taken"), int) or isinstance(data.get("taken"), bool)):
+            or not isinstance(data.get("taken"), int) or isinstance(data.get("taken"), bool)
+            or not isinstance(data.get("others", {}), dict)
+            or not all(isinstance(v, dict) and isinstance(v.get("tips"), list)
+                       and all(isinstance(t, str) and SHA.fullmatch(t) for t in v["tips"])
+                       and isinstance(v.get("allowlist", 0), (str, type(None))) and isinstance(v.get("list_bad"), str)
+                       and isinstance(v.get("branch"), str)
+                       for v in data.get("others", {}).values())):
         raise BashWritesError("the snapshot is malformed")
     return data
 
@@ -806,7 +857,7 @@ def snapshot(payload: object, config: Path, now: float, mode: str, branch: str,
             allowlist, bad = read_allowlist(root)
             data.update(paths=repo.listed(), tips=repo.tips(), head=repo.head(), default=repo.default_tip(),
                         allowlist=allowlist, list_bad=bad, mode=mode, branch=repo.branch() or branch,
-                        taken=int(now))
+                        taken=int(now), others=_others(payload, root))
         directory = state_dir(config, create=True, parts=STATE_PARTS)
         _write_snapshot(directory, name, data)
         _prune(directory, name, now)
@@ -814,6 +865,66 @@ def snapshot(payload: object, config: Path, now: float, mode: str, branch: str,
         reason = err if isinstance(err, BashWritesError) else type(err).__name__
         return 2, f"bash-writes: no snapshot could be recorded ({reason}), so this call's writes could not be judged; blocked"
     return 0, ""
+
+
+def _others(payload: dict, root: str) -> dict[str, dict]:
+    """Each other worktree of this clone the call will commit in, with its tips and write allowlist now. A clone of its
+    own does not count: only its own configuration would say which repository it is of. What cannot be read is left
+    out, and blocks nothing: its commits are then credited to nobody, which the review loop stops on."""
+    found: dict[str, dict] = {}
+    command = payload["tool_input"].get("command") if isinstance(payload.get("tool_input"), dict) else None
+    try:
+        deadline = Deadline(OTHERS_SECONDS)
+        named = other_checkouts(command, payload["cwd"], root)
+        mine = Repo(root, deadline).common_dir() if named else ""
+        for other in named:
+            repo = Repo(other, deadline)
+            if repo.common_dir() == mine:
+                allowlist, bad = read_allowlist(other)
+                found[other] = {"tips": repo.tips(), "branch": repo.branch(), "allowlist": allowlist, "list_bad": bad}
+    except (BashWritesError, OSError, ValueError, IndexError, RecursionError) as err:
+        print(f"bash-writes: a checkout this call names to git could not be read ({type(err).__name__}), so commits it "
+              "makes there do not count for the review loop", file=sys.stderr)
+    return found
+
+
+def record_elsewhere(data: dict, mode: str, session_id: object, config: Path) -> str:
+    """`record_commits` for each other worktree the snapshot holds: "" or why some were not recorded. The paths those
+    commits change are judged first, as a call run there would be, and none is credited where one is refused. The
+    worktree's own write allowlist is a file nobody judged, so the list where the call ran must allow them too. What
+    the call leaves uncommitted there is not judged, as before (ADR 0115)."""
+    said, deadline = [], Deadline(OTHERS_SECONDS)
+    for other, before in data.get("others", {}).items():
+        repo = Repo(other, deadline)
+        try:
+            paths = repo.committed(before["tips"], data["taken"])
+            branch = repo.branch()
+            autonomous = judged_mode(data["mode"], mode, before["branch"], branch)
+            base = repo.merge_base() if paths else None
+            lists = (before, data) if (before["allowlist"], before["list_bad"]) != (data["allowlist"], data["list_bad"]) \
+                else (data,)
+            # each plan whose branch it was on, before or after: moving during the call takes no plan's scope away
+            on = [b for b in dict.fromkeys((before["branch"], branch)) if b.startswith("plan/")]
+            found = list(dict.fromkeys(p for one in lists for b in on or [branch or before["branch"]] if paths
+                                       for p in _refused(repo, paths, one, autonomous, b, base)))
+            said.append(f"In {other}, whose commits by this call were not recorded for the review loop:\n"
+                        + report(found, autonomous) if found
+                        else record_commits(repo, {**data, "tips": before["tips"]}, session_id, config))
+        except (BashWritesError, OSError) as err:
+            reason = err if isinstance(err, BashWritesError) else type(err).__name__
+            said.append("bash-writes: this call's commits in another checkout were not recorded for the review "
+                        f"loop ({reason})")
+    return "\n".join(s for s in said if s)
+
+
+def _refused(repo: Repo, paths: list[str], lists: dict, autonomous: bool, branch: str, base: str | None) -> list[str]:
+    """The `paths` of `repo` the write allowlist in `lists`, or the plan on `branch`, does not let this mode write."""
+    plan_list, plan_problem = _plan_scope(repo, branch, base) if autonomous else (None, "")
+    need = create_only_paths(paths, lists["allowlist"], plan_list)
+    in_base = repo.present(base, need) if base else frozenset()
+    return problems(paths, Scope(allowlist=lists["allowlist"], list_bad=lists["list_bad"], autonomous=autonomous,
+                                 plan_list=plan_list, plan_problem=plan_problem, in_base=in_base,
+                                 base_known=base is not None))
 
 
 def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadline) -> tuple[int, str]:
@@ -832,7 +943,8 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
         if root is None:
             return 0, ""  # the call started outside any repository
         repo = Repo(root, deadline)
-        unrecorded = record_commits(repo, data, payload.get("session_id"), config)
+        unrecorded = "\n".join(m for m in (record_commits(repo, data, payload.get("session_id"), config),
+                                            record_elsewhere(data, mode, payload.get("session_id"), config)) if m)
         def on_disk(path: str) -> bool:
             return os.path.lexists(os.path.join(root, path))
 
@@ -845,15 +957,7 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
             return (2, unrecorded) if unrecorded else (0, "")
         root_branch = repo.branch()
         autonomous = judged_mode(data["mode"], mode, data["branch"], root_branch)
-        plan_list, plan_problem = None, ""
-        base = repo.merge_base()
-        if autonomous:
-            plan_list, plan_problem = _plan_scope(repo, root_branch or data["branch"] or branch, base)
-        need = create_only_paths(paths, data["allowlist"], plan_list)
-        in_base = repo.present(base, need) if base else frozenset()
-        found = problems(paths, Scope(allowlist=data["allowlist"], list_bad=data["list_bad"], autonomous=autonomous,
-                                      plan_list=plan_list, plan_problem=plan_problem, in_base=in_base,
-                                      base_known=base is not None))
+        found = _refused(repo, paths, data, autonomous, root_branch or data["branch"] or branch, repo.merge_base())
     except (BashWritesError, PrMonitorError, OSError) as err:
         reason = err if isinstance(err, BashWritesError) else type(err).__name__
         return 2, (f"bash-writes: this call's writes could not be judged ({reason}). Check `git status` for "

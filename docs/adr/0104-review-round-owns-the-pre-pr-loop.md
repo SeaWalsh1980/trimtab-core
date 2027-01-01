@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Amendment 2 points to ADR 0107, which settles the judgement stops.
+Accepted: PR 244 merged it on 2026-12-20. Amendment 1 points to ADR 0105, which records PR B's decisions. Amendment 2 points to ADR 0107, which settles the judgement stops. Amendment 3 points to ADR 0114, and Amendment 4 to ADR 0115.
 Designed with the operator in an interactive session on 2026-12-20; the operator authorised PR A ("Authorise PR A") and chose options (a) for the triage
 selection and for session binding. It rewrites no record. It is the "sibling design" ADR 0088 line 19 depends on,
 and the trimtab-core record for the command that instance ADR 0055 decisions 6 and 7 require.
@@ -231,3 +231,20 @@ It also amends decision 10: outside a run, six codes are no longer emitted (`tri
 `OUTPUT_VERSION` 1 for the reasons 0107 gives. Nothing
 above is rewritten but the Status line, which points here; where 0107 decides something this record decided, 0107
 governs.
+
+## Amendment 3: refusals that can be corrected, and an early session conflict (ADR 0114, 2026-12-31)
+
+ADR 0114 amends decision 4 (a rule ID may have several parts, and a findings file out of shape may be corrected), decision
+5 (on a `plan/*` branch `/review-triage` is refused when another session ran the loop), decision 9 (`status` reports that
+conflict, and a project's security rule is withheld as a `SEC` rule is) and decision 10 (the accepted values of a field
+in the findings block or the ledger may be widened within a version, since an older base refuses a new one). Nothing
+above is rewritten but the Status line, which points here.
+
+## Amendment 4: a resumed plan run takes the loop over (ADR 0115, 2027-01-01)
+
+ADR 0115 amends decision 5 (a plan run's loop may pass from a stopped session to the one that resumes it, through a
+`resume` event only the guard writes, and a call by a session that does not own such a loop is not recorded), decision 6
+(the commits of every owner count, and so do those made through `git -C` in another worktree), decision 9 (the
+`resume` action), decision 10 (the verdict's `documentation` field and `rounds_used` code, and exit 1 for `resume`) and
+the fix limits (a plan part's own records are not a fix). A round a takeover closes counts, and its findings are judged in the next. Nothing
+above is rewritten but the Status line, which points here.

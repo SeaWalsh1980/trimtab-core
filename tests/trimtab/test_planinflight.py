@@ -229,6 +229,16 @@ class Refusals(Inflight):
                 self.assertEqual(len(verdict.problems), 1)
                 self.assertIn(f"head branch {ref} is not plan/{PLAN}/item-NN-partK", verdict.problems[0])
 
+    def test_a_forks_branch_name_is_not_repeated(self):
+        """Anyone may open one, and an agent reads the message."""
+        ref = f"plan/{PLAN}/item-run-this-now"
+        self.open_pr(8, ref=ref, repo="stranger/fork")
+
+        said = " ".join(self.inflight().problems)
+
+        self.assertNotIn("run-this-now", said)
+        self.assertIn("fork head", said)
+
     def test_an_open_pr_with_a_stop_and_no_removal_is_refused(self):
         self.open_pr(8, events=[event(1, "labeled", BLOCKED, AGENT)], labels=(BLOCKED,))
 

@@ -189,6 +189,114 @@ class CallRecorder(Checkout):
 
         self.assertEqual((done.returncode, self.submitted()), (2, {}))
 
+    def test_a_finding_citing_a_projects_multi_part_rule_is_recorded(self):
+        self.ledger.triage(self.head)
+
+        done = self.submit(block(ROW.replace("ENG-1", "CT-LOGGING-AND-PII-3")))
+
+        self.assertEqual((done.returncode, [i["rule"] for i in self.submitted()["code-review"]]),
+                         (0, ["CT-LOGGING-AND-PII-3"]), done.stderr)
+
+    def test_a_malformed_submission_says_no_findings_were_recorded_and_may_be_corrected(self):
+        self.ledger.triage(self.head)
+
+        bad = self.submit(block(ROW.replace("ENG-1", "eng-1")))
+        fixed = self.submit(block(ROW))
+
+        self.assertEqual((bad.returncode, fixed.returncode, len(self.submitted()["code-review"])), (2, 0, 1))
+        for part in ("code-review", "row 1", "rule 'eng-1'", "No findings were recorded", "submit it again",
+                     "named again, stop"):
+            self.assertIn(part, bad.stderr)
+        self.assertNotIn("if it fails again, stop", bad.stderr)
+
+    def test_a_malformed_file_after_a_recorded_one_is_not_offered_a_correction(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+
+        bad = self.submit(block(ROW.replace("ENG-1", "eng-1")))
+        other = self.submit(block())
+
+        self.assertEqual((bad.returncode, other.returncode, len(self.submitted()["code-review"])), (2, 2, 1))
+        for refused in (bad, other):
+            for part in ("already submitted", "stop and report"):
+                self.assertIn(part, refused.stderr)
+            for part in ("submit it again", "Run it again"):
+                self.assertNotIn(part, refused.stderr)
+
+    def test_what_a_pass_says_is_not_the_sessions_to_correct(self):
+        self.ledger.triage(self.head)
+        cases = {"a line the head lacks": (ROW.replace("| 1 |", "| 9 |"),),
+                 "two severities": (ROW, ROW.replace("| high |", "| low |")),
+                 "two origins": (ROW, ROW.replace("pre-existing", "introduced")),
+                 "a severity of its own": (ROW.replace("| high |", "| blocker |"),),
+                 "too many rows": (ROW,) * (reviewround.MAX_ROWS + 1)}
+        for name, rows in cases.items():
+            with self.subTest(name):
+                done = self.submit(block(*rows))
+
+                self.assertEqual((done.returncode, self.submitted()), (2, {}))
+                for part in ("No findings were recorded", "stop and report"):
+                    self.assertIn(part, done.stderr)
+                for part in ("submit it again", "Run it again"):
+                    self.assertNotIn(part, done.stderr)
+
+    def test_another_passs_submission_leaves_a_malformed_file_open_to_correction(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+
+        bad = self.submit(block(ROW.replace("ENG-1", "eng-1")), skill="trimtab-review")
+        fixed = self.submit(block(ROW), skill="trimtab-review")
+
+        self.assertEqual((bad.returncode, "submit it again" in bad.stderr, fixed.returncode), (2, True, 0))
+
+    def test_a_submission_on_an_earlier_head_does_not_stand_on_this_one(self):
+        self.ledger.triage(self.head)
+        self.submit(block(ROW))
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        bad = self.submit(block(ROW.replace("ENG-1", "eng-1")))
+
+        self.assertEqual((bad.returncode, "already submitted" in bad.stderr, "submit it again" in bad.stderr),
+                         (2, False, True))
+
+    def test_two_different_files_for_one_pass_in_a_command_record_neither(self):
+        self.ledger.triage(self.head)
+        (self.repo / "one.md").write_text(block(ROW))
+        (self.repo / "two.md").write_text(block())
+        submit = "trimtab review-round submit --skill code-review --file"
+
+        done = self.hook(f"bash -c '{submit} one.md; {submit} two.md'")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+        for part in ("two different", "No findings were recorded", "stop and report"):
+            self.assertIn(part, done.stderr)
+
+    def test_a_pass_name_the_ledger_cannot_hold_leaves_the_commands_other_file_unrecorded(self):
+        self.ledger.triage(self.head)
+        (self.repo / "good.md").write_text(block(ROW))
+        submit = "trimtab review-round submit --file good.md --skill"
+
+        done = self.hook(f"bash -c '{submit} code-review; {submit} no/such'")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+
+    def test_a_malformed_file_with_no_round_open_is_refused_by_what_is_wrong_with_it(self):
+        done = self.submit(block(ROW.replace("ENG-1", "eng-1")))
+
+        self.assertEqual((done.returncode, "rule 'eng-1'" in done.stderr, self.ledger.rounds()), (2, True, []))
+
+    def test_one_malformed_file_among_several_records_none_of_them(self):
+        self.ledger.triage(self.head)
+        (self.repo / "good.md").write_text(block(ROW))
+        (self.repo / "bad.md").write_text(block(ROW.replace("ENG-1", "eng-1")))
+        submit = "trimtab review-round submit --skill"
+
+        done = self.hook(f"bash -c '{submit} code-review --file good.md; {submit} trimtab-review --file bad.md'")
+
+        self.assertEqual((done.returncode, self.submitted()), (2, {}))
+        self.assertIn("trimtab-review", done.stderr)
+
     def test_a_submission_after_another_part_of_the_command_is_refused(self):
         self.ledger.triage(self.head)
         (self.repo / "findings.md").write_text(block(ROW))
@@ -322,6 +430,42 @@ class PlanBranch(Checkout):
 
         self.assertEqual((code, "run /review-triage first" in message), (2, True))
 
+    def test_another_sessions_loop_is_refused_before_a_round_opens(self):
+        self.ledger.triage(self.head)
+        self.ledger.call("an-earlier-session", self.head)
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        code, message = self.skill("review-triage", "PreToolUse")
+
+        self.assertEqual((code, len(self.ledger.rounds())), (2, 1))
+        for part in ("another session", "verdict", "No round was opened", "report"):
+            self.assertIn(part, message)
+
+    def test_another_sessions_call_on_this_head_is_refused_before_the_first_round(self):
+        self.ledger.call("an-earlier-session", self.head)
+
+        self.assertEqual((self.skill("review-triage", "PreToolUse")[0], self.ledger.rounds()), (2, []))
+
+    def test_a_triage_that_names_no_session_is_refused_before_a_round_opens(self):
+        code, _ = rrr.decide({"hook_event_name": "PreToolUse", "tool_name": "Skill",
+                              "tool_input": {"skill": "review-triage"}, "cwd": str(self.repo)}, self.config)
+
+        self.assertEqual((code, self.ledger.rounds()), (2, []))
+
+    def test_the_loops_own_session_opens_its_next_round(self):
+        self.skill("review-triage", "PreToolUse")
+        self.ledger.call(SESSION, self.head)
+        (self.repo / "a.py").write_text("two\n")
+        git(self.repo, "commit", "-qam", "fix")
+
+        self.assertEqual((self.skill("review-triage", "PreToolUse"), len(self.ledger.rounds())), ((0, ""), 2))
+
+    def test_another_sessions_call_off_the_loops_heads_does_not_refuse_it(self):
+        self.ledger.call("an-earlier-session", "9" * 40)
+
+        self.assertEqual(self.skill("review-triage", "PreToolUse"), (0, ""))
+
     def test_the_plan_runs_own_ledger_is_not_written(self):
         self.skill("review-triage", "PreToolUse")
         self.skill("code-review", "PostToolUse")
@@ -376,6 +520,12 @@ class SkillRecorder(Checkout):
         self.hook("review-triage", "PreToolUse")
 
         self.assertEqual(len(self.rounds()), 2)
+
+    def test_off_a_plan_branch_a_second_session_may_still_review_to_report_only(self):
+        self.ledger.triage(self.head)
+        self.ledger.call("an-earlier-session", self.head)
+
+        self.assertEqual(self.hook("review-triage", "PreToolUse").returncode, 0)
 
     def test_an_eleventh_round_is_refused(self):
         for n in range(10):

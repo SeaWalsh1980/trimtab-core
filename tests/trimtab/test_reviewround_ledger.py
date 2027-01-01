@@ -52,6 +52,31 @@ class Paths(LedgerCase):
         self.assertEqual(self.ledger(branch="feat/y").rounds(), [])
 
 
+class Takeover(LedgerCase):
+    def test_a_takeover_names_who_it_follows_and_the_rounds_so_far(self):
+        led = self.ledger()
+        led.call(SESSION, H1)
+        led.resume(OTHER_SESSION, H1, rl.session_hash(SESSION), 2)
+
+        self.assertEqual(led.session_events()[-1],
+                         {"v": 1, "time": NOW, "type": "resume", "session": rl.session_hash(OTHER_SESSION), "head": H1,
+                          "follows": rl.session_hash(SESSION), "rounds": 2})
+
+    def test_an_earlier_owners_call_after_a_takeover_is_recorded_again(self):
+        led = self.ledger()
+        led.call(SESSION, H1)
+        led.resume(OTHER_SESSION, H1, rl.session_hash(SESSION), 0)
+        led.call(SESSION, H1)
+        led.call(SESSION, H1)
+
+        self.assertEqual([e["type"] for e in led.session_events()], ["call", "resume", "call"])
+
+    def test_a_takeover_out_of_shape_is_refused(self):
+        for follows, rounds in (("x", 1), (rl.session_hash(SESSION), -1), (rl.session_hash(SESSION), 11)):
+            with self.subTest(follows=follows, rounds=rounds), self.assertRaises(rl.LedgerError):
+                self.ledger().resume(OTHER_SESSION, H1, follows, rounds)
+
+
 class Absent(LedgerCase):
     def test_a_branch_with_no_ledger_reads_as_empty(self):
         led = self.ledger()
@@ -105,6 +130,22 @@ class Rounds(LedgerCase):
 
         with self.assertRaises(rl.LedgerError):
             led.review_pass(H2, "code-review")
+
+    def test_a_pass_names_the_session_that_ran_it_once_for_each(self):
+        led = self.ledger()
+        led.triage(H1)
+        for session in ("session-a", "session-a", "session-b"):
+            led.review_pass(H1, "code-review", session)
+
+        self.assertEqual([e["session"] for e in led.rounds()[0][1:]],
+                         [rl.session_hash("session-a"), rl.session_hash("session-b")])
+
+    def test_a_pass_recorded_before_passes_named_their_session_is_still_read(self):
+        led = self.ledger()
+        led.triage(H1)
+        led.review_pass(H1, "code-review")
+
+        self.assertNotIn("session", led.rounds()[0][1])
 
     def test_findings_are_held_with_their_items(self):
         led = self.ledger()

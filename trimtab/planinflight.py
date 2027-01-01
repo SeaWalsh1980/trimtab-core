@@ -55,6 +55,7 @@ class Resume:
 class Verdict:
     problems: tuple[str, ...]
     resume: Resume | None = None  # with no problems: the one thing to resume, or None for none in flight
+    stopped: int | None = None  # the PR whose cleared stop `resume` was judged by: its own, or a branch's newest
 
 
 @dataclass(frozen=True)
@@ -121,14 +122,17 @@ def _check(api: GhApi, repo: str, repository: str, plan: str, who: mergeauthorit
         problems.append(f"{len(resumable)} things are in flight ({names}); a run resumes one and cannot tell which")
     if problems:
         return Verdict(tuple(problems))
-    return Verdict((), resumable[0] if resumable else None)
+    if not resumable:
+        return Verdict(())
+    return Verdict((), resumable[0], resumable[0].pr or stops.stopped)
 
 
 def _pull_problems(pull: _Pull, prefix: str, repository: str, allowed: set[str]) -> list[str]:
     problems = []
-    if not SHAPE.fullmatch(pull.ref[len(prefix):]):
-        problems.append(f"head branch {pull.ref} is not {prefix}item-NN-partK")
-    if pull.head_repo is None or pull.head_repo.casefold() != repository.casefold():
+    ours = pull.head_repo is not None and pull.head_repo.casefold() == repository.casefold()
+    if not SHAPE.fullmatch(pull.ref[len(prefix):]):  # a fork's owner chose its branch's name, and an agent reads this
+        problems.append(f"head branch {pull.ref if ours else '(in another repository)'} is not {prefix}item-NN-partK")
+    if not ours:
         problems.append(f"head is in {pull.head_repo or 'a deleted repository'}, not {repository}: a fork head "
                         "is never resumed or built on")
     if pull.author is None:

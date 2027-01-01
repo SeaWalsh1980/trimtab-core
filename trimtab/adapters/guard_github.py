@@ -120,6 +120,10 @@ class Unreadable(Refused):
     simpler form of it may be sent and is judged afresh (ADR 0037, amendment 2026-12-29)."""
 
 
+class FindingsRefused(Exception):
+    """A findings file that was not recorded. Its text says why, and whether the session may correct it."""
+
+
 @dataclass(frozen=True)
 class Word:
     text: str          # quotes removed; HOLE where the shell would substitute
@@ -1871,15 +1875,22 @@ def _is_review_call(word: Word, rest: list[Word]) -> bool:
     return word is not None and not word.dynamic and word.text == "review-round"
 
 
-def record_review_call(where: Path, session_id: object, config: Path, submissions: list | None = None) -> str:
+class NotTheOwner(Exception):
+    """Another session owns the plan run's loop this one asked about."""
+
+
+def record_review_call(where: Path, session_id: object, config: Path, submissions: list | None = None,
+                       actions: frozenset[str] = frozenset()) -> str:
     """Record that this session ran `trimtab review-round` on the checkout's head (ADR 0104 decision 5), and
     each pass's findings it submits (ADR 0105 decision 4), or say why they could not be. Nothing is
     recorded outside a branch of a checkout with one GitHub remote: the command then has no loop to read,
-    and the reader refuses it."""
+    and the reader refuses it. Raises FindingsRefused for a findings file that cannot be recorded as it is, and
+    NotTheOwner for any of `actions` but `status` where another session owns a plan run's loop. On a plan's branch a
+    `status` that is not the owner's is let through unrecorded."""
     from trimtab import reviewround
     from trimtab.adapters import bash_writes, review_round_record
     from trimtab.planrows import FactsError
-    from trimtab.reviewround_ledger import LedgerError
+    from trimtab.reviewround_ledger import SKILL, LedgerError
 
     try:
         found = review_round_record.checkout(where, CALL_SECONDS)
@@ -1888,6 +1899,11 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
         if not isinstance(session_id, str) or not session_id:
             return "the hook payload carries no session id, so the call cannot be bound to this session"
         ledger = review_round_record.ledger_for(found, config)
+        owner = review_round_record.plan_owner(ledger, found, session_id)
+        if owner != "me" and actions == {LOOKS}:
+            return ""  # it reports the conflict, if there is one, and joins nothing
+        if owner == "another":
+            raise NotTheOwner
         ledger.call(session_id, found.head)
         if submissions:
             repo = bash_writes.Repo(bash_writes.find_root(str(where)), bash_writes.Deadline(CALL_SECONDS))
@@ -1900,16 +1916,51 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
                 lines = texts[path]
                 return lines[line - 1] if lines is not None and 0 < line <= len(lines) else None
 
-            for skill, body in submissions:
-                items = reviewround.ledger_items(reviewround.parse_findings(skill, body, read_line))
-                ledger.findings(found.head, skill, reviewround.submission_digest(items), items)
+            standing = {e["skill"]: e["digest"] for e in (ledger.rounds() or [[]])[-1]
+                        if e["type"] == "findings" and e["head"] == found.head}
+            read: dict[str, tuple[str, list[dict]]] = {}  # all are read before one is recorded, so a refused one
+            for skill, body in submissions:               # leaves none recorded
+                if not SKILL.fullmatch(skill):
+                    raise LedgerError("a submission names a pass out of shape")
+                try:
+                    items = reviewround.ledger_items(reviewround.parse_findings(skill, body, read_line))
+                except FactsError as err:
+                    raise FindingsRefused(_findings_refusal(
+                        skill, str(err), stands=skill in standing,
+                        shape=isinstance(err, reviewround.ShapeError))) from err
+                digest = reviewround.submission_digest(items)
+                if standing.get(skill, digest) != digest:
+                    raise FindingsRefused(_findings_refusal(skill, "it holds other findings", stands=True, shape=False))
+                if read.setdefault(skill, (digest, items))[0] != digest:
+                    raise FindingsRefused(_findings_refusal(skill, "the command submits two different files for it",
+                                                            stands=False, shape=False))
+            for skill, (digest, items) in read.items():
+                ledger.findings(found.head, skill, digest, items)
     except (bash_writes.BashWritesError, LedgerError, FactsError, OSError) as err:
         return type(err).__name__ if isinstance(err, OSError) else str(err)
     return ""
 
 
+def _findings_refusal(skill: str, why: str, *, stands: bool, shape: bool) -> str:
+    """Why one pass's findings file is not recorded, and what the session may do about it (ADR 0114): correct the
+    shape of a pass's first submission, and nothing else."""
+    name = repr(skill[:80])
+    if stands:
+        return (f"the findings file for {name} is not recorded: {why}. That pass already submitted findings on this "
+                "head, and those stand. Do not submit for it again; stop and report this to the operator (ADR 0114).")
+    if shape:
+        return (f"the findings file for {name} is malformed: {why}. No findings were recorded, so this pass has no "
+                "submission yet: correct only the shape of what is named, keep what the pass found, and submit it "
+                "again. If a problem you corrected is named again, stop and report this to the operator (ADR 0114).")
+    return (f"the findings file for {name} is not recorded: {why}. No findings were recorded. This is about what the "
+            "pass said, not the file's shape, so the answer is not this session's to choose: stop and report this to "
+            "the operator (ADR 0114).")
+
+
 SUBMIT_VALUED = {"--skill", "--file", "--repo", "--branch", "--head", "--base"}
 HELP = {"--help", "-h"}
+LOOKS = "status"  # the one action a session may ask of another's loop (ADR 0115)
+RESUME = "resume"  # the one action the guard decides, and records, for the loop's next owner (ADR 0115)
 
 
 def _asks_help(rest: list[Word]) -> bool:
@@ -1919,7 +1970,7 @@ def _asks_help(rest: list[Word]) -> bool:
     return any(o.name in HELP and o.value is None for o in opts)
 
 
-def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
+def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] | None]:
     """`_read_submission`, whose refusals say the submission cannot be read: it is no GitHub write."""
     try:
         return _read_submission(rest, ctx)
@@ -1927,21 +1978,37 @@ def _submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
         raise Unreadable(str(why)) from why
 
 
-def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
-    """`... review-round submit --skill S --file F`: the pass's name and the file's text, or None when the
-    command is another action. A skill or file the guard cannot read is refused: the submission is what
-    the ledger records."""
+def _only_looks(args: list[Word]) -> bool:
+    """Whether the command itself will read `args` as `status` and nothing else. Any doubt is no: another action's
+    option could hold the word (`--decision status verdict`)."""
+    if any(w.dynamic for w in args):
+        return False
+    try:
+        _, positional = parse_options(args, SUBMIT_VALUED | {"--decision"}, {"--run"}, strict=True)
+    except Refused:
+        return False
+    return [w.text for w in positional] == [LOOKS]
+
+
+def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, tuple[str, str] | None]:
+    """The `review-round` action, and for `submit --skill S --file F` the pass's name and the file's text. A skill
+    or file the guard cannot read is refused: the submission is what the ledger records."""
     at = next(k for k, w in enumerate(rest) if w.text == "review-round")
     opts, positional = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=False)
-    if not positional or positional[0].dynamic or positional[0].text != "submit":
-        if positional and positional[0].dynamic:
-            raise Refused("a shell expansion names the review-round action")
-        return None
+    if positional and positional[0].dynamic:
+        raise Refused("a shell expansion names the review-round action")
+    action = positional[0].text if positional else ""
+    if action == LOOKS:
+        return (action if _only_looks(rest[at + 1:]) else ""), None
+    if action not in ("submit", RESUME):
+        return action, None
     opts, _ = parse_options(rest[at + 1:], SUBMIT_VALUED, set(), strict=True)
     values = {o.name: o.value for o in opts if o.value is not None}
     if "--head" in values or "--branch" in values:
-        raise Refused("a submission is recorded at the checkout's HEAD on its branch: leave out --head and "
-                      "--branch")
+        raise Refused("a submission or a takeover is recorded at the checkout's HEAD on its branch: leave out --head "
+                      "and --branch")
+    if action == RESUME:
+        return action, None
     skill, file = values.get("--skill"), values.get("--file")
     if skill is None or file is None:
         raise Refused("`trimtab review-round submit` needs --skill and --file")
@@ -1950,7 +2017,7 @@ def _read_submission(rest: list[Word], ctx: Ctx) -> tuple[str, str] | None:
     text = ctx.read_file(file)
     if text is None:
         raise Refused("the findings file a submission names cannot be read")
-    return skill.text, text
+    return action, (skill.text, text)
 
 
 def _runs_script(appends: bool, ctx: Ctx) -> None:
@@ -2088,7 +2155,12 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
                        "(docs/adr/0037-guard-github-refuses-the-github-writes-the-operator-owns.md); "
                        "do not look for another route. Only the operator lifts it, by exporting "
                        "HOOK_ALLOW_GITHUB=1 before launching claude.")
-    submissions = [c for c in calls if c is not None]
+    submissions = [found for _, found in calls if found is not None]
+    resumes = any(action == RESUME for action, _ in calls)
+    if resumes and (len(parsed) > 1 or not cwd_known):
+        return BLOCK, ("guard-github: blocked: `trimtab review-round resume` is decided and recorded before the "
+                       "command runs, so it must be the command's only part, run from the checkout without cd (ADR "
+                       "0115). Run it on its own.")
     if submissions and len(parsed) > 1:
         return BLOCK, ("guard-github: blocked: `trimtab review-round submit` records the findings file as it is "
                        "before the command runs, so it must be the command's only part (ADR 0105 decision 4). "
@@ -2101,9 +2173,24 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     if calls and not cwd_known:
         note = ("guard-github: this `trimtab review-round` call ran after a directory change, so it is not "
                 "recorded and does not count for the review loop; run it from the checkout without cd.")
+    elif resumes:
+        from trimtab.adapters import review_takeover
+        from trimtab.guardstate import config_dir
+        try:
+            review_takeover.take_over(support, where, sid, config_dir(), environ)
+        except review_takeover.Refused as why:
+            return BLOCK, f"guard-github: blocked: this session does not take the review loop over: {why}"
     elif calls:
         from trimtab.guardstate import config_dir
-        problem = record_review_call(where, sid, config_dir(), submissions)
+        try:
+            problem = record_review_call(where, sid, config_dir(), submissions, frozenset(a for a, _ in calls))
+        except FindingsRefused as why:
+            return BLOCK, f"guard-github: blocked: {why}"
+        except NotTheOwner:
+            return BLOCK, ("guard-github: blocked: another session runs this branch's review loop, so nothing this "
+                           "session asks of it would count, and nothing was recorded. A plan run that was resumed on "
+                           "this branch takes the loop over with `trimtab review-round resume` (ADR 0115); if that is "
+                           "refused, stop and report this to the operator.")
         if problem:
             return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
                            f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104). "

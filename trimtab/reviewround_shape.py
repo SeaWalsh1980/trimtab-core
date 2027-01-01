@@ -14,7 +14,10 @@ SEVERITIES = ("critical", "high", "medium", "low")
 PRE_EXISTING = "pre-existing"
 ORIGINS = ("introduced", "worsened", PRE_EXISTING, "unknown")
 CATEGORY = re.compile(r"[a-z0-9-]{1,64}")
-RULE = re.compile(r"-|[A-Z]{2,6}-[0-9]+(?:\.[0-9]+)?")
+MAX_RULE = 64  # characters in a rule ID
+# A rule ID, or `-` for none: a base rule's (`ENG-7.2`) or a project's, whose prefix may have several parts
+# (`CT-LOGGING-AND-PII-3`, ADR 0114).
+RULE = re.compile(rf"(?=.{{1,{MAX_RULE}}}\Z)(?:-|[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]+(?:\.[0-9]+)?)")
 PRINTABLE = re.compile(r"[\x20-\x7e]*")
 MAX_ITEMS = 200  # rows in one findings submission, as `reviewfindings.MAX_ROWS`; one file per pass keeps it in bounds
 MAX_TEXT = 500  # characters in a finding's text or its recommended fix

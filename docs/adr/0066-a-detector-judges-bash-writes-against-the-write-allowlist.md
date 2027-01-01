@@ -282,3 +282,10 @@ links, and a merge stopped on a conflict are still reported. The snapshot also r
 default branch's commit, and a fingerprint now holds the permissions as well as the type. The rules, the rejected
 options and the residuals are in `docs/adr/0113-a-default-branch-merge-is-not-a-harness-write.md`. The rest of this
 record stands.
+
+## Amendment: commits in another worktree of the clone are judged (ADR 0115, 2027-01-01)
+
+The residual above names `git -C` as a route this detector does not see. It now judges the paths a call commits through a
+literal `git -C <path>` in another worktree of the same clone, at most three in a call, and credits no commit that
+changes a refused one. What the call leaves uncommitted there is still not seen. Those reads have a deadline of their own,
+1.5 s in each phase, beside the one for the call's own repository. The rest of this record stands.

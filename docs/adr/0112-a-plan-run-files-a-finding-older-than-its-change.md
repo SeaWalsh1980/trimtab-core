@@ -57,3 +57,10 @@ ADR 0104 decision 4. Neither record is rewritten.
 - A findings file without the new column stops a run as before, so passes must be told to state an origin.
 - An older base refuses a ledger line that holds an origin. A branch reviewed under this version cannot go back to an
   earlier one part way.
+
+## Amendment 1: the list has a second kind (ADR 0115, 2027-01-01)
+
+Decision 3's list of what still stops a plan run is narrowed by ADR 0115 decision 3: a HIGH about documentation alone is
+filed as an old finding is, and listed under the verdict's `documentation` key. A finding that is both is listed once, as
+old; one filed as old that a later round calls worsened, and that is documentation alone, is listed under both. An old
+finding filed as HIGH that comes back CRITICAL is listed again, as CRITICAL.

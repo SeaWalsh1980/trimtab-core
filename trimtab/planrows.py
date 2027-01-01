@@ -41,6 +41,10 @@ class Refusal(Exception):
     """A row refuses the write; the message names the row."""
 
 
+class Unreadable(Refusal):
+    """A row refuses the write because a fact it needs could not be read: trying once more may mend it."""
+
+
 class FactsError(Exception):
     """A fact a row needs could not be read, so the row refuses."""
 
@@ -310,6 +314,23 @@ def register_file(path: str, branch: str) -> bool:
     m = _item(branch)
     return bool(m) and path.startswith(_register_dir(m)) \
         and bool(REGISTER_FILE.fullmatch(posixpath.basename(path)))
+
+
+def own_records(changes: Sequence[Change], branch: str) -> frozenset[str]:
+    """The paths among `changes` that are what this part's run must write about itself (ADR 0115): its own progress
+    record, added or edited, and its own register entries, added. None off a part's branch, and never a deleted file or
+    one git shows no lines for."""
+    m = _item(branch)
+    if m is None:
+        return frozenset()
+    folder, record = _register_dir(m), _record_path(m)
+
+    def entry(path: str) -> bool:
+        found = REGISTER_FILE.fullmatch(path.removeprefix(folder)) if path.startswith(folder) else None
+        return found is not None and (found["item"], found["part"]) == (m["item"], m["part"])
+
+    return frozenset(c.path for c in changes if not c.binary
+                     and (c.path == record and c.status in ("A", "M") or c.status == "A" and entry(c.path)))
 
 
 def register_shape(changes: Sequence[Change], branch: str) -> bool:

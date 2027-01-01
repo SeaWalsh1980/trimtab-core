@@ -13,8 +13,12 @@ the refusal says so, when those steps are used up, or when it gives none.
 
 **Nor is a `guard-github` refusal that says the command may be reissued in a simpler form.** The guard could
 not read the command and saw no GitHub write in it. Write the same command out plainly, one step at a time;
-it is checked afresh. It is a stop when no simpler form passes. Any other `guard-github` refusal is a stop: never
-reword a command the guard called a GitHub write or a plan-run rule.
+it is checked afresh. It is a stop when no simpler form passes.
+
+**Nor is a refused `trimtab review-round` call whose message says how to run or submit it again** (trimtab-core ADR 0114):
+do what plan-item/references/rounds.md says, or for `resume` what plan-run/references/in-flight.md says, within its
+limits. Any other `guard-github` refusal is a stop: never reword a
+command the guard called a GitHub write or a plan-run rule.
 
 **Every stop** reports the blocker and proposes one to three ways forward for the operator (for
 example: approve a new plan covering it, make the guarded change by hand, or correct the record in a
@@ -51,6 +55,9 @@ These take the table's row of that name: no file write at all, not even the reco
   foreign author, a push the run cannot vouch for, or a read that failed.
 - **No round ledger for the part** (plan-pr/SKILL.md, "Who owns the PR"), whether the PR is ready
   (watch-only) or a draft. A ledger the session cannot read counts as none.
+- **Another session runs this branch's review loop**, and this one did not resume the branch or its
+  `trimtab review-round resume` was refused (plan-run/references/in-flight.md): a commit here would end that session's
+  loop.
 
 ## Stops with a limited write
 
