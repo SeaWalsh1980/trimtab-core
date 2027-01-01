@@ -67,6 +67,11 @@ MAX_PRUNE_FILES = 1000
 # One deadline per phase for every git call together (ENG-6.4), well inside the hook's 10 s timeout:
 # a hook killed at its timeout does not report, so the adapter must give up first and say so.
 PHASE_SECONDS = 7.0
+# The other checkouts a command names to git (ADR 0115) have their own, so they cost the judgement nothing.
+OTHERS_SECONDS = 1.5
+MAX_OTHERS = 3
+MAX_COMMAND = 32768  # a longer command is not searched for them; its commits elsewhere go uncredited
+COMMITTING = frozenset(("am", "cherry-pick", "commit", "merge", "pull", "rebase", "revert"))
 TOKEN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 # The same steering variables and pins as trimtab.planscope._git, which this module does not import for
@@ -672,6 +677,39 @@ def find_root(cwd: object) -> str | None:
         d = parent
 
 
+def other_checkouts(command: object, cwd: str, root: str) -> list[str]:
+    """The other checkouts this command makes commits in through a literal `git -C <path>` (ADR 0115), at most
+    MAX_OTHERS. A path the shell builds is not followed, nor a relative one after a directory change, nor a git that
+    is given its directory another way: commits made there are credited to nobody, as before."""
+    if not isinstance(command, str) or len(command) > MAX_COMMAND or not re.search(r"\s-C", command):
+        return []
+    from trimtab.adapters import guard_github  # its reading of a command only: most calls name no other checkout
+
+    parsed = guard_github.segments(command)
+    moved_away = any(w.text in guard_github.DIR_CHANGERS for words in parsed for w in words)
+    found: list[str] = []
+    for words in parsed:
+        words = [w for k, w in enumerate(words)
+                 if any(not guard_github._ASSIGNMENT.match(x.text) for x in words[:k + 1])]
+        if not words or words[0].dynamic or os.path.basename(words[0].text) != "git":
+            continue
+        where, k = cwd, 1
+        while k < len(words) and words[k].text in ("-C", "-c"):
+            value = words[k + 1] if k + 1 < len(words) else None
+            if value is None or words[k].text == "-C" and (value.dynamic or value.text.startswith("~")
+                                                           or moved_away and not os.path.isabs(value.text)):
+                break
+            if words[k].text == "-C":
+                where = os.path.join(where, value.text)
+            k += 2
+        else:
+            if k < len(words) and words[k].text in COMMITTING and os.path.isdir(where):
+                other = find_root(os.path.realpath(where))
+                if other and other not in found and not os.path.samefile(other, root):
+                    found.append(other)
+    return found[:MAX_OTHERS]
+
+
 def read_allowlist(root: str) -> tuple[str | None, str]:
     """The allowlist's text and why it cannot be trusted (""), read as guard-paths' hl_allowed reads it:
     a link at `.claude` or at the list, a list that cannot be read, or one larger than any written by
@@ -785,7 +823,10 @@ def _valid_snapshot(data: dict) -> dict:
             or not isinstance(data.get("allowlist"), (str, type(None)))
             or not isinstance(data.get("list_bad"), str)
             or data.get("mode") not in MODES or not isinstance(data.get("branch"), str)
-            or not isinstance(data.get("taken"), int) or isinstance(data.get("taken"), bool)):
+            or not isinstance(data.get("taken"), int) or isinstance(data.get("taken"), bool)
+            or not isinstance(data.get("others", {}), dict)
+            or not all(isinstance(v, list) and all(isinstance(t, str) and SHA.fullmatch(t) for t in v)
+                       for v in data.get("others", {}).values())):
         raise BashWritesError("the snapshot is malformed")
     return data
 
@@ -806,7 +847,7 @@ def snapshot(payload: object, config: Path, now: float, mode: str, branch: str,
             allowlist, bad = read_allowlist(root)
             data.update(paths=repo.listed(), tips=repo.tips(), head=repo.head(), default=repo.default_tip(),
                         allowlist=allowlist, list_bad=bad, mode=mode, branch=repo.branch() or branch,
-                        taken=int(now))
+                        taken=int(now), others=_others(payload, root))
         directory = state_dir(config, create=True, parts=STATE_PARTS)
         _write_snapshot(directory, name, data)
         _prune(directory, name, now)
@@ -814,6 +855,39 @@ def snapshot(payload: object, config: Path, now: float, mode: str, branch: str,
         reason = err if isinstance(err, BashWritesError) else type(err).__name__
         return 2, f"bash-writes: no snapshot could be recorded ({reason}), so this call's writes could not be judged; blocked"
     return 0, ""
+
+
+def _others(payload: dict, root: str) -> dict[str, list[str]]:
+    """Each other checkout of this GitHub repository the call will commit in, and its tips now. What cannot be read
+    is left out, and blocks nothing: its commits are then credited to nobody, which the review loop stops on."""
+    found: dict[str, list[str]] = {}
+    command = payload["tool_input"].get("command") if isinstance(payload.get("tool_input"), dict) else None
+    try:
+        deadline = Deadline(OTHERS_SECONDS)
+        named = other_checkouts(command, payload["cwd"], root)
+        mine = Repo(root, deadline).github_repo() if named else None
+        for other in named:
+            repo = Repo(other, deadline)
+            if mine is not None and (repo.github_repo() or "").casefold() == mine.casefold():
+                found[other] = repo.tips()
+    except (BashWritesError, reviewround_repo.RepoError, OSError, ValueError, IndexError, RecursionError) as err:
+        print(f"bash-writes: a checkout this call names to git could not be read ({type(err).__name__}), so commits it "
+              "makes there do not count for the review loop", file=sys.stderr)
+    return found
+
+
+def record_elsewhere(data: dict, session_id: object, config: Path) -> str:
+    """`record_commits` for each other checkout the snapshot holds: "" or why some were not recorded. Only commits are
+    read there; what the call wrote in those checkouts is not judged, as before (ADR 0115)."""
+    problems, deadline = [], Deadline(OTHERS_SECONDS)
+    for other, tips in data.get("others", {}).items():
+        try:
+            problems.append(record_commits(Repo(other, deadline), {**data, "tips": tips}, session_id, config))
+        except (BashWritesError, OSError) as err:
+            reason = err if isinstance(err, BashWritesError) else type(err).__name__
+            problems.append("bash-writes: this call's commits in another checkout were not recorded for the review "
+                            f"loop ({reason})")
+    return "\n".join(p for p in problems if p)
 
 
 def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadline) -> tuple[int, str]:
@@ -832,7 +906,8 @@ def judge(payload: object, config: Path, mode: str, branch: str, deadline: Deadl
         if root is None:
             return 0, ""  # the call started outside any repository
         repo = Repo(root, deadline)
-        unrecorded = record_commits(repo, data, payload.get("session_id"), config)
+        unrecorded = "\n".join(m for m in (record_commits(repo, data, payload.get("session_id"), config),
+                                            record_elsewhere(data, payload.get("session_id"), config)) if m)
         def on_disk(path: str) -> bool:
             return os.path.lexists(os.path.join(root, path))
 
