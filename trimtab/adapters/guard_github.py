@@ -1875,11 +1875,17 @@ def _is_review_call(word: Word, rest: list[Word]) -> bool:
     return word is not None and not word.dynamic and word.text == "review-round"
 
 
-def record_review_call(where: Path, session_id: object, config: Path, submissions: list | None = None) -> str:
+class NotTheOwner(Exception):
+    """Another session owns the plan run's loop this one asked about."""
+
+
+def record_review_call(where: Path, session_id: object, config: Path, submissions: list | None = None,
+                       actions: frozenset[str] = frozenset()) -> str:
     """Record that this session ran `trimtab review-round` on the checkout's head (ADR 0104 decision 5), and
     each pass's findings it submits (ADR 0105 decision 4), or say why they could not be. Nothing is
     recorded outside a branch of a checkout with one GitHub remote: the command then has no loop to read,
-    and the reader refuses it. Raises FindingsRefused for a findings file that cannot be recorded as it is."""
+    and the reader refuses it. Raises FindingsRefused for a findings file that cannot be recorded as it is, and
+    NotTheOwner for any of `actions` but `status` where another session owns a plan run's loop."""
     from trimtab import reviewround
     from trimtab.adapters import bash_writes, review_round_record
     from trimtab.planrows import FactsError
@@ -1892,6 +1898,10 @@ def record_review_call(where: Path, session_id: object, config: Path, submission
         if not isinstance(session_id, str) or not session_id:
             return "the hook payload carries no session id, so the call cannot be bound to this session"
         ledger = review_round_record.ledger_for(found, config)
+        if review_round_record.only_looks(ledger, found, session_id):
+            if actions <= {"status"}:
+                return ""  # it says who owns the loop, and joins nothing
+            raise NotTheOwner
         ledger.call(session_id, found.head)
         if submissions:
             repo = bash_writes.Repo(bash_writes.find_root(str(where)), bash_writes.Deadline(CALL_SECONDS))
@@ -2156,9 +2166,14 @@ def decide(payload: dict, plan: planguard.PlanSupport | None = None, gate_io=Non
     elif calls:
         from trimtab.guardstate import config_dir
         try:
-            problem = record_review_call(where, sid, config_dir(), submissions)
+            problem = record_review_call(where, sid, config_dir(), submissions, frozenset(a for a, _ in calls))
         except FindingsRefused as why:
             return BLOCK, f"guard-github: blocked: {why}"
+        except NotTheOwner:
+            return BLOCK, ("guard-github: blocked: another session runs this branch's review loop, so nothing this "
+                           "session asks of it would count, and nothing was recorded. A plan run that was resumed on "
+                           "this branch takes the loop over with `trimtab review-round resume` (ADR 0115); if that is "
+                           "refused, stop and report this to the operator.")
         if problem:
             return BLOCK, (f"guard-github: blocked: this `trimtab review-round` call could not be recorded for "
                            f"the review loop ({problem}); what it printed or submitted would not count (ADR 0104). "

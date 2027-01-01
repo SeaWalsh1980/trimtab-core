@@ -38,7 +38,7 @@ from trimtab.adapters import bash_writes, review_round_record
 from trimtab.enforcement.tools import Git, Objects, ToolError, trusted
 from trimtab.planrows import Change, FactsError, plan_branch
 from trimtab.registry import rules_for
-from trimtab.reviewround_ledger import Ledger, LedgerError
+from trimtab.reviewround_ledger import Ledger, LedgerError, session_hash
 from trimtab.reviewround_shape import PRE_EXISTING
 
 MAX_COMMITS = 500  # ENG-6.2: a change longer than this is refused, not judged in part
@@ -671,12 +671,18 @@ def _session_events(facts: Facts) -> list[reviewround.SessionEvent]:
     return reviewround.session_events(facts.ledger.session_events())
 
 
-def _session_problems(facts: Facts) -> list[str]:
-    """Why no verdict on this loop can be anything but a stop, whoever runs it, or []: said before a pass runs
-    (ADR 0114). Asked only of a checkout the recorders read and a ledger that is readable."""
+def _session_problems(facts: Facts, environ) -> list[str]:
+    """Why no verdict on this loop can be anything but a stop, or []: said before a pass runs (ADR 0114). Asked only
+    of a checkout the recorders read and a ledger that is readable. The session names itself in `environ`, which only
+    ever adds a problem: the guards take its name from the hook's payload."""
     heads = frozenset(r[0]["head"] for r in facts.ledger.rounds()) | {facts.sha("HEAD")}
-    if reviewround.ownership(_session_events(facts), heads).conflict:
+    found = reviewround.ownership(_session_events(facts), heads)
+    if found.conflict:
         return [f"{reviewround.MANY_SESSIONS}, so every verdict on this branch is a stop: run no pass for it"]
+    me = environ.get("CLAUDE_CODE_SESSION_ID")
+    if me and found.owner and plan_branch(facts.branch) and found.owner != session_hash(me):
+        return ["another session runs this branch's review loop: a plan run that was resumed here takes it over with "
+                "`trimtab review-round resume` before any review step (ADR 0115)"]
     return []
 
 
@@ -713,7 +719,7 @@ def status(facts: Facts, config: Path, environ) -> dict:
     recorders = _recorder_problems(facts)
     problems += instance_problems + recorders
     if not recorders and not ledger_error:
-        problems += _session_problems(facts)
+        problems += _session_problems(facts, environ)
     return {"enforced": not problems, "problems": problems}
 
 

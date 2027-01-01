@@ -83,12 +83,22 @@ def failed(payload: dict) -> bool:
     return False
 
 
-def another_session(ledger: Ledger, head: str, session_id: object) -> bool:
-    """Whether a session other than this one ran the loop a round on `head` would belong to: the rule the verdict
-    stops on (`reviewround.ownership`), asked before this session's own call is recorded."""
+def ownership(ledger: Ledger, head: str) -> reviewround.Ownership:
+    """Who runs the loop a round on `head` would belong to, by the rule the verdict stops on."""
     heads = frozenset(r[0]["head"] for r in ledger.rounds()) | {head}
-    found = reviewround.ownership(reviewround.session_events(ledger.session_events()), heads)
+    return reviewround.ownership(reviewround.session_events(ledger.session_events()), heads)
+
+
+def another_session(ledger: Ledger, head: str, session_id: object) -> bool:
+    """Whether a session other than this one ran that loop, asked before this session's own call is recorded."""
+    found = ownership(ledger, head)
     return found.conflict or found.owner not in ("", session_hash(session_id))
+
+
+def only_looks(ledger: Ledger, found: Checkout, session_id: str) -> bool:
+    """Whether another session owns this `plan/*` branch's loop. A call by this one is then not recorded: recorded, it
+    would end the owner's loop for good, for a session that only looked (ADR 0115)."""
+    return plan_branch(found.branch) and ownership(ledger, found.head).owner not in ("", session_hash(session_id))
 
 
 def decide(payload: dict, config: Path | None = None) -> tuple[int, str]:
