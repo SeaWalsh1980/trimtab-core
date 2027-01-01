@@ -734,16 +734,41 @@ class Hook(unittest.TestCase):
 
                 self.assertEqual(self.commit_events(ledger), [])
 
-    def test_a_commit_in_another_repository_is_not_recorded(self):
+    def test_a_commit_in_another_repository_is_not_recorded_whatever_origin_it_claims(self):
         self.on_github()
-        other = self.repo.parent / "elsewhere"
-        other.mkdir()
-        git(other, "init", "-q", "-b", "feat/y")
-        git(other, "remote", "add", "origin", "https://github.com/owner/another.git")
+        for name in ("another", "proj"):
+            with self.subTest(name):
+                other = self.repo.parent / name
+                other.mkdir()
+                git(other, "init", "-q", "-b", "feat/y")
+                git(other, "remote", "add", "origin", f"https://github.com/owner/{name}.git")
 
-        self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -q --allow-empty -m x")
+                self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -q --allow-empty -m x")
 
-        self.assertEqual([p.name for p in (self.config / "guard-state").glob("review-rounds")], [])
+                self.assertEqual([p.name for p in (self.config / "guard-state").glob("review-rounds")], [])
+
+    def test_a_commit_in_another_worktree_of_a_path_refused_there_is_reported_and_not_recorded(self):
+        """On a plan's branch the plan's own scope applies, as it would to a call run there."""
+        for branch, path in ((PLAN_BRANCH, "src/a.py"), ("feat/y", "Makefile")):
+            with self.subTest(branch):
+                self.setUp()
+                other, ledger = self.a_worktree(branch)
+                (other / path).write_text("two\n")
+
+                done = self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -qam x")
+
+                self.assertEqual((done.returncode, self.commit_events(ledger)), (2, []))
+                self.assertIn(path, done.stderr)
+
+    def test_a_commit_in_another_worktree_of_a_path_allowed_there_is_recorded(self):
+        other, ledger = self.a_worktree()
+        (other / "src" / "feature").mkdir()
+        (other / "src" / "feature" / "new.py").write_text("one\n")
+        git(other, "add", "-A")
+
+        done = self.around(f"git -C {other} -c user.email=t@t -c user.name=t commit -qm x")
+
+        self.assertEqual((done.returncode, len(self.commit_events(ledger))), (0, 1), done.stderr)
 
     def test_another_sessions_commit_beside_a_command_that_only_reads_there_is_not_recorded(self):
         other, ledger = self.a_worktree()
